@@ -100,8 +100,10 @@ _project_context_body() {
 
 @test "the concurrency lane pins cancel-in-progress: false" {
   # Ideation mutates Discussion threads; overlapping runs must serialise, never
-  # cancel each other. Pin the group and the no-cancel policy.
-  grep -qE '^  group: feature-ideation$' "$FI_YML"
+  # cancel each other. Pin the group (a per-run bridge lane for `discussion`
+  # events, the shared `feature-ideation` lane otherwise) and the no-cancel policy.
+  grep -qF "format('feature-ideation-bridge-{0}', github.run_id) || 'feature-ideation' }}" "$FI_YML"
+  grep -qE '^  group: .*github\.event_name == .discussion. .*feature-ideation' "$FI_YML"
   grep -qE '^  cancel-in-progress: false$' "$FI_YML"
 }
 
