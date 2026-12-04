@@ -56,7 +56,7 @@ assert_group_scoped_by_github_sha() {
   local file="${1:-$CI_YML}"
   local group
   group="$(group_value "$file")"
-  printf '%s\n' "$group" | grep -qE '\$\{\{[[:space:]]*github\.sha[[:space:]]*\}\}' \
+  printf '%s\n' "$group" | grep -qE '\$[{][{][[:space:]]*github\.sha[[:space:]]*[}][}]' \
     || { echo "concurrency group must include \${{ github.sha }} so every commit gets its own slot: $group"; return 1; }
 }
 
