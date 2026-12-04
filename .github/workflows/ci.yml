@@ -18,9 +18,7 @@
 # CONVENTIONS (enforced by the standard):
 #   • permissions: {} at top, least-privilege per job (CI needs contents: read)
 #   • triggers: push + pull_request to main
-#   • concurrency keyed by ref (never the sha) so a new push to the same ref
-#     cancels the stale in-flight run — embedding github.sha would put every
-#     commit in its own group and defeat cancel-in-progress (issue #190)
+#   • concurrency keyed by ref+sha so a new push cancels the stale run
 #   • SHA-pin every third-party action (never a tag/branch)
 # ─────────────────────────────────────────────────────────────────────────────
 name: CI
@@ -34,10 +32,11 @@ on:
 permissions: {}
 
 concurrency:
-  group: ci-${{ github.ref }}
-  # Cancel superseded in-flight runs on PR/branch refs (issue #190), while
-  # allowing push runs on refs/heads/main to run to completion.
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  # SHA-scoped per the org CI standard (issue #219): a per-ref group with
+  # cancel-in-progress can leave the HEAD commit with no CI results when pushes
+  # arrive in quick succession; giving each commit its own slot avoids that.
+  group: ci-${{ github.ref }}-${{ github.sha }}
+  cancel-in-progress: true
 
 jobs:
   build-and-test:
