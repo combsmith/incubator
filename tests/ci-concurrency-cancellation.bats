@@ -1,23 +1,20 @@
 #!/usr/bin/env bats
-# Compliance regression guard for ci.yml concurrency-cancellation reliability (issue #190).
+# Compliance regression guard for ci.yml concurrency (issue #219; supersedes #190).
 #
-# Fleet Monitor issue #190 reported a 40.6% failure rate (13/32 runs) with 0 cancelled
-# runs across rapid pull_request push bursts on a single branch. The root cause of
-# zero cancellations was the top-level concurrency group key:
+# The org standard (combsmith/.github standards/ci-standards.md#1-ci-pipeline-ciyml,
+# template standards/workflows/ci.yml) requires a SHA-scoped concurrency group:
 #
 #   concurrency:
-#     group: ci-${{ github.ref }}-${{ github.sha }}   # <- github.sha
+#     group: ci-${{ github.ref }}-${{ github.sha }}
 #     cancel-in-progress: true
 #
-# Embedding ${{ github.sha }} places every commit in a distinct concurrency group,
-# so `cancel-in-progress` never matches or cancels an earlier in-flight run on the
-# same branch/PR ref. Superseded runs continue executing to completion or failure
-# instead of cancelling cleanly.
-#
-# This guard pins the fix: ci.yml's concurrency group must be `ci-${{ github.ref }}`
-# (keyed by github.ref and free of per-commit/per-run tokens like .sha, run_id, or
-# run_attempt), and cancel-in-progress must supersede non-main branch/PR runs while
-# allowing main runs to complete.
+# A per-ref group (`ci-${{ github.ref }}`) with cancel-in-progress can race: if the
+# final push arrives while the previous cancellation is in flight, GitHub may not
+# fire a new `pull_request: synchronize` event, leaving the HEAD commit with no CI
+# results and blocking the PR. Scoping the group to the commit SHA gives every
+# commit its own slot so CI always runs to completion on HEAD. Issue #190 had moved
+# this repo to a per-ref group; the weekly compliance audit flagged that as drift
+# (`ci-concurrency-missing-sha`), so this guard now pins the org standard.
 
 CI_YML="${BATS_TEST_DIRNAME}/../.github/workflows/ci.yml"
 
@@ -53,17 +50,14 @@ assert_group_keyed_by_github_ref() {
     || { echo "concurrency group must be keyed by github.ref so pushes to a ref share a group: $group"; return 1; }
 }
 
-# Assert that a workflow file's concurrency group does not embed any per-commit or
-# per-run identifier (`github.sha`, `*.sha`, `run_id`, `run_attempt`, `run_number`)
-# that would place each push in a distinct concurrency group.
-assert_group_not_per_commit_or_run() {
+# Assert that a workflow file's concurrency group is scoped to the commit SHA via the
+# exact `github.sha` property (not e.g. `github.event.pull_request.head.sha`).
+assert_group_scoped_by_github_sha() {
   local file="${1:-$CI_YML}"
   local group
   group="$(group_value "$file")"
-  if printf '%s\n' "$group" | grep -qE '(\.sha|run_id|run_attempt|run_number)([^A-Za-z0-9_]|$)'; then
-    echo "concurrency group must NOT contain per-commit/per-run tokens (.sha, run_id, run_attempt, run_number): $group"
-    return 1
-  fi
+  printf '%s\n' "$group" | grep -qE '\$[{][{][[:space:]]*github\.sha[[:space:]]*[}][}]' \
+    || { echo "concurrency group must include \${{ github.sha }} so every commit gets its own slot: $group"; return 1; }
 }
 
 @test "ci.yml exists at the expected path" {
@@ -74,11 +68,11 @@ assert_group_not_per_commit_or_run() {
   grep -qE '^concurrency:[[:space:]]*(#.*)?$' "$CI_YML"
 }
 
-@test "concurrency block defines the canonical ci-\${{ github.ref }} group" {
+@test "concurrency block defines the canonical ci-\${{ github.ref }}-\${{ github.sha }} group" {
   local group
   group="$(group_value)"
-  [ "$group" = "ci-\${{ github.ref }}" ] \
-    || { echo "expected concurrency group 'ci-\${{ github.ref }}', got: $group"; return 1; }
+  [ "$group" = "ci-\${{ github.ref }}-\${{ github.sha }}" ] \
+    || { echo "expected concurrency group 'ci-\${{ github.ref }}-\${{ github.sha }}', got: $group"; return 1; }
 }
 
 @test "concurrency group is keyed by github.ref" {
@@ -99,13 +93,25 @@ EOF
   [ "$status" -ne 0 ]
 }
 
-@test "concurrency group does not embed github.sha or other per-commit/per-run tokens" {
-  assert_group_not_per_commit_or_run "$CI_YML"
+@test "concurrency group is scoped by github.sha" {
+  assert_group_scoped_by_github_sha "$CI_YML"
 }
 
-@test "concurrency group denylist rejects head.sha and run_id tokens" {
-  local fixture_sha="${BATS_TEST_TMPDIR}/ci-head-sha.yml"
-  cat > "$fixture_sha" <<'EOF'
+@test "concurrency group sha check rejects per-ref-only and head.sha groups" {
+  local fixture_ref="${BATS_TEST_TMPDIR}/ci-ref-only.yml"
+  cat > "$fixture_ref" <<'EOF'
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-latest
+EOF
+  run assert_group_scoped_by_github_sha "$fixture_ref"
+  [ "$status" -ne 0 ]
+
+  local fixture_head="${BATS_TEST_TMPDIR}/ci-head-sha.yml"
+  cat > "$fixture_head" <<'EOF'
 concurrency:
   group: ci-${{ github.ref }}-${{ github.event.pull_request.head.sha }}
   cancel-in-progress: true
@@ -113,25 +119,25 @@ jobs:
   build:
     runs-on: ubuntu-latest
 EOF
-  run assert_group_not_per_commit_or_run "$fixture_sha"
+  run assert_group_scoped_by_github_sha "$fixture_head"
   [ "$status" -ne 0 ]
 
-  local fixture_run="${BATS_TEST_TMPDIR}/ci-run-id.yml"
-  cat > "$fixture_run" <<'EOF'
+  local fixture_comment="${BATS_TEST_TMPDIR}/ci-sha-comment.yml"
+  cat > "$fixture_comment" <<'EOF'
 concurrency:
-  group: ci-${{ github.ref }}-${{ github.run_id }}
+  group: ci-${{ github.ref }} # ${{ github.sha }}
   cancel-in-progress: true
 jobs:
   build:
     runs-on: ubuntu-latest
 EOF
-  run assert_group_not_per_commit_or_run "$fixture_run"
+  run assert_group_scoped_by_github_sha "$fixture_comment"
   [ "$status" -ne 0 ]
 }
 
-@test "cancel-in-progress cancels PR/branch runs while protecting refs/heads/main" {
-  concurrency_block | grep -qE "^[[:space:]]+cancel-in-progress:[[:space:]]*\\$\\{\\{[[:space:]]*github\\.ref[[:space:]]*!=[[:space:]]*'refs/heads/main'[[:space:]]*\\}\\}([[:space:]]*|[[:space:]]+#.*)$" \
-    || { echo "concurrency must set cancel-in-progress: \${{ github.ref != 'refs/heads/main' }}"; return 1; }
+@test "cancel-in-progress is true per the org standard" {
+  concurrency_block | grep -qE '^[[:space:]]+cancel-in-progress:[[:space:]]*true([[:space:]]*|[[:space:]]+#.*)$' \
+    || { echo "concurrency must set cancel-in-progress: true"; return 1; }
 }
 
 @test "group_value strips inline YAML comments so comments cannot satisfy guards" {
