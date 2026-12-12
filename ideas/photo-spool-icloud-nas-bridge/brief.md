@@ -20,8 +20,9 @@ and, increasingly, in self-hosted Immich. Today's options each break somewhere:
   #1499. They also cannot see local albums or keywords.
 - **Exporting straight to an SMB share** is slow and fragile on laptops that use Optimize Mac
   Storage (*evidenced only by the author's own library*, https://github.com/combsmith/incubator/discussions/227).
-- **No Mac bridge** writes Immich albums and keywords back to Apple Photos. Immich's two-way sync
-  request is still open: https://github.com/immich-app/immich/discussions/4341.
+- **No reviewed Mac bridge** writes Immich albums and keywords back to Apple Photos. Photos Takeout
+  and PhotoSync are not yet researched. Immich's two-way sync request
+  (https://github.com/immich-app/immich/discussions/4341) covers sync with any source, not Apple Photos specifically.
 
 **Evidenced vs. asserted:**
 - *Evidenced:* the auth breakage (issue tracker) and the open two-way request (165 upvotes, same URL).
@@ -53,7 +54,7 @@ GUI alone is not a gap. Market size is unknown — needs discovery. Detail is in
 
 ## 4. Opportunity → solution
 - **Desired outcome (metric):** households running PhotoSpool nightly, retained at 30 days.
-  Leading indicator: the thread's 14-day gate of ≥150 stars or ≥30 beta requests. [ASSUMPTION]
+  Leading indicator: the thread's 14-day gate of ≥150 stars or ≥30 waitlist sign-ups. [ASSUMPTION]
 - **Opportunity addressed:** backups break on laptops, and Immich metadata never returns to
   Apple Photos.
 - **Proposed solution(s):**
