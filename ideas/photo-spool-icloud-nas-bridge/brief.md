@@ -48,8 +48,8 @@ Free incumbents cover most of the engine:
 - **Parachute Backup:** the paid consumer comparable, $19.99 one-time (https://apps.apple.com/app/parachute-backup/id6748614170).
   Its sales volume is unknown — needs discovery.
 
-**The gap** is laptop-resilient spooling together with **Immich → Apple Photos write-back**. The
-GUI alone is not a gap. Market size is unknown — needs discovery. Detail is in
+**The gap** is laptop-resilient spooling together with **Immich → Apple Photos write-back** (among the tools
+reviewed; Photos Takeout and PhotoSync are not yet researched). The GUI alone is not a gap. Market size is unknown — needs discovery. Detail is in
 [`market-research.md`](market-research.md); the tree is in [`ost.md`](ost.md).
 
 ## 4. Opportunity → solution
