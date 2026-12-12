@@ -7,107 +7,92 @@ status: final
 
 - **Slug:** `photo-spool-icloud-nas-bridge`
 - **Source Discussion:** https://github.com/combsmith/incubator/discussions/227
-- **Author / owner:** don-petry (idea) · Mary 📊 (brief)
+- **Package artifacts:** [`brainstorm.md`](brainstorm.md) · [`market-research.md`](market-research.md) · [`ost.md`](ost.md) · [`prd.md`](prd.md)
+- **Author / owner:** don-petry (idea) · Mary (research & brief) · John (PRD)
 - **Status:** `ready-for-decision`
 - **Last updated:** 2026-12-12
 
 ## 1. Problem
-Mac households that keep Apple Photos as the family front end want a real 3-2-1 copy on a home NAS
-and, increasingly, in self-hosted Immich. Today's options each break somewhere:
+Mac households that treat Apple Photos / iCloud as the daily camera roll increasingly want both a real 3-2-1 copy on a home NAS (`YYYY/MM` originals + `.xmp` sidecars) and self-hosted Immich search, tagging, and albums. Today's alternatives each break on real laptops:
 
-- **Headless iCloud scrapers** like icloudpd break on Apple auth changes. Open failures in Nov–Dec
-  2026 include https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1557 and
-  #1499. They also cannot see local albums or keywords.
-- **Exporting straight to an SMB share** is slow and fragile on laptops that use Optimize Mac
-  Storage (*evidenced only by the author's own library*, https://github.com/combsmith/incubator/discussions/227).
-- **No reviewed Mac bridge** writes Immich albums and keywords back to Apple Photos. Photos Takeout
-  and PhotoSync are not yet researched. Immich's two-way sync request
-  (https://github.com/immich-app/immich/discussions/4341) covers sync with any source, not Apple Photos specifically.
+- **Headless iCloud web scrapers** (`icloudpd`, `12,600★`) break repeatedly on Apple web auth, 2FA, and Advanced Data Protection changes (`178` auth issues, `122` 2FA issues, Dec 2026 breakages `#1499`/`#1557`/`#1487`, plus maintainer recruitment `#1305`). They also miss local-only Apple Photos metadata.
+- **Direct Mac-to-SMB exports (`osxphotos` DIY)** stall or time out (~20h crawls) when laptops run `Optimize Mac Storage`, sleep overnight, leave the home LAN while traveling, or hit SMB reconnect glitches *(evidenced on the author's 93k-asset production setup in Discussion #227; broader prevalence unmeasured)*.
+- **No reviewed Mac bridge or commercial Mac App Store backup tool** writes Immich tags and albums safely back to Apple Photos alongside sleep-resilient local spooling:
+  - `ImmiBridge` (`448★`) and `mirror-immich` (`40★`) are one-way only.
+  - `Parachute Backup` (`$19.99` US MAS) explicitly excludes Photos-only albums/keywords and requires the Mac awake during scheduled runs.
+  - `Photos Takeout` (`Free` base / IAP US MAS) explicitly refuses to modify Photos (`"only exports"`).
+  - `PhotoSync Companion` requires iOS Wi-Fi transfers rather than an unattended Mac Photos + Immich loop.
+  - Immich's `[Feature] Two-way Sync` request ([Discussion #4341](https://github.com/immich-app/immich/discussions/4341)) has `165` upvotes across *any* source, showing demand without a Mac Photos solution.
 
 **Evidenced vs. asserted:**
-- *Evidenced:* the auth breakage (issue tracker) and the open two-way request (165 upvotes, same URL).
-- *Asserted, n=1:* the SMB/laptop pain and the claim that PhotoSpool fixes it. This rests on the
-  author's single production spike, with 93k assets (https://github.com/combsmith/incubator/discussions/227).
+- *Evidenced:* `icloudpd` auth/maintainer strain, commercial Mac App Store feature omissions (`Parachute`, `Photos Takeout`, `PhotoSync`), one-way limitation of `ImmiBridge`/`mirror-immich`, Immich `#4341` demand (`165` upvotes), Immich XMP sidecar write behavior (`docs.immich.app`), and Apple's `PhotoKit` keyword-read omission ([WWDC26 Session 8018](https://developer.apple.com/videos/play/wwdc2026/8018/)).
+- *Asserted (`n=1` production proof):* laptop-spool stability (`0` stalls across ~93k assets) and bidirectional JXA/provenance reliability originate from one library on one Mac and NAS setup until external users validate them.
 
 ## 2. Target user & JTBD
-- **Who:** Mac owners with small SSDs and Optimize Mac Storage who also run a home NAS, and
-  especially homelab households running Immich alongside Apple Photos (Wedge B). [ASSUMPTION]
-  Wedge B is chosen as the primary segment because it is where the cited gap is.
-- **Job to be done:** When my MacBook only holds thumbnails of my iCloud library and is often
-  asleep or away, I want new photos and their Apple metadata to land on my NAS and in Immich, with
-  Immich's tags flowing back, so I own a complete, browsable archive without babysitting scripts.
+- **Primary persona (Wedge B — Mac + Immich Homelabber):** Mac household running `Optimize Mac Storage` on an Apple Silicon laptop with a NAS + self-hosted Immich instance (`YYYY/MM` External Library or ingest), who wants zero-touch nightly backups *and* edits made in Immich (AI tags, shared curation albums) reflected back into Apple Photos without breaking iCloud. `[ASSUMPTION]` Wedge B is prioritized over consumer-only NAS backup (Wedge A) because write-back + decoupled NAS layout is the clearest unserved wedge.
+- **Secondary persona (Wedge A — Non-CLI Mac NAS Household, gated):** Consumer Mac user deterred by `launchd`, Full Disk Access (TCC), SSH keys, and terminal logs who wants a notarized menu-bar `.app` (only built if CLI waitlist demand clears `A3`).
+- **Job to be done:** *When my MacBook holds only thumbnails of a multi-year iCloud library and sleeps or leaves the house daily, automatically stage full originals locally, sync a canonical `YYYY/MM` + `.xmp` archive to my NAS/Immich, and safely write Immich albums and tags back into Apple Photos — without babysitting terminal scripts or corrupting either library.*
 
 ## 3. Market & competitive context
-Free incumbents cover most of the engine:
+Free CLI (`osxphotos`, `4,077★`) and free one-way GUI (`ImmiBridge`, `448★`) tools already handle basic Apple Photos → folder/Immich export, while `$19.99` MAS tools (`Parachute Backup`) cover consumer one-way copy without Immich or Photos album/keyword retention. Competing on "yet another exporter UI" is losing ground.
 
-- **icloudpd:** 12,600 stars, https://github.com/icloud-photos-downloader/icloud_photos_downloader
-- **osxphotos:** 4,077 stars, https://github.com/RhetTbull/osxphotos. Pairing it with an Immich
-  External Library is a documented DIY recipe.
-- **ImmiBridge:** already ships a free Mac GUI for one-way Photos → folder/Immich export
-  (448 stars, https://github.com/emerysilb/immibridge).
-- **Parachute Backup:** the paid consumer comparable, $19.99 one-time (https://apps.apple.com/app/parachute-backup/id6748614170).
-  Its sales volume is unknown — needs discovery.
+**PhotoSpool's defensible wedge** sits at the intersection of two hard engineering problems detailed in [`market-research.md`](market-research.md) and [`brainstorm.md`](brainstorm.md):
+1. **Sleep-, SSD-, and travel-resilient Mac spooling** (`osxphotos` local staging → APFS-aware budget caps + bounded skip-list → atomic SSH/`rsync` + NAS destination → automated post-travel catchup flush).
+2. **Idempotent, loop-free bidirectional write-back** combining an authoritative provenance ledger (`mac_bridge_writes.jsonl`) with strict XMP/API ownership rules (separating Mac origin `.xmp` files from Immich API `tags`/`albums` reads so `:ro` or `:rw` Immich XMP sidecar jobs never trigger metadata ping-pong).
 
-**The gap** is laptop-resilient spooling together with **Immich → Apple Photos write-back** (among the tools
-reviewed; Photos Takeout and PhotoSync are not yet researched). The GUI alone is not a gap. Market size is unknown — needs discovery. Detail is in
-[`market-research.md`](market-research.md); the tree is in [`ost.md`](ost.md).
+Because [WWDC26 Session 8018](https://developer.apple.com/videos/play/wwdc2026/8018/) left `PhotoKit` without public keyword fetch/query APIs and MAS sandboxing blocks direct `Photos.sqlite` + JXA writes, Developer-ID notarized distribution outside the App Store is the only viable path if a full native GUI is warranted.
 
 ## 4. Opportunity → solution
-- **Desired outcome (metric):** households running PhotoSpool nightly, retained at 30 days.
-  Leading indicator: the thread's 14-day gate of ≥150 stars or ≥30 waitlist sign-ups. [ASSUMPTION]
-- **Opportunity addressed:** backups break on laptops, and Immich metadata never returns to
-  Apple Photos.
-- **Proposed solution(s):**
-  - an MIT headless daemon/CLI (spool → rsync/SSH, plus the provenance-ledgered metadata bridge)
-  - *later*, a notarized SwiftUI `MenuBarExtra` control app, or SwiftBar + HTML for v1.
+- **Desired outcome metric:** Mac + Immich households running PhotoSpool nightly with zero manual recovery, retained at `30` days.
+- **Leading indicators (`A1`–`A3`):** `>= 75` GitHub stars (`>= 150` strong) + `>= 15` native Mac app waitlist sign-ups (`>= 30` strong) within `14` days of public CLI launch, paired with `>= 3/5` unprompted write-back interview preference and `>= 10` clean external beta installs (`>= 3` running write-back). `[ASSUMPTION]`
+- **Phased solution:**
+  1. **Phase 0 (Internal Hardening & Proof):** Second-Mac validation (`>= 7` clean nights), config externalization (YAML + templated `launchd` plists — zero hardcoded paths/hosts), and pytest/bats test suite.
+  2. **Phase 1 (Public CLI/Daemon + Conversational Setup + SwiftBar v1 + Waitlist):** Open-source MIT engine (`PhotoSpool`) shipped with a read/setup `SKILL.md` wizard (handles TCC/FDA, SSH, `Photos.sqlite` canary, 4-layer healthcheck), optional lightweight SwiftBar status-bar plugin (`0` notarization cost), and a README native-app waitlist form.
+  3. **Phase 2 (External Beta + Interviews + PhotoKit Write-Back Spike):** Validate generalization across external Macs/NASes, run `5` `#4341`/`r/immich` problem interviews, and run a 1-day `PhotoKit` vs. JXA POC.
+  4. **Phase 3 (Gated Native SwiftUI `.app` + Paid DMG/Sponsorware):** Only green-lit if `A1` + `A2` + `A3` pass; otherwise pivot to **Option D** (contribute spooling & write-back modules upstream to `ImmiBridge` / `mirror-immich`).
 
 ## 5. Value & feasibility (rough)
-- **Impact:** Medium. The pain is real for a niche (the auth issues and #4341 are evidence), but
-  the free incumbents cap the upside, and no revenue evidence exists.
+- **Impact:** Medium. Solves genuine pain confirmed by `178` auth / `122` 2FA `icloudpd` issues and `165` upvotes on Immich `#4341`, capped by the Mac + Immich homelab overlap and free one-way incumbents.
 - **Effort:**
-  - open-sourcing the generic CLI/daemon: small–medium (thread)
-  - the native app with a notarization pipeline: ~2–3 weeks (thread estimate)
-- **Prioritization score:** ICE = 3 × 2 × 3 = 18 (of a possible 125)
-  - **Impact 3/5:** a real niche pain and a clear write-back gap, but a free GUI competitor already exists.
-  - **Confidence 2/5:** rung 2. The thread plus cited market context (issue trackers, star counts,
-    #4341 upvotes) is the evidence. There is no user signal beyond the author's own use: no
-    interviews, waitlist or third-party installs. RICE is not used because Reach is unmeasured.
-  - **Ease 3/5:** the engine already runs in production, so the CLI is cheap to ship. The native
-    app, TCC onboarding and the fragility of `Photos.sqlite` and JXA pull Ease down.
+  - **Phase 0 + Phase 1 (generic MIT CLI/daemon, `SKILL.md`, SwiftBar v1, tests):** small (~1 week, engine already proven in production).
+  - **Phase 3 (notarized SwiftUI `MenuBarExtra` `.app` + Sparkle/DMG + paid/sponsor flow):** ~2–3 weeks of native macOS work, withheld behind `A1`–`A3`.
+- **Prioritization score:** ICE = `3 × 2 × 3 = 18 / 125`
+  - **Impact `3/5`:** Compelling write-back + resilience wedge, bounded niche, free exporters already exist.
+  - **Confidence `2/5`:** Strong `n=1` technical validation and verified market gaps (`ImmiBridge 448★`, `#4341`, MAS audit), zero external user telemetry so far.
+  - **Ease `3/5`:** Core engine exists; TCC permissions, multi-version `Photos.sqlite`/JXA fragility, and XMP anti-loop correctness drive engineering risk.
 
 ## 6. Riskiest assumptions & cheapest test
-| # | Assumption | If wrong… | Cheapest test | Result |
-|---|-----------|-----------|---------------|--------|
-| 1 | Enough Mac + Immich users want resilient spooling and write-back beyond what osxphotos + ImmiBridge already give them | There is no audience for a third bridge, and the idea dies | Publish the anonymized CLI repo with a README demo, post it to r/immich and r/selfhosted, and add a "Mac app waitlist" fake door. Pass means ≥150 stars **or** ≥30 waitlist sign-ups in 14 days (the thread's gate, [ASSUMPTION] thresholds) | — |
-| 2 | Immich → Apple Photos write-back is the feature users value most | The wedge collapses into "yet another one-way exporter" | 5 problem interviews with Mac + Immich users recruited from #4341 commenters; count how many name write-back unprompted | — |
-| 3 | The hardened engine generalizes beyond one library and machine | Support load and data-safety incidents sink adoption | A 1-week beta with 3–5 outside testers on different macOS, NAS and library sizes; track failed runs and metadata errors | — |
-| 4 | Someone will pay for a notarized app (as opposed to sponsorware) | The native app never repays its 2–3 weeks | A "pay $X / sponsor for the signed app" button on the waitlist; count conversions | — |
 
-## 7. Recommendation (go / no-go)
-**park**: buy evidence first. The engine is largely built and the write-back gap is real and
-cited, but the only user evidence is the author's own (Confidence 2/5). Free incumbents also already
-cover one-way export with a GUI.
+| ID | Assumption | If wrong… | Cheapest test & pass gate | Result |
+|----|-----------|-----------|---------------------------|--------|
+| `A1` | Mac + Immich users want laptop-resilient spooling + bidirectional write-back beyond `osxphotos` + `ImmiBridge` | Niche is too small or satisfied by one-way tools | Publish anonymized MIT CLI + README demo + `SKILL.md` + SwiftBar recipe to `r/immich` & `r/selfhosted`. **Pass (`14` days):** `>= 75` GitHub stars (`>= 150` strong; `< 30` triggers Option D upstream PR pivot) `[ASSUMPTION]` | — |
+| `A2` | Immich → Apple Photos write-back is the decisive differentiator *and* generalizes beyond one machine | Product collapses into redundant one-way backup or collapses under support bugs | `5` problem interviews recruited from Immich `#4341` / `r/immich` **+** 14–30 day external beta. **Pass:** `>= 3/5` rank write-back top-3 unprompted **AND** `>= 10` external installs complete clean nightly runs (`>= 3` with write-back) with `0` metadata loops/corruption | — |
+| `A3` | Non-CLI users or convenience seekers actually want a native macOS `MenuBarExtra` app enough to waitlist | Spending `2–3` weeks on SwiftUI + Developer ID notarization is wasted effort | Fake-door `"Mac app waitlist"` link in the Phase 1 README (backed by Sparkle/SwiftUI preview). **Pass (`14` days):** `>= 15` waitlist sign-ups (`>= 30` strong) `[ASSUMPTION]` | — |
+| `A4` | `Photos.sqlite` canary + JXA write-back + XMP boundary hold across macOS versions without silent corruption | macOS `26`/`27` changes or Immich XMP Sidecar writes cause silent data loss or loops | Run read-only schema canary on `macOS 15` / `26` / `27` beta + enforce Immich `:ro` NAS policy test + 1-day `PhotoKit` vs. JXA write-back spike | — |
+| `A5` | Users will sponsor or pay (`~$19` DMG) for the notarized native app | Phase 3 must stay MIT Sponsorware / free community release only | Optional `"Sponsor / early $19 DMG"` preference click on the waitlist form; measure conversion intent once `A3` passes | — |
 
-Test #1 costs almost nothing because the code exists. Run it, together with the #2 interviews,
-before approving any native-app work.
+## 7. Recommendation
+**Conditional go — authorize Phase 0 + Phase 1 only (`gate Phase 3 native GUI on A1–A3`).**
 
-**A POC would need to prove three things to graduate:**
-1. The 14-day demand gate passes.
-2. At least 3 of 5 interviewees value write-back.
-3. At least 3 outside testers complete a clean nightly run with zero metadata errors.
+Unlike an unbuilt idea, the core engine already runs in production across `93k+` assets. Blocking the low-cost OSS launch would waste nearly free evidence generation, while approving the `2–3`-week native macOS app up front without external signal (`Confidence 2/5`, `ImmiBridge` ceiling at `448★`) would over-invest before validating demand.
 
-**What would make the decider say no:**
-- the demand gate is missed by a wide margin, e.g. fewer than 50 stars and fewer than 10 sign-ups [ASSUMPTION]
-- interviewees are satisfied with osxphotos or ImmiBridge
-- Immich ships two-way sync upstream
+**What approving & merging this PR authorizes:**
+1. Execute **Phase 0** (second-Mac 7-night clean run, externalize config/plists, build automated test suite including XMP loop prevention & `Photos.sqlite` canary).
+2. Ship **Phase 1** (clean public MIT repo with CLI/daemon, conversational `SKILL.md` setup wizard, optional SwiftBar status view, and native-app waitlist) to collect **`A1`–`A3`** evidence (`14`–`30` days).
 
-The decision is the human's, made by applying `idea:approved`.
+**Stop / pivot triggers (no Phase 3 GUI build, no product-repo graduation):**
+- `A1 < 30` GitHub stars after `14` days → archive standalone product push and execute **Option D** (upstream PRs to `ImmiBridge` / `mirror-immich` / `osxphotos` ecosystem).
+- `A1` `30–74★` or `< 3/5` interviewees care about write-back → refine positioning or keep as a small MIT utility without building a notarized app.
+- `A3 < 15` waitlist sign-ups → keep CLI + `SKILL.md` + SwiftBar permanently; skip SwiftUI `MenuBarExtra` app.
+- Immich ships first-party two-way Apple Photos sync or macOS breaks unrecoverable JXA/schema invariants without workaround.
+
+**Full native GUI + product graduation requires ALL three green after Phase 1/2:**
+1. `A1`: `>= 75` GitHub stars in `14` days.
+2. `A2`: `>= 3/5` interviewees value write-back unprompted **and** `>= 10` outside installs complete clean nightly runs (`>= 3` on write-back, `0` corruption/loops).
+3. `A3`: `>= 15` Mac app waitlist sign-ups in `14` days (`+ A4` macOS schema canary & anti-loop tests passing).
 
 ## 8. Open questions
-- No `brainstorm.md` exists for this idea. This brief falls back on the Discussion alone.
-- No enhancement comment or idea-triage verdict was available. The score is uncalibrated against the queue.
-- Wedge A (consumer NAS backup) was not assessed: there are no paid-volume or review data for
-  Parachute, Photos Takeout or PhotoSync. Unknown — needs discovery.
-- Mac + Immich household count and ImmiBridge's star-growth curve: unknown — needs discovery.
-- Licence and monetization: MIT + paid DMG, or sponsorware? Willingness to pay is untested.
-- How exposed is the engine to macOS 27 changes in `Photos.sqlite` and JXA?
+- **External Mac diversity (`A2`/`A4`):** How reliably do the 20h `caffeinate` window, `osxphotos` snapshot timing, APFS purgeable space telemetry, and JXA album/keyword writes behave on external `macOS 15` / `macOS 26` / `macOS 27` libraries with non-default naming/locales?
+- **PhotoKit vs. JXA write-back boundary (`FR-13`):** Can album creation/membership and favorites use `PhotoKit` (cleaner TCC/sandbox profile) while keeping keywords on JXA/AppleScript — avoiding MAS assumptions — per a 1-day feasibility spike?
+- **Immich Sidecar Write co-existence:** For users who *must* mount External Libraries `:rw` for Immich XMP writes, can timestamp/provenance filtering in `mac_bridge_writes.jsonl` deterministically ignore exporter-written sidecars, or must `:ro` External Library mounts be enforced as a hard prerequisite?
+- **Pricing model for Phase 3 (`A5`):** If `A3` passes, does a `$19` one-time notarized DMG + MIT core convert better than GitHub Sponsors-gated builds?

@@ -10,27 +10,23 @@ status: final
 
 ```mermaid
 flowchart TD
-    O["🎯 Outcome: Mac households running PhotoSpool nightly with zero-touch NAS backup (active installs, 30-day retention)"]
+    O["Outcome: Mac + Immich households running PhotoSpool nightly with zero-touch NAS backup and write-back (30-day active retention)"]
 
-    O --> OPP1["Opportunity: iCloud→NAS backups break on laptops (sleep, off-LAN, Optimize Storage SSD exhaustion)"]
-    O --> OPP2["Opportunity: Immich tags/albums never flow back to Apple Photos"]
-    O --> OPP3["Opportunity: CLI setup (TCC/FDA, launchd, SSH) too hard for non-scripters"]
+    O --> OPP1["Opportunity: iCloud to NAS backups stall on laptops (sleep, off-LAN travel, Optimize Storage SSD limits)"]
+    O --> OPP2["Opportunity: Immich curated albums and tags never flow back into Apple Photos"]
+    O --> OPP3["Opportunity: CLI setup (TCC/FDA, launchd, SSH) blocks non-scripters from reliable self-hosting"]
 
-    OPP1 --> S1["Solution: open-source spool daemon (osxphotos → local spool → rsync/SSH)"]
-    OPP2 --> S2["Solution: provenance-ledgered Immich ↔ Photos metadata bridge"]
-    OPP3 --> S3["Solution: notarized SwiftUI MenuBarExtra app (or SwiftBar + HTML dashboard v1)"]
+    OPP1 --> S1["Solution: MIT spool daemon (osxphotos local APFS spool -> atomic SSH/rsync -> travel flush)"]
+    OPP2 --> S2["Solution: Provenance-ledgered Immich to Photos bridge (mac_bridge_writes ledger + anti-loop XMP policy)"]
+    OPP3 --> S3["Solution: Conversational SKILL setup + SwiftBar v1; gated notarized SwiftUI MenuBarExtra app in Phase 3"]
 
-    S1 --> A1["Assumption test: publish anonymized repo to r/immich + r/selfhosted; ≥150 stars in 14 days [ASSUMPTION: thread gate, star arm]"]
-    S2 --> A2["Assumption test: 5 problem interviews with Mac+Immich users recruited from #4341; count how many name write-back unprompted"]
-    S3 --> A3["Assumption test: fake-door 'Mac app waitlist' link in README; ≥30 waitlist sign-ups in 14 days before any SwiftUI work [ASSUMPTION: thread gate, sign-up arm]"]
+    S1 --> A1["Assumption A1: Public MIT CLI launch (r/immich + r/selfhosted) reaches >= 75 stars in 14d (>= 150 strong; < 30 triggers Option D upstream PR pivot)"]
+    S2 --> A2["Assumption A2: >= 3 of 5 Immich #4341 interviewees rank write-back top-3 unprompted AND >= 10 external users complete clean nightly runs (>= 3 with write-back, 0 loops)"]
+    S3 --> A3["Assumption A3: README fake-door Mac app waitlist reaches >= 15 sign-ups in 14d (>= 30 strong) before any SwiftUI MenuBarExtra work"]
+    S2 --> A4["Assumption A4: Photos.sqlite schema canary + XMP read-only boundary + 1-day PhotoKit write-back spike pass across macOS versions"]
 ```
 
 ## Notes
-- **Outcome** is a metric, not a feature. The thread names no outcome metric, so "active nightly
-  installs retained at 30 days" is chosen here [ASSUMPTION]. The thread's 14-day stars/waitlist gate
-  is the leading indicator for it.
-- The tree matches brief §4 and §6. A1 and A3 are the two arms of the thread's own demand gate (≥150 stars **or** ≥30 waitlist
-  sign-ups in 14 days; brief §6 test #1), split into an engine test and a GUI test. A2 tests the write-back wedge, which is the clearest gap
-  (see `market-research.md`).
-- The PhotoKit spike the thread proposes is a feasibility test for S3. It should run only after A3
-  passes.
+- **Outcome** is active nightly retention at 30 days, with **`A1`** (`>= 75` GitHub stars in `14` days) and **`A3`** (`>= 15` waitlist sign-ups in `14` days) serving as the calibrated leading indicators against `ImmiBridge`'s `448` lifetime stars (`[ASSUMPTION]`).
+- **`A1`**, **`A2`**, **`A3`**, and **`A4`** map 1-to-1 to [`brief.md`](brief.md) §6–§7 and [`prd.md`](prd.md) Success Metrics. Unlike an unbounded OR gate, **`A1`** gates CLI/engine traction (`< 30` stars triggers Option D upstream PR fallback to `ImmiBridge` / `mirror-immich`), **`A2`** verifies the bidirectional write-back wedge plus external generalization, and **`A3` + `A4`** strictly gate any `2–3`-week investment in a Developer-ID-notarized SwiftUI `MenuBarExtra` `.app` (Phase 3).
+- **`FR-13` (1-day `PhotoKit` write-back feasibility spike)** runs alongside Phase 2 external validation (`A2`/`A4`) and informs whether Phase 3 can reduce JXA automation scope without compromising keyword write-back.
