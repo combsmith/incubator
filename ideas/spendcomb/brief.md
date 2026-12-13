@@ -34,7 +34,7 @@ Mapped onto [`ost.md`](./ost.md):
 
 - **Desired outcome (metric):** High recall (`100%`) across real historical cash-leak and anomaly classes (multi-card subscription overlap, unused card fees, duplicate pending+posted rows, price hikes, zombie renewals) with `< 3%` monthly false-positive rate and zero-setup execution on both `examples/household.csv` and `examples/household.bean`.
 - **Opportunity addressed:** Automated transaction vigilance locked inside closed cloud SaaS vs disconnected manual trackers.
-- **Proposed solution:** **SpendComb** — a 5-ring ledger-agnostic watchdog (`pip install spendcomb`): zero-dependency `Python >= 3.11` stdlib core (`MAD` log-Z-score + cadence/creep/zombie/trial/overlap/duplicate/dormant rules + optional `[ml]` `PyOD`), pluggable `LedgerAdapter`s (`CSV`/`OFX`, `Plaid`, `SimpleFIN`, `hledger`, `Firefly III`, `[beancount]` atomic `.bean` writer, `Actual`), dual UIs (`Fava` extension + standalone `--html` dashboard), pluggable notifiers (`webhook`/`ntfy`/Home Assistant actionable push), and a portable `agentskills.io` `SKILL.md`.
+- **Proposed solution:** **SpendComb** — a 5-ring ledger-agnostic watchdog (`pip install spendcomb`): stdlib-only `Python >= 3.11` core (sole required runtime dependency: `PyYAML`; `MAD` log-Z-score + cadence/creep/zombie/trial/overlap/duplicate/dormant rules + optional `[ml]` `PyOD`), pluggable `LedgerAdapter`s (`CSV`/`OFX`, `Plaid`, `SimpleFIN`, `hledger`, `Firefly III`, `[beancount]` atomic `.bean` writer, `Actual`), dual UIs (`Fava` extension + standalone `--html` dashboard), pluggable notifiers (`webhook`/`ntfy`/Home Assistant actionable push), and a portable `agentskills.io` `SKILL.md`.
 
 ## 5. Value & feasibility (rough)
 
@@ -59,9 +59,9 @@ Mapped onto [`ost.md`](./ost.md):
 **Go — approve POC (`pocs/spendcomb/`) and graduate to `combsmith/spendcomb` upon passing POC gates.**
 
 **What a POC must prove to graduate to `combsmith/spendcomb`:**
-1. Zero-dependency `pip install . && spendcomb scan examples/household.csv --html report.html` passes inside a clean `python:3.12-slim` container with no optional extras installed.
+1. Minimal-dependency (`PyYAML` only, per PRD) `pip install . && spendcomb scan examples/household.csv --html report.html` passes inside a clean `python:3.12-slim` container with no optional extras installed, and `pip freeze` shows no runtime packages beyond `PyYAML`.
 2. Cross-adapter parity passes across `CSV`, `Beancount`/`Fava`, and `Firefly III` JSON fixtures with `0` `bean-check` errors across property-based write tests.
-3. Backtest achieves `100%` recall across all seeded leak/anomaly classes and `< 3%` monthly false-positive rate after initial baseline triage.
+3. Backtest achieves `100%` recall across all seeded leak/anomaly classes and `< 3%` monthly false-positive rate after initial baseline triage; **and** a real household multi-year backtest (private, user-owned ledger) reports `>= 90%` recall on manually labeled historical leaks/anomalies with `< 3%` monthly false-positive rate after 1 baseline triage pass.
 4. Ownership of `spendcomb.com` and PyPI `spendcomb` is verified via private `don-petry/brand-ops` before any public incubator PR pushes.
 
 ## 8. Open questions
