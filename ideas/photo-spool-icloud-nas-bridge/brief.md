@@ -38,7 +38,7 @@ Free CLI (`osxphotos`, `4,077★`) and free one-way GUI (`ImmiBridge`, `448★`)
 
 **PhotoSpool's defensible wedge** sits at the intersection of two hard engineering problems detailed in [`market-research.md`](market-research.md) and [`brainstorm.md`](brainstorm.md):
 1. **Sleep-, SSD-, and travel-resilient Mac spooling** (`osxphotos` local staging → APFS-aware budget caps + bounded skip-list → atomic SSH/`rsync` + NAS destination → automated post-travel catchup flush).
-2. **Idempotent, loop-free bidirectional write-back** combining an authoritative provenance ledger (`mac_bridge_writes.jsonl`) with strict XMP/API ownership rules (separating Mac origin `.xmp` files from Immich API `tags`/`albums` reads so `:ro` or `:rw` Immich XMP sidecar jobs never trigger metadata ping-pong).
+2. **Idempotent, loop-free bidirectional write-back** combining an authoritative provenance ledger (`mac_bridge_writes.jsonl`) with strict XMP/API ownership rules (separating Mac origin `.xmp` files from Immich API `tags`/`albums` reads so `:ro` Immich External Library mounts avoid metadata ping-pong; `:rw` sidecar-write support is unvalidated until the provenance-filtering test passes).
 
 Because [WWDC26 Session 8018](https://developer.apple.com/videos/play/wwdc2026/8018/) left `PhotoKit` without public keyword fetch/query APIs and MAS sandboxing blocks direct `Photos.sqlite` + JXA writes, Developer-ID notarized distribution outside the App Store is the only viable path if a full native GUI is warranted.
 
@@ -49,13 +49,13 @@ Because [WWDC26 Session 8018](https://developer.apple.com/videos/play/wwdc2026/8
   1. **Phase 0 (Internal Hardening & Proof):** Second-Mac validation (`>= 7` clean nights), config externalization (YAML + templated `launchd` plists — zero hardcoded paths/hosts), and pytest/bats test suite.
   2. **Phase 1 (Public CLI/Daemon + Conversational Setup + SwiftBar v1 + Waitlist):** Open-source MIT engine (`PhotoSpool`) shipped with a read/setup `SKILL.md` wizard (handles TCC/FDA, SSH, `Photos.sqlite` canary, 4-layer healthcheck), optional lightweight SwiftBar status-bar plugin (`0` notarization cost), and a README native-app waitlist form.
   3. **Phase 2 (External Beta + Interviews + PhotoKit Write-Back Spike):** Validate generalization across external Macs/NASes, run `5` `#4341`/`r/immich` problem interviews, and run a 1-day `PhotoKit` vs. JXA POC.
-  4. **Phase 3 (Gated Native SwiftUI `.app` + Paid DMG/Sponsorware):** Only green-lit if `A1` + `A2` + `A3` pass; otherwise pivot to **Option D** (contribute spooling & write-back modules upstream to `ImmiBridge` / `mirror-immich`).
+  4. **Phase 3 (Gated Native SwiftUI `.app` + Paid DMG/Sponsorware):** Only green-lit if `A1` + `A2` + `A3` + `A4` all pass; otherwise follow the stop/pivot rules in §7 (**Option D** only when `A1 < 30` stars) (contribute spooling & write-back modules upstream to `ImmiBridge` / `mirror-immich`).
 
 ## 5. Value & feasibility (rough)
-- **Impact:** Medium. Solves genuine pain confirmed by `178` auth / `122` 2FA `icloudpd` issues and `165` upvotes on Immich `#4341`, capped by the Mac + Immich homelab overlap and free one-way incumbents.
+- **Impact:** Medium. Solves genuine pain indicated by `178` auth / `122` 2FA `icloudpd` issue search counts (`[ASSUMPTION]`, pending verification) and `165` upvotes on Immich `#4341`, capped by the Mac + Immich homelab overlap and free one-way incumbents.
 - **Effort:**
   - **Phase 0 + Phase 1 (generic MIT CLI/daemon, `SKILL.md`, SwiftBar v1, tests):** small (~1 week, engine already proven in production).
-  - **Phase 3 (notarized SwiftUI `MenuBarExtra` `.app` + Sparkle/DMG + paid/sponsor flow):** ~2–3 weeks of native macOS work, withheld behind `A1`–`A3`.
+  - **Phase 3 (notarized SwiftUI `MenuBarExtra` `.app` + Sparkle/DMG + paid/sponsor flow):** ~2–3 weeks of native macOS work, withheld behind `A1`–`A4`.
 - **Prioritization score:** ICE = `3 × 2 × 3 = 18 / 125`
   - **Impact `3/5`:** Compelling write-back + resilience wedge, bounded niche, free exporters already exist.
   - **Confidence `2/5`:** Strong `n=1` technical validation and verified market gaps (`ImmiBridge 448★`, `#4341`, MAS audit), zero external user telemetry so far.
@@ -68,28 +68,31 @@ Because [WWDC26 Session 8018](https://developer.apple.com/videos/play/wwdc2026/8
 | `A1` | Mac + Immich users want laptop-resilient spooling + bidirectional write-back beyond `osxphotos` + `ImmiBridge` | Niche is too small or satisfied by one-way tools | Publish anonymized MIT CLI + README demo + `SKILL.md` + SwiftBar recipe to `r/immich` & `r/selfhosted`. **Pass (`14` days):** `>= 75` GitHub stars (`>= 150` strong; `< 30` triggers Option D upstream PR pivot) `[ASSUMPTION]` | — |
 | `A2` | Immich → Apple Photos write-back is the decisive differentiator *and* generalizes beyond one machine | Product collapses into redundant one-way backup or collapses under support bugs | `5` problem interviews recruited from Immich `#4341` / `r/immich` **+** 14–30 day external beta. **Pass:** `>= 3/5` rank write-back top-3 unprompted **AND** `>= 10` external installs complete clean nightly runs (`>= 3` with write-back) with `0` metadata loops/corruption | — |
 | `A3` | Non-CLI users or convenience seekers actually want a native macOS `MenuBarExtra` app enough to waitlist | Spending `2–3` weeks on SwiftUI + Developer ID notarization is wasted effort | Fake-door `"Mac app waitlist"` link in the Phase 1 README (backed by Sparkle/SwiftUI preview). **Pass (`14` days):** `>= 15` waitlist sign-ups (`>= 30` strong) `[ASSUMPTION]` | — |
-| `A4` | `Photos.sqlite` canary + JXA write-back + XMP boundary hold across macOS versions without silent corruption | macOS `26`/`27` changes or Immich XMP Sidecar writes cause silent data loss or loops | Run read-only schema canary on `macOS 15` / `26` / `27` beta + enforce Immich `:ro` NAS policy test + 1-day `PhotoKit` vs. JXA write-back spike | — |
+| `A4` | `Photos.sqlite` canary + JXA write-back + XMP boundary hold across macOS versions without silent corruption | macOS `26`/`27` changes or Immich XMP Sidecar writes cause silent data loss or loops | Run read-only schema canary on `macOS 15` / `26` / `27` beta + enforce Immich `:ro` NAS policy test + 1-day `PhotoKit` vs. JXA write-back spike. **Pass:** canary passes read-only on `macOS 15` and `26` (`27` beta best-effort, non-blocking) and aborts fail-closed on a mutated-schema fixture; anti-loop integration test shows `0` re-applied writes over `>= 3` consecutive sync cycles with an Immich `:ro` mount; `:rw` mounts stay unsupported until the provenance-filter test passes | — |
 | `A5` | Users will sponsor or pay (`~$19` DMG) for the notarized native app | Phase 3 must stay MIT Sponsorware / free community release only | Optional `"Sponsor / early $19 DMG"` preference click on the waitlist form; measure conversion intent once `A3` passes | — |
 
 ## 7. Recommendation
-**Conditional go — authorize Phase 0 + Phase 1 only (`gate Phase 3 native GUI on A1–A3`).**
+**Conditional go — authorize Phase 0 + Phase 1 + Phase 2 evidence-gathering only (`gate Phase 3 native GUI on A1–A4`).**
 
 Unlike an unbuilt idea, the core engine already runs in production across `93k+` assets. Blocking the low-cost OSS launch would waste nearly free evidence generation, while approving the `2–3`-week native macOS app up front without external signal (`Confidence 2/5`, `ImmiBridge` ceiling at `448★`) would over-invest before validating demand.
 
 **What approving & merging this PR authorizes:**
 1. Execute **Phase 0** (second-Mac 7-night clean run, externalize config/plists, build automated test suite including XMP loop prevention & `Photos.sqlite` canary).
 2. Ship **Phase 1** (clean public MIT repo with CLI/daemon, conversational `SKILL.md` setup wizard, optional SwiftBar status view, and native-app waitlist) to collect **`A1`–`A3`** evidence (`14`–`30` days).
+3. Run **Phase 2** evidence-gathering (5 problem interviews, external beta, 1-day `PhotoKit` vs. JXA spike, multi-version canary runs) to produce **`A2`/`A4`** evidence. Phase 2 builds nothing gated; the notarized `.app` (Phase 3) still requires a separate go decision after all gates pass.
 
 **Stop / pivot triggers (no Phase 3 GUI build, no product-repo graduation):**
 - `A1 < 30` GitHub stars after `14` days → archive standalone product push and execute **Option D** (upstream PRs to `ImmiBridge` / `mirror-immich` / `osxphotos` ecosystem).
 - `A1` `30–74★` or `< 3/5` interviewees care about write-back → refine positioning or keep as a small MIT utility without building a notarized app.
+- `A1 >= 75` stars but `A2`, `A3`, or `A4` fails → no Phase 3 build; keep CLI + `SKILL.md` + SwiftBar, fix or re-test the failed gate (Option D applies only when `A1 < 30`).
 - `A3 < 15` waitlist sign-ups → keep CLI + `SKILL.md` + SwiftBar permanently; skip SwiftUI `MenuBarExtra` app.
 - Immich ships first-party two-way Apple Photos sync or macOS breaks unrecoverable JXA/schema invariants without workaround.
 
-**Full native GUI + product graduation requires ALL three green after Phase 1/2:**
+**Full native GUI + product graduation requires ALL four green after Phase 1/2:**
 1. `A1`: `>= 75` GitHub stars in `14` days.
 2. `A2`: `>= 3/5` interviewees value write-back unprompted **and** `>= 10` outside installs complete clean nightly runs (`>= 3` on write-back, `0` corruption/loops).
-3. `A3`: `>= 15` Mac app waitlist sign-ups in `14` days (`+ A4` macOS schema canary & anti-loop tests passing).
+3. `A3`: `>= 15` Mac app waitlist sign-ups in `14` days.
+4. `A4`: schema canary and anti-loop tests pass (criteria in §6).
 
 ## 8. Open questions
 - **External Mac diversity (`A2`/`A4`):** How reliably do the 20h `caffeinate` window, `osxphotos` snapshot timing, APFS purgeable space telemetry, and JXA album/keyword writes behave on external `macOS 15` / `macOS 26` / `macOS 27` libraries with non-default naming/locales?
