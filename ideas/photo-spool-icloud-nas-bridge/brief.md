@@ -84,7 +84,7 @@ Unlike an unbuilt idea, the core engine already runs in production across `93k+`
 **Stop / pivot triggers (no Phase 3 GUI build, no product-repo graduation):**
 - `A1 < 30` GitHub stars after `14` days → archive standalone product push and execute **Option D** (upstream PRs to `ImmiBridge` / `mirror-immich` / `osxphotos` ecosystem).
 - `A1` `30–74★` or `< 3/5` interviewees care about write-back → refine positioning or keep as a small MIT utility without building a notarized app.
-- `A1 >= 75` stars but `A2`, `A3`, or `A4` fails → no Phase 3 build; keep CLI + `SKILL.md` + SwiftBar, fix or re-test the failed gate (Option D applies only when `A1 < 30`).
+- `A1 >= 75` stars but `A2`, `A3`, or `A4` fails → no Phase 3 build; keep CLI + `SKILL.md` + SwiftBar. Fix or re-test a failed `A2`/`A4` gate; an `A3` miss is final (next bullet), so it is never re-tested. Option D applies only when `A1 < 30`.
 - `A3 < 15` waitlist sign-ups → keep CLI + `SKILL.md` + SwiftBar permanently; skip SwiftUI `MenuBarExtra` app.
 - Immich ships first-party two-way Apple Photos sync or macOS breaks unrecoverable JXA/schema invariants without workaround.
 
