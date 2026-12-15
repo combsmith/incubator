@@ -21,7 +21,7 @@ flowchart TD
     OPP3 --> S3["Solution: Dual UI (Fava 1-click tab + standalone --html dashboard) + actionable webhook/Home Assistant triage persisting verdicts back to Git or state.yaml"]
 
     S1 --> A1["Assumption Test: Cross-adapter equivalence suite produces identical findings across CSV, Beancount, and Firefly synthetic fixtures in clean Docker"]
-    S2 --> A2["Assumption Test: Synthetic 18-month ledger + historical backtest hits 100% leak recall and < 3% monthly false positives after baseline pass"]
+    S2 --> A2["Assumption Test: Synthetic 18-month ledger hits 100% seeded-leak recall, and a real household multi-year backtest hits >= 90% recall on manually labeled leaks/anomalies, each with < 3% monthly false positives after baseline pass"]
     S3 --> A3["Assumption Test: 1,000+ property-based .bean mutation writes produce 0 bean-check errors or comment corruption"]
 ```
 
