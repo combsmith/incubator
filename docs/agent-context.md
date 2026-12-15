@@ -74,8 +74,9 @@ No application secrets are needed for local work. In CI:
 - **Edit the standards, not these copies.** Workflow stubs and baseline files are regenerated
   from `combsmith/.github` (`standards/`). Changes to the org-wide pattern belong in a PR
   against that repo and are then propagated to the fleet — do not fork the pattern here.
-- `ci.yml` ships as a passing placeholder; a real repo replaces the stub step with its stack's
-  lint / format / typecheck / test / coverage steps (see `BOOTSTRAP.md`).
+- `ci.yml` already runs the DemandRadar stack stages (ruff lint + format, mypy, pytest, and the
+  80% coverage gate) alongside the org-standard placeholder step. Keep those stages; add new
+  stack steps next to them rather than replacing them (see `BOOTSTRAP.md`).
 
 ## Language Instruction Files
 
