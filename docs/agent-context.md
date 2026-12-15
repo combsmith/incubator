@@ -10,14 +10,14 @@ unchanged, so it still names `repo-template` (the scaffold this repo was created
 `repo-template` is the org baseline scaffold for new `combsmith` repositories:
 click **Use this template** to create a repo pre-wired with the standard workflow
 stubs and baseline files. Its "code" is GitHub Actions workflows and Markdown docs —
-there is no application runtime and no local automation scripts. The workflow stubs and
+the only runnable code is the `pocs/demand-radar/` Python package and `scripts/incubation-gate.sh`. The workflow stubs and
 baseline files are a distribution artifact of the org standards in
 [`combsmith/.github`](https://github.com/combsmith/.github) (`standards/`)
 and are regenerated from there.
 
 ## Tech Stack
 
-- **Runtime:** None — this is a template/scaffold repo, not a deployable application.
+- **Runtime:** No deployable application; runnable code is limited to `pocs/demand-radar/` (Python) and `scripts/incubation-gate.sh`.
 - **CI / config:** GitHub Actions workflow stubs (YAML) under `.github/workflows/`; Dependabot; SonarCloud.
 - **Docs:** Markdown (`AGENTS.md`, `CLAUDE.md`, `BOOTSTRAP.md`, `README.md`).
 - **Tooling:** `bats` (compliance regression tests in `tests/`), `gh` CLI (workflow automation via CI).
