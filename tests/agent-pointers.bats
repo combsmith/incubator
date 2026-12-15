@@ -9,11 +9,11 @@ setup() {
 }
 
 @test "CLAUDE.md is exactly the @AGENTS.md pointer" {
-  [ "$(od -An -c "$ROOT/CLAUDE.md" | tr -s ' ' | tr -d '\n')" = " @ A G E N T S . m d \n" ]
+  echo "@AGENTS.md" | diff -u "$ROOT/CLAUDE.md" -
 }
 
 @test "GEMINI.md is exactly the @AGENTS.md pointer" {
-  [ "$(od -An -c "$ROOT/GEMINI.md" | tr -s ' ' | tr -d '\n')" = " @ A G E N T S . m d \n" ]
+  echo "@AGENTS.md" | diff -u "$ROOT/GEMINI.md" -
 }
 
 @test "copilot-instructions.md is the pointer stub (under 2 KB, points to AGENTS.md)" {
