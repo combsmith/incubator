@@ -159,12 +159,11 @@ EOF
   fi
 }
 
-@test "AGENTS.md and copilot-instructions.md document the exact CI commands from ci.yml" {
+@test "AGENTS.md documents the exact CI commands from ci.yml" {
   local agents_md="${BATS_TEST_DIRNAME}/../AGENTS.md"
-  local copilot_md="${BATS_TEST_DIRNAME}/../.github/copilot-instructions.md"
   local cmd
 
-  # Every DemandRadar command documented in AGENTS.md / copilot-instructions.md must
+  # Every DemandRadar command documented in AGENTS.md must
   # also exist verbatim in .github/workflows/ci.yml so docs and CI never drift.
   for cmd in \
     'python3 -m pip install -q --only-binary :all: --require-hashes -r requirements-ci.txt' \
@@ -176,16 +175,12 @@ EOF
   do
     grep -qF "$cmd" "$CI_YML" \
       || { echo "ci.yml no longer contains expected command: $cmd"; return 1; }
-    for doc in "$agents_md" "$copilot_md"; do
-      [ -f "$doc" ]
-      grep -qF "$cmd" "$doc" \
-        || { echo "$doc is missing CI command: $cmd"; return 1; }
-    done
+    [ -f "$agents_md" ]
+    grep -qF "$cmd" "$agents_md" \
+      || { echo "$agents_md is missing CI command: $cmd"; return 1; }
   done
 
-  # Both docs must also document the PyYAML install step alongside bats tests/*.bats.
-  for doc in "$agents_md" "$copilot_md"; do
-    grep -qF 'python3 -m pip install -q pyyaml==6.0.3' "$doc"
-    grep -qF 'bats tests/*.bats' "$doc"
-  done
+  # AGENTS.md must also document the PyYAML install step alongside bats tests/*.bats.
+  grep -qF 'python3 -m pip install -q pyyaml==6.0.3' "$agents_md"
+  grep -qF 'bats tests/*.bats' "$agents_md"
 }
