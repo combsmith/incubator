@@ -6,6 +6,10 @@ This repository follows the organization-wide development standards defined in
 Read that file before making changes that touch CI, agent configuration, repo
 settings, or labels. Repo-specific deviations, if any, are documented below.
 
+Read [docs/agent-context.md](docs/agent-context.md) before changing workflows, tests,
+secrets or project layout. It holds the repo context, environment variables, testing
+framework and repo-specific overrides.
+
 ## Pre-Commit Quality Checks
 
 Before committing or pushing any changes, run the repository's local CI checks:
