@@ -31,7 +31,7 @@ Open-source personal finance tools are split into two disconnected halves: **led
 
 ## Architecture & Data Contract (Decoupled Concentric Rings)
 
-1. **Ring 0 — Pure Stdlib Core Engine (`Python >= 3.11` + `PyYAML`):** Operates strictly over a canonical 8-field `Transaction` model (`tx_id, posted_date, account, payee, narration, amount: Decimal, currency, status: posted|pending`) + `SubscriptionRule` + portable `state.yaml` verdict store. Optional `[ml]` extra unlocks `PyOD` (`ECOD` / `IsolationForest`), degrading cleanly to zero-dep `MAD` statistics when absent.
+1. **Ring 0 — Minimal-Dependency Core Engine (`Python >= 3.11` + `PyYAML`):** Operates strictly over a canonical 8-field `Transaction` model (`tx_id, posted_date, account, payee, narration, amount: Decimal, currency, status: posted|pending`) + `SubscriptionRule` + portable `state.yaml` verdict store. Optional `[ml]` extra unlocks `PyOD` (`ECOD` / `IsolationForest`), degrading cleanly to zero-dep `MAD` statistics when absent.
 2. **Ring 1 — Pluggable `LedgerAdapter`s:** Built-in zero-dep adapters (`csv`, `ofx`, `simplefin`, `plaid`, `hledger`, `firefly`) plus optional extras (`[beancount]`, `[actual]`). Note: Beancount integration **explicitly avoids `plugin "..."`** inside `.bean` files so `bean-check` and external syncs never fail on loader hooks.
 3. **Ring 2 — Dual Review UIs:** Native `FavaExtensionBase` tab (`custom "fava-extension" "spendcomb.fava"`) with live POST triage endpoints, **plus** zero-server standalone `--html` interactive report for `CSV`/`Firefly`/`Actual`/`hledger` users.
 4. **Ring 3 — CLI, CI & Notifiers:** Read-only default CLI (`table`, `--json`, `--markdown`, CI exit codes) + pluggable `Notifier` backends (`webhook`/`ntfy`/Slack/Discord + Home Assistant actionable mobile push).
@@ -61,7 +61,7 @@ Open-source personal finance tools are split into two disconnected halves: **led
 
 ## Non-Functional Requirements
 
-- **Zero-Dependency Core:** Core install requires only `Python >= 3.11` and `PyYAML`; `[beancount]`, `[fava]`, `[actual]`, and `[ml]` remain strictly optional extras.
+- **Minimal-Dependency Core:** Core install requires only `Python >= 3.11` and `PyYAML`; `[beancount]`, `[fava]`, `[actual]`, and `[ml]` remain strictly optional extras.
 - **Financial Precision & Determinism:** All money math uses `decimal.Decimal`; identical inputs yield deterministic results.
 - **Privacy & Zero Telemetry:** Rings 0–2 make zero outbound network requests unless a user explicitly enables a remote adapter (`Firefly III` / `SimpleFIN`) or `Notifier`.
 - **Performance:** Scans `50,000` normalized transactions in `< 2.0s` (core statistical mode) and `< 5.0s` (`[ml]` mode).
