@@ -19,7 +19,7 @@ Give Mac households running iCloud `Optimize Mac Storage` a reliable, set-and-fo
 Referencing personas defined in [`brief.md`](brief.md) §2:
 
 - **Primary (Wedge B — Mac + Immich Homelab Household):** Apple Silicon / Intel Mac laptop user with `Optimize Mac Storage` enabled, a NAS over SSH/`rsync`, and self-hosted Immich, tired of `icloudpd` auth failures and manual script babysitting, and wanting curated Immich albums/tags written back to Apple Photos.
-- **Secondary (Wedge A — Non-CLI Mac User, Gated to Phase 3):** Household Mac owner who wants the same 3-2-1 NAS backup + Immich bridge through a guided, Developer-ID-notarized menu-bar app instead of `launchd` and YAML config — unlocked only after CLI/waitlist validation gates pass.
+- **Secondary (Wedge A — Non-CLI Mac User, Gated to Phase 3):** Household Mac owner who wants the same NAS backup copy (full 3-2-1 replication out of scope for v1) + Immich bridge through a guided, Developer-ID-notarized menu-bar app instead of `launchd` and YAML config — unlocked only after CLI/waitlist validation gates pass.
 - **Core JTBD:** *"Keep every original photo/video and Apple Photos organization safely mirrored to my NAS while traveling or sleeping, and bring my family/Immich organization back into Apple Photos automatically without silent metadata loops or SSD exhaustion."*
 
 ## Functional Requirements

@@ -13,7 +13,7 @@ status: final
 - **Last updated:** 2026-12-12
 
 ## 1. Problem
-Mac households that treat Apple Photos / iCloud as the daily camera roll increasingly want both a real 3-2-1 copy on a home NAS (`YYYY/MM` originals + `.xmp` sidecars) and self-hosted Immich search, tagging, and albums. Today's alternatives each break on real laptops:
+Mac households that treat Apple Photos / iCloud as the daily camera roll increasingly want both a real NAS copy (one extra copy on home storage; full 3-2-1 replication is out of scope for v1) (`YYYY/MM` originals + `.xmp` sidecars) and self-hosted Immich search, tagging, and albums. Today's alternatives each break on real laptops:
 
 - **Headless iCloud web scrapers** (`icloudpd`, `12,600★`) break repeatedly on Apple web auth, 2FA, and Advanced Data Protection changes (`178` auth issues, `122` 2FA issues, Dec 2026 breakages `#1499`/`#1557`/`#1487`, plus maintainer recruitment `#1305`). They also miss local-only Apple Photos metadata.
 - **Direct Mac-to-SMB exports (`osxphotos` DIY)** stall or time out (~20h crawls) when laptops run `Optimize Mac Storage`, sleep overnight, leave the home LAN while traveling, or hit SMB reconnect glitches *(evidenced on the author's 93k-asset production setup in Discussion #227; broader prevalence unmeasured)*.
@@ -90,7 +90,7 @@ Unlike an unbuilt idea, the core engine already runs in production across `93k+`
 
 **Full native GUI + product graduation requires ALL four green after Phase 1/2:**
 1. `A1`: `>= 75` GitHub stars in `14` days.
-2. `A2`: `>= 3/5` interviewees value write-back unprompted **and** `>= 10` outside installs complete clean nightly runs (`>= 3` on write-back, `0` corruption/loops).
+2. `A2`: `>= 3/5` interviewees value write-back unprompted **and** `>= 10` outside installs complete clean nightly runs (`>= 3` on write-back, `0` corruption/loops) **and** that cohort retains clean nightly operation for `30` days before Phase 3 graduation.
 3. `A3`: `>= 15` Mac app waitlist sign-ups in `14` days.
 4. `A4`: schema canary and anti-loop tests pass (criteria in §6).
 
