@@ -222,11 +222,37 @@ jobs:
           find pocs/demand-radar/output/deepdive -maxdepth 1 -name '*.md' -exec cp {} _site/demand-radar/output/deepdive/ \;
           printf '%s\n' \
             '<!doctype html>' \
+            '<html lang="en">' \
+            '<head>' \
             '<meta charset="utf-8">' \
             '<meta http-equiv="refresh" content="0; url=demand-radar/">' \
+            '<link rel="canonical" href="https://incubator.combsmith.com/demand-radar/">' \
             '<title>DemandRadar</title>' \
-            '<a href="demand-radar/">DemandRadar dashboard</a>' \
+            '<script async src="https://www.googletagmanager.com/gtag/js?id=G-RKM2V4WQ9D"></script>' \
+            '<script>' \
+            '  window.dataLayer = window.dataLayer || [];' \
+            '  function gtag(){dataLayer.push(arguments);}' \
+            "  gtag('js', new Date());" \
+            "  gtag('config', 'G-RKM2V4WQ9D', { 'send_page_view': false });" \
+            '</script>' \
+            '</head>' \
+            '<body><a href="demand-radar/">DemandRadar dashboard</a></body>' \
+            '</html>' \
             > _site/index.html
+          printf '%s\n' \
+            'User-agent: *' \
+            'Allow: /' \
+            '' \
+            'Sitemap: https://incubator.combsmith.com/sitemap.xml' \
+            > _site/robots.txt
+          printf '%s\n' \
+            '<?xml version="1.0" encoding="UTF-8"?>' \
+            '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' \
+            '  <url>' \
+            '    <loc>https://incubator.combsmith.com/demand-radar/</loc>' \
+            '  </url>' \
+            '</urlset>' \
+            > _site/sitemap.xml
 
       - name: Upload Pages artifact
         if: ${{ steps.pipeline.outcome == 'success' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
