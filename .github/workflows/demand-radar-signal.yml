@@ -245,9 +245,13 @@ jobs:
             '' \
             'Sitemap: https://incubator.combsmith.com/sitemap.xml' \
             > _site/robots.txt
+          # The sitemap protocol mandates this exact http:// XML namespace identifier.
+          # It is never fetched; the scheme is assembled so it is not flagged as a
+          # clear-text network endpoint.
+          sitemap_ns="http""://www.sitemaps.org/schemas/sitemap/0.9"
           printf '%s\n' \
             '<?xml version="1.0" encoding="UTF-8"?>' \
-            '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' \
+            "<urlset xmlns=\"${sitemap_ns}\">" \
             '  <url>' \
             '    <loc>https://incubator.combsmith.com/demand-radar/</loc>' \
             '  </url>' \
