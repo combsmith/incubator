@@ -44,11 +44,11 @@ Because [WWDC26 Session 8018](https://developer.apple.com/videos/play/wwdc2026/8
 
 ## 4. Opportunity → solution
 - **Desired outcome metric:** Mac + Immich households running PhotoSpool nightly with zero manual recovery, retained at `30` days.
-- **Leading indicators (`A1`–`A3`):** `>= 75` GitHub stars (`>= 150` strong) + `>= 15` native Mac app waitlist sign-ups (`>= 30` strong) within `14` days of public CLI launch, paired with `>= 3/5` unprompted write-back interview preference and `>= 10` clean external beta installs (`>= 3` running write-back). `[ASSUMPTION]`
+- **Leading indicators (`A1`–`A3`):** `>= 75` GitHub stars (`>= 150` strong) + `>= 15` native Mac app waitlist sign-ups (`>= 30` strong) within `14` days of public CLI launch, paired with `>= 3/5` unprompted write-back interview preference and `>= 10` clean external beta installs (`>= 3` running write-back) retaining clean nightly operation for `30` days before Phase 3 graduation. `[ASSUMPTION]`
 - **Phased solution:**
   1. **Phase 0 (Internal Hardening & Proof):** Second-Mac validation (`>= 7` clean nights), config externalization (YAML + templated `launchd` plists — zero hardcoded paths/hosts), and pytest/bats test suite.
   2. **Phase 1 (Public CLI/Daemon + Conversational Setup + SwiftBar v1 + Waitlist):** Open-source MIT engine (`PhotoSpool`) shipped with a read/setup `SKILL.md` wizard (handles TCC/FDA, SSH, `Photos.sqlite` canary, 4-layer healthcheck), optional lightweight SwiftBar status-bar plugin (`0` notarization cost), and a README native-app waitlist form.
-  3. **Phase 2 (External Beta + Interviews + PhotoKit Write-Back Spike):** Validate generalization across external Macs/NASes, run `5` `#4341`/`r/immich` problem interviews, and run a 1-day `PhotoKit` vs. JXA POC.
+  3. **Phase 2 (External Beta + Interviews + PhotoKit Write-Back Spike):** Validate generalization across external Macs/NASes with cohort retaining clean nightly operation for `30` days, run `5` `#4341`/`r/immich` problem interviews, and run a 1-day `PhotoKit` vs. JXA POC.
   4. **Phase 3 (Gated Native SwiftUI `.app` + Paid DMG/Sponsorware):** Only green-lit if `A1` + `A2` + `A3` + `A4` all pass; otherwise follow the stop/pivot rules in §7 (**Option D** only when `A1 < 30` stars) (contribute spooling & write-back modules upstream to `ImmiBridge` / `mirror-immich`).
 
 ## 5. Value & feasibility (rough)
