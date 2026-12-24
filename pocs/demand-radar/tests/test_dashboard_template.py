@@ -126,3 +126,11 @@ class TestFilterTooltips:
     def test_copy_explains_the_control(self, scan, group, label, needle):
         ctrl = next(c for c in scan.controls if c[0] == group and c[3].replace("\xa0", " ").strip() == label)
         assert needle in scan.tips[_tip_ref(ctrl)]
+
+
+class TestGoogleAnalyticsTag:
+    def test_dashboard_template_includes_combsmith_ga4_tag(self):
+        with open(TEMPLATE, encoding="utf-8") as f:
+            html = f.read()
+        assert "https://www.googletagmanager.com/gtag/js?id=G-RKM2V4WQ9D" in html
+        assert "gtag('config', 'G-RKM2V4WQ9D')" in html
