@@ -134,3 +134,8 @@ class TestGoogleAnalyticsTag:
             html = f.read()
         assert "https://www.googletagmanager.com/gtag/js?id=G-RKM2V4WQ9D" in html
         assert "gtag('config', 'G-RKM2V4WQ9D')" in html
+
+    def test_dashboard_discloses_analytics(self):
+        with open(TEMPLATE, encoding="utf-8") as f:
+            html = f.read()
+        assert "loads Google Analytics (GA4)" in html
