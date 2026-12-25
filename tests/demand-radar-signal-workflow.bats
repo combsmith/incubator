@@ -136,6 +136,16 @@ _perms() {
   printf '%s\n' "$upload" | grep -qE '^          path: _site$'
 }
 
+@test "the staged site includes robots.txt, sitemap.xml, and root GA4 loader" {
+  stage="$(_step_block refresh "Stage the dashboard for GitHub Pages")"
+  printf '%s\n' "$stage" | grep -qF '_site/robots.txt'
+  printf '%s\n' "$stage" | grep -qF 'Sitemap: https://incubator.combsmith.com/sitemap.xml'
+  printf '%s\n' "$stage" | grep -qF '_site/sitemap.xml'
+  printf '%s\n' "$stage" | grep -qF '<loc>https://incubator.combsmith.com/demand-radar/</loc>'
+  printf '%s\n' "$stage" | grep -qF 'https://www.googletagmanager.com/gtag/js?id=G-RKM2V4WQ9D'
+  printf '%s\n' "$stage" | grep -qF 'send_page_view'
+}
+
 # ── action pinning ──────────────────────────────────────────────────────────────
 
 @test "upload-pages-artifact and deploy-pages are used, in the right jobs" {
