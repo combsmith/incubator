@@ -91,6 +91,8 @@ def _valid_iso_date(value):
     text = (value or "").strip()
     if not text:
         return ""
+    if not re.match(r"^\d{4}-\d{2}-\d{2}$", text):
+        return ""
     try:
         date_cls.fromisoformat(text)
         return text
