@@ -11,6 +11,7 @@ import html
 import json
 import os
 import re
+from datetime import date as date_cls
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -20,7 +21,6 @@ DEFAULT_QUEUE = os.path.join(HERE, "output", "promotion-queue.md")
 DEFAULT_OUT = os.path.join(REPO_ROOT, "_site", "index.html")
 URL_RE = re.compile(r"https://[A-Za-z0-9._~:/?#@!$&'*+,;=%-]+")
 REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
-DATE_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$")
 
 
 def _parse_scalar(raw):
@@ -82,7 +82,13 @@ def _valid_repo_slug(value):
 
 def _valid_iso_date(value):
     text = (value or "").strip()
-    return text if DATE_RE.fullmatch(text) else ""
+    if not text:
+        return ""
+    try:
+        date_cls.fromisoformat(text)
+        return text
+    except ValueError:
+        return ""
 
 
 def _bullet_value(text, label_prefix):
