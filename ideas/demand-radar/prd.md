@@ -90,7 +90,7 @@ Meeting the first two rows is the **graduation trigger** that re-opens `brief.md
 
 **Out, explicitly:** a product repo; external users or pricing; auto-opening Discussions;
 TikTok or any scraping outside published API limits; paid ASO on the critical path;
-changes to the already-shipped GitHub Pages publication of the dashboard (Discussion #165, #181; only the one-time Pages enablement setting remains); moving the code
+changes to the already-live GitHub Pages publication of the dashboard (https://incubator.combsmith.com/demand-radar/, Discussion #165, #181); moving the code
 out of `pocs/` (decided at the graduation trigger, not now).
 
 ## Open Questions
