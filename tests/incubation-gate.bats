@@ -300,3 +300,15 @@ EOF
   [ "$status" -eq 0 ]
   [[ "$output" == *"COMPLETE ✅"* ]]
 }
+
+@test "fm_field: decodes doubled apostrophe in single-quoted scalar" {
+  printf -- "---\nparked_reason: 'It''s parked'\n---\n" > "$WORK/q.md"
+  [ "$(fm_field "$WORK/q.md" "parked_reason")" = "It's parked" ]
+}
+
+@test "_is_valid_repo: rejects dot-only owner/repo segments" {
+  run _is_valid_repo "../evil"; [ "$status" -ne 0 ]
+  run _is_valid_repo "./demo"; [ "$status" -ne 0 ]
+  run _is_valid_repo "combsmith/.."; [ "$status" -ne 0 ]
+  run _is_valid_repo "combsmith/demo.app"; [ "$status" -eq 0 ]
+}

@@ -44,6 +44,9 @@ fm_field() {
           if (q == "\"" && c == "\\" && i < length(rest)) {
             out = out substr(rest, i + 1, 1)
             i++
+          } else if (q == "'"'"'" && c == q && substr(rest, i + 1, 1) == q) {
+            out = out q
+            i++
           } else if (c == q) {
             break
           } else {
@@ -128,7 +131,10 @@ _is_valid_date() {
 
 # _is_valid_repo <owner/repo> — validates GitHub owner/repo slug.
 _is_valid_repo() {
-  [[ "${1:-}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]
+  local slug="${1:-}"
+  [[ "$slug" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || return 1
+  local owner="${slug%%/*}" repo="${slug##*/}"
+  [[ "$owner" != "." && "$owner" != ".." && "$repo" != "." && "$repo" != ".." ]]
 }
 
 # check_artifact <idea-dir> <artifact-index> [allow_graduated] — echo "PASS|reason" / "FAIL|reason";
