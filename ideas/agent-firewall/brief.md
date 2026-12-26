@@ -59,16 +59,16 @@ Key takeaways:
 
 - **Static scanners cover adjacent ground, not the whole chain.** `zizmor` catches GitHub
   Actions template injection and overscoped tokens; Red Hat's `harness-eval`
-  ([arXiv:2609.07360](https://arxiv.org/abs/2609.07360)) audits agent config files offline;
+  ([arXiv:2609.07360](https://arxiv.org/abs/2609.07360), citation ID to re-verify at Phase 0 kickoff) audits agent config files offline;
   the org's `agent-shield.yml` handles static structural checks. None inspects runtime
   event payloads or verifies multi-job split-trust LLM-to-write artifact gates.
 - **Runtime ML guardrail libraries are poorly matched to GHA pre-steps.**
-  `protectai/llm-guard` was archived read-only on 2026-07-09; Meta's Llama Prompt Guard 2
+  `protectai/llm-guard` is reported archived read-only on 2026-07-09 *(date to re-verify at Phase 0 kickoff)*; Meta's Llama Prompt Guard 2
   and managed APIs require model hosting or external API secrets and still do not enforce
   CI permissions or actor gating.
 - **Real-world 2026 incident classes reinforce defense-in-depth.** Corroborated reports
   document bot-actor suffix bypasses + OIDC exposure in `claude-code-action` (fixed in
-  `v1.0.94+`), issue-title indirect injection → shared cache poisoning in Clinejection,
+  `v1.0.94+`, *version to re-verify at Phase 0 kickoff*), issue-title indirect injection → shared cache poisoning in Clinejection,
   and multi-vendor PromptPwnd patterns (exact #115 figures like `4 days`, `8 hours`,
   `5 Fortune 500` remain `[bot-cited in #115; verify primary source]`). All point to
   **architectural containment (CaMeL, [arXiv:2503.18813](https://arxiv.org/abs/2503.18813))
@@ -115,8 +115,7 @@ Mapped onto [`ost.md`](./ost.md):
 - **Prioritization score — ICE (shown, with reasoning):**
   - **Impact = 4/5.** Prevents credential/OIDC/write-token blast radius across live org
     agents, even though no org compromise has occurred yet.
-  - **Confidence = 3/5.** High confidence in Layer 1 & Layer 3 (already proven in-repo via
-    `demand-radar-signal.yml` and `feature-ideation.yml`); moderate confidence in Layer 2's
+  - **Confidence = 3/5.** Moderate-to-high confidence in Layer 1 & Layer 3 (job handoff proven in `demand-radar-signal.yml`, though its analyst tool allowlist does not yet meet FR-2; collaborator lookup proven in `feature-ideation.yml`); moderate confidence in Layer 2's
     benign false-positive rate until tested on real org event logs.
   - **Ease = 4/5.** Layers 1–3 need only Python stdlib + `PyYAML`, zero new secrets, and
     no hosted backend.
@@ -129,7 +128,7 @@ Mapped onto [`ost.md`](./ost.md):
 |---|-----------|-----------|---------------|--------|
 | 1 | Layer 2 achieves low false positives (`< 2%` [ASSUMPTION]) on real PR/issue/discussion/review text without missing known injection classes | Maintainers disable `enforce` mode from alert fatigue, reverting to zero protection | Build the zero-PII adversarial + benign evaluation corpus and replay 200+ historical `combsmith/incubator` issues/PRs/reviews/App Store excerpts in `mode: audit` | **OPEN** — corpus not built yet |
 | 2 | Central reusable workflows (`combsmith/.github`, `.github-private`) do not already fully cover Layers 1–3 | We duplicate existing checks instead of composing with `agent-shield` and reusables | Phase 0 read-only audit of `agent-shield-reusable.yml`, `dev-lead-reusable.yml`, `feature-ideation-reusable.yml`, `persona-mention-reusable.yml`, `pr-review-mention-reusable.yml`, `pr-auto-review-reusable.yml`, `decision-brief-reusable.yml` | **OPEN** — outside this repo; must run first |
-| 3 | Split-trust job separation (Layer 1) is enforceable without breaking `dev-lead.yml` or mention workflows | Workflows cannot adopt the contract because editing/posting requires inline write access | Map each of the 7 agent workflows (excl. pure-bash dispatcher `initiative-driver.yml`) against the Layer 1 contract; define explicit documented exceptions via external `.github/agent-firewall-waivers.yml` (e.g., trusted-maintainer-only coding job) where full split isn't viable | **PARTLY PROVEN** — proven in `demand-radar-signal.yml`; unverified on `dev-lead.yml` |
+| 3 | Split-trust job separation (Layer 1) is enforceable without breaking `dev-lead.yml` or mention workflows | Workflows cannot adopt the contract because editing/posting requires inline write access | Map each of the 7 agent workflows (excl. pure-bash dispatcher `initiative-driver.yml`) against the Layer 1 contract; define explicit documented exceptions via external `.github/agent-firewall-waivers.yml` (e.g., trusted-maintainer-only coding job) where full split isn't viable | **PARTLY PROVEN** — job handoff proven in `demand-radar-signal.yml` (analyst tool allowlist still needs FR-2 remediation or waiver); unverified on `dev-lead.yml` |
 | 4 | Nonce-tagged boundary envelopes + normalization reduce indirect injection success even without Layer 4 | Payload wrapping gives negligible benefit vs Layer 1 containment alone | Run automated prompt-injection test harness against a read-only sandbox model with vs without Layer 2 normalization & nonce envelope | **OPEN** |
 | 5 | Fail-closed defaults won't cause unacceptable CI outages from scanner bugs or rate-limited GitHub APIs | Maintainers switch to `audit` permanently after one flaky runner outage | Fault-injection test suite (malformed JSON, crash, API 502/timeout) + 2–4 week `mode: audit` soak before enabling `mode: enforce` | **OPEN** |
 | 6 | Collaborator REST API check + bot allowlist accurately identifies trusted actors in private org repos | Legitimate org bots or private members get silently blocked | Replay `feature-ideation.yml`'s pattern against real recent webhook payloads (including Renovate/Dependabot/`github-actions`) | **PARTLY PROVEN** — `feature-ideation.yml` lines 127–137 already use this API pattern in production |
@@ -185,7 +184,8 @@ audit-mode approval in items 1–3 above):
 harness**, not as a path to product-repo graduation. Per [`ideas/PACKAGE.md`](../PACKAGE.md)'s
 internal-tooling exception, approval here authorises the scoped Phase 0 audit, POC build
 in `pocs/agent-firewall/`, and shadow-mode dogfooding defined in `prd.md`, and explicitly
-defers standalone product-repo graduation to the downstream trigger above.
+defers both follow-on `mode: enforce` wiring in `combsmith/.github`/`.github-private` and
+standalone product-repo graduation to separate future decisions (graduation trigger above).
 
 **Hard gate:** the go/no-go decision belongs to a human code owner (PR approval +
 `idea:approved` when applicable). This brief informs that decision; it does not make it.

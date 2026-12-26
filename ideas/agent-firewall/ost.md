@@ -19,7 +19,7 @@ flowchart TD
     O --> OPP3["Opportunity: Arbitrary external users or spoofed [bot] apps can trigger privileged agent runs"]
     O --> OPP4["Opportunity: Noisy regexes or flaky scanners cause maintainers to bypass security permanently"]
 
-    OPP1 --> S1["✅ Split-trust pattern: read-only model job -> artifact -> clean-checkout write job + deterministic gate (demand-radar-signal.yml)"]
+    OPP1 --> S1["⚠️ Split-trust job handoff: read-only token model job -> artifact -> clean-checkout write job + deterministic gate (demand-radar-signal.yml; tool allowlist still needs FR-2 remediation/waiver)"]
     OPP1 --> S2["⬜ Layer 1 contract validator: audit all workflow YAML graphs for write scopes, env: passing, cache isolation, waivers"]
     OPP2 --> S3["⬜ Layer 2 deterministic normalizer & scanner: NFKC, strip/flag bidi & HTML comments, nonce envelope, linear-time rules"]
     OPP2 --> S4["⬜ Layer 4 optional LLM classifier: strictly opt-in for ambiguous scores only (default OFF)"]
@@ -42,7 +42,7 @@ flowchart TD
   firewall that maintainers disable for false positives moves the real security outcome to
   zero.
 - **Architectural containment (`OPP1`, `OPP3`) precedes probabilistic detection (`OPP2`,
-  `OPP4`).** Both already have one proven in-repo precedent (`demand-radar-signal.yml` and
+  `OPP4`).** Both already have an in-repo precedent (`demand-radar-signal.yml` job handoff — tool allowlist still needs FR-2 remediation/waiver — and
   `feature-ideation.yml`); the missing piece is enforcing them uniformly across every
   workflow and hardening the payload boundary.
 - **Every solution bottoms out in its cheapest invalidating test**, mirrored in
