@@ -21,7 +21,7 @@ flowchart TD
     OPP2 --> S3["Solution: Static expression-context and YAML scalar validator (#571, #90, timeout-minutes, shell-interpolated expressions)"]
     OPP3 --> S4["Solution: SARIF, JSON, and Markdown PR reporter plus declarative .workflow-lab.yml org policy pack"]
 
-    S1 --> A1["Assumption test: Run read-only on 18 combsmith/.github reusables plus 14 incubator stubs with 0 false positives"]
+    S1 --> A1["Assumption test: Run read-only on 20 reusables (18 in combsmith/.github, 2 in combsmith/.github-private) plus 14 incubator stubs with 0 false positives"]
     S2 --> A2["Assumption test: Seed breaking input rename, narrowed permission, and channel-ref drift; verify 100% blast-radius recall in < 2.0s"]
     S3 --> A3["Assumption test: Side-by-side run vs. actionlint and zizmor on seeded #571 and #90 bugs proves unique pre-merge catches"]
     S4 --> A4["Assumption test: Replace >= 5 incubator .bats contract files (>= 40 assertions) while keeping CI green"]
