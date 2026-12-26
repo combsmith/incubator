@@ -1,3 +1,9 @@
+---
+artifact: brief
+status: parked
+parked_reason: "Zero discovery evidence or product code since 2026-03-26 (ICE 6/125); parked pending target-segment problem interviews"
+---
+
 # Decision Brief — ContentTwin
 
 <!--
@@ -11,7 +17,7 @@ graduation). Owner: Mary (Analyst). Keep it tight — a page or two.
 - **Source Discussion:** https://github.com/combsmith/incubator/discussions/6
 - **Source repo (canonical home):** https://github.com/combsmith/ContentTwin — ContentTwin's canonical home remains its own repo. This incubator entry is for **ideation tracking only**, not a move.
 - **Author / owner:** don-petry
-- **Status:** `draft`
+- **Status:** `parked`
 - **Last updated:** 2026-07-12
 
 > **Provenance note (read first).** Almost everything below the "current state" line is

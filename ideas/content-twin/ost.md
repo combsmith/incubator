@@ -10,7 +10,7 @@ A living document — revisit as you learn. Owner: Mary (Analyst).
 - **Slug:** `content-twin`
 - **Last updated:** 2026-07-12
 
-> **TODO — needs discovery.** This tree is scaffolded from the concept (the repo's
+> **unknown — needs discovery.** This tree is scaffolded from the concept (the repo's
 > one-line description) only. Every node below the outcome is a **hypothesis**, not a
 > validated opportunity or solution. The opportunity space has not been widened with
 > real user research — do that before committing to any solution branch. Solutions
