@@ -46,7 +46,7 @@ Referencing personas defined in [`brief.md`](brief.md) §2:
 - **Data Safety & Non-Destructive Guarantees:** Never delete originals in Apple Photos or overwrite NAS originals silently. All provenance writes (`FR-7`), spool moves (`FR-3`), and lock updates (`FR-5`) must use atomic write-and-rename semantics. Write-back fails closed (`FR-8`) if `Photos.sqlite` schema verification fails.
 - **Privacy, Secrets & Security:** Keep all credentials (`IMMICH_API_KEY`, SSH keys) in macOS Keychain / restricted `0600` env files or SSH agent — never in YAML snapshots, logs, or XMP sidecars. Redact usernames/hostnames from shareable diagnostic bundles (`photospool doctor --redact`).
 - **Resource & Battery Discipline:** Cap local spool disk usage cleanly (configurable GB ceiling + minimum free APFS GB floor) so `Optimize Mac Storage` Macs do not run out of disk. Do not wake a battery-powered sleeping Mac unnecessarily unless configured.
-- **Portability & Licensing:** Clean MIT-licensed core supporting macOS Apple Silicon & Intel across `macOS 15` (Sequoia) and `macOS 26` (Tahoe)+, plus zero private infrastructure identifiers anywhere in repo history or defaults.
+- **Portability & Licensing:** Clean MIT-licensed core supporting Apple Silicon across `macOS 15` (Sequoia), `macOS 26` (Tahoe), and `macOS 27` (Golden Gate)+ (and Intel on `macOS 15`–`26`), plus zero private infrastructure identifiers anywhere in repo history or defaults.
 - **Code Quality & CI:** Automated lint, type check, unit test suite covering spool/ledger/canary edge cases, and reproducible release packaging.
 
 ## Success Metrics
@@ -59,7 +59,7 @@ Metrics follow the staged validation funnel tying back to [`brief.md`](brief.md)
 | **Phase 1 Demand (`A1`)** | Public GitHub stars within `14` days of launch (`r/immich` + `r/selfhosted`) | `>= 75` stars (`>= 150` = strong) `[ASSUMPTION]` | `< 30` stars → pivot to Option D upstream PRs (`ImmiBridge` / `mirror-immich`) |
 | **Phase 1 GUI Waitlist (`A3`)** | README fake-door `"Mac app waitlist"` sign-ups within `14` days | `>= 15` sign-ups (`>= 30` = strong) `[ASSUMPTION]` | `< 15` sign-ups → keep CLI + `SKILL.md` + SwiftBar permanently; skip Phase 3 `.app` |
 | **Phase 2 Wedge (`A2`)** | `#4341`/`r/immich` interviews + external beta | `>= 3/5` interviewees name write-back top-3 unprompted **AND** `>= 10` outside users finish clean nightly runs (`>= 3` running write-back, `0` loops/corruption) **AND** that cohort retains clean nightly operation for `30` days before Phase 3 graduation | `< 3/5` value write-back → drop bidirectional promise |
-| **Phase 2 Compatibility (`A4`)** | Schema canary + anti-loop tests (criteria in [`brief.md`](brief.md) §6) | Canary passes on `macOS 15` and `26` (`27` beta non-blocking) and aborts fail-closed on a mutated-schema fixture; `0` re-applied writes over `>= 3` sync cycles on an Immich `:ro` mount | Fatal unrecoverable macOS breakage → restrict to read-only export |
+| **Phase 2 Compatibility (`A4`)** | Schema canary + anti-loop tests (criteria in [`brief.md`](brief.md) §6) | Canary passes on `macOS 15` and `26` (`macOS 27` GA best-effort until a `macOS 27` runner/host is available; next-release developer betas best-effort, non-blocking) and aborts fail-closed on a mutated-schema fixture; `0` re-applied writes over `>= 3` sync cycles on an Immich `:ro` mount | Fatal unrecoverable macOS breakage → restrict to read-only export |
 | **Outcome (30-Day Retention)** | Retained active external households running nightly backups + sync | External users retaining clean nightly runs at `30` days (`>= 10` baseline cohort) | Reassess reliability bottlenecks & onboarding friction |
 
 ## Scope & Non-Goals
@@ -69,7 +69,7 @@ Metrics follow the staged validation funnel tying back to [`brief.md`](brief.md)
 - `SKILL.md` setup wizard (`FR-11`), SwiftBar plugin + waitlist capture (`FR-12`), and 1-day `PhotoKit` write-back spike (`FR-13`).
 
 **Explicitly Gated (Requires Phase 1–2 Gate Sign-off):**
-- Phase 3 Developer-ID-notarized SwiftUI `MenuBarExtra` app, Sparkle updater, paid/Sponsorware DMG billing (`FR-14`), and spinning out a dedicated product repository.
+- Phase 3 Developer-ID-notarized SwiftUI `MenuBarExtra` app, Sparkle updater, paid/Sponsorware DMG billing (`FR-14`), and graduating the public MIT CLI repo into a commercial/Developer-ID-notarized native macOS `.app` release.
 
 **Non-Goals (Out of Scope):**
 - Cross-platform headless Linux/Docker iCloud web scraping (that is `icloudpd`'s domain and intentionally avoided).

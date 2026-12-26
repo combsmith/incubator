@@ -23,7 +23,7 @@ flowchart TD
     S1 --> A1["Assumption A1: Public MIT CLI launch (r/immich + r/selfhosted) reaches >= 75 stars in 14d (>= 150 strong; < 30 triggers Option D upstream PR pivot)"]
     S2 --> A2["Assumption A2: >= 3 of 5 Immich #4341 interviewees rank write-back top-3 unprompted AND >= 10 external users complete clean nightly runs (>= 3 with write-back, 0 loops/corruption; cohort retains clean nightly runs for 30 days)"]
     S3 --> A3["Assumption A3: README fake-door Mac app waitlist reaches >= 15 sign-ups in 14d (>= 30 strong) before any SwiftUI MenuBarExtra work"]
-    S2 --> A4["Assumption A4: Photos.sqlite schema canary + XMP read-only boundary + 1-day PhotoKit write-back spike pass on macOS 15 and 26 (macOS 27 beta best-effort)"]
+    S2 --> A4["Assumption A4: Photos.sqlite schema canary + XMP read-only boundary + 1-day PhotoKit write-back spike pass on macOS 15 and 26 (macOS 27 GA best-effort until a runner/host is available; next-release developer betas best-effort)"]
 ```
 
 ## Notes
