@@ -396,7 +396,6 @@ def _render_brief(ctx):
             "",
             f"- **Slug:** `{ctx['slug']}`",
             "- **Author / owner:** DemandRadar promote.py (draft — assign human owner before final)",
-            "- **Status:** `draft`",
             f"- **Queue type:** `{ctx['kind']}` (rank score `{ctx['rank_score']}`, volume gate `{ctx['volume_status']}`)",
             f"- **Last updated:** {ctx['today']}",
             "",
