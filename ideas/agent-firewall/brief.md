@@ -187,8 +187,9 @@ in `pocs/agent-firewall/`, and shadow-mode dogfooding defined in `prd.md`, and e
 defers both follow-on `mode: enforce` wiring in `combsmith/.github`/`.github-private` and
 standalone product-repo graduation to separate future decisions (graduation trigger above).
 
-**Hard gate:** the go/no-go decision belongs to a human code owner (PR approval +
-`idea:approved` when applicable). This brief informs that decision; it does not make it.
+**Approval gate (per [`ideas/PACKAGE.md`](../PACKAGE.md) "The flow", step 4):** a green
+incubation gate plus code-owner approval under the `pr-quality` ruleset authorizes the
+scoped internal-tooling work above; merge records the decision.
 
 ## 8. Open questions
 

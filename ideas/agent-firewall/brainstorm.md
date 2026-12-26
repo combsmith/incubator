@@ -50,10 +50,11 @@ input interception and privilege-separation enforcement are missing as a reusabl
 contract** — but it also had a major blind spot: **regexes and LLM judges alone cannot
 provide a hard security boundary** against adaptive indirect prompt injection. Meanwhile,
 this repo *already* invented a stronger architectural primitive in
-`demand-radar-signal.yml` (lines 292–410): a read-only `analyst` job (`contents: read`,
-restricted `--allowedTools`) handing an artifact to a clean-checkout `post-signals` job
-that runs deterministic `pocs/demand-radar/analyst_check.py` before touching
-`discussions: write`.
+`demand-radar-signal.yml` (lines 292–410): a read-only-token `analyst` job (`contents: read`)
+handing an artifact to a clean-checkout `post-signals` job that runs deterministic
+`pocs/demand-radar/analyst_check.py` before touching `discussions: write` (note: the job
+handoff is proven, while `analyst`'s `--allowedTools` list does not yet satisfy FR-2's
+writable-script rule without remediation or an expiring waiver).
 
 ## Ideas explored
 
@@ -64,7 +65,7 @@ that runs deterministic `pocs/demand-radar/analyst_check.py` before touching
 | **Mandatory LLM-as-a-judge on every event** (expanded third layer of #115) | Semantic detection of paraphrased injections | **Dropped as default; kept strictly opt-in (Layer 4, default OFF).** Adds per-event secret management, API cost, latency, and a recursive attack surface (the classifier itself reads untrusted input). Must never be required for baseline protection. |
 | **Architectural privilege-separation contract validator** (generalizing `demand-radar-signal.yml`) | Enforces hard blast-radius containment even when an injection slips past text filters | **Kept — elevated to Layer 1.** Inspired by CaMeL ([arXiv:2503.18813](https://arxiv.org/abs/2503.18813)) and this repo's own `analyst` → `post-signals` split: if a model-running job holds only `contents: read` (no write scopes, no OIDC token, no shared release cache) and write jobs run from a clean checkout behind a deterministic validator, successful prompt injection cannot directly push code or steal publish tokens. |
 | **Author / trust-tier policy gate** (generalizing `feature-ideation.yml` lines 127–137) | Stops untrusted external authors and arbitrary `[bot]` apps before an LLM ever spins up | **Kept — Layer 3.** Checks `repos/{owner}/{repo}/collaborators/{author}/permission` (never `author_association`, which misses private org members) and enforces an explicit bot allowlist instead of trusting `[bot]`/`[beta]` suffixes. |
-| **Static-only agent-config linter** (Cluster 7: `#146 HarnessLint` + 8 duplicates) | Audits `CLAUDE.md`, `AGENTS.md`, MCP configs, and workflow files statically | **Dropped from AgentFirewall scope (complement, not duplicate).** Per `docs/ideas-triage-2026-10.md`, Red Hat's `harness-eval` (`arXiv:2609.07360`) and the org's `agent-shield.yml` already target static agent-config scanning. AgentFirewall focuses on *runtime* payload handling plus CI *privilege-separation* contracts. |
+| **Static-only agent-config linter** (Cluster 7: `#146 HarnessLint` + 8 duplicates) | Audits `CLAUDE.md`, `AGENTS.md`, MCP configs, and workflow files statically | **Dropped from AgentFirewall scope (complement, not duplicate).** Per `docs/ideas-triage-2026-10.md`, Red Hat's `harness-eval` (`arXiv:2609.07360`, *citation ID to re-verify at Phase 0 kickoff*) and the org's `agent-shield.yml` already target static agent-config scanning. AgentFirewall focuses on *runtime* payload handling plus CI *privilege-separation* contracts. |
 | **Cryptographic agent identity / attestation** (Cluster 8 sibling: `#131 AgentPassport`) | Signed identity tokens for agent-to-agent calls | **Dropped (parked separately per triage).** This org has no multi-org agent federation or MCP server fleet to authenticate today; simpler collaborator/bot allowlisting covers the actual risk. |
 | **Full runner network egress firewall** (e.g., outbound proxy / eBPF) | Blocks exfiltration over HTTP even if arbitrary shell runs | **Deferred as non-goal for v1.** High runner/maintenance overhead for a GitHub-hosted solo org, and overlaps with GitHub's runner hardening roadmap. Revisit only if Layer 1 cannot keep shell tools off untrusted jobs. |
 | **Wait for GitHub / model vendors to solve injection natively** | Zero build/maintenance cost | **Dropped.** Anthropic's action docs warn users to treat baseline actions as needing explicit hardening, and even stronger instruction hierarchy cannot guarantee zero indirect injection inside mixed data/control contexts. |
