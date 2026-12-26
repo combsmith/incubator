@@ -129,3 +129,99 @@ def test_extract_from_directory_full_and_non_utf8(tmp_path: Path) -> None:
         ("install_url", "fake-skill-pkg"),
     } <= ecos
     assert ("npm", "ignored") not in ecos
+
+
+def test_hunk_counts_no_newline_tab_ts_and_plus_body() -> None:
+    diff = (
+        "diff --git a/requirements.txt b/requirements.txt\n"
+        "+++ b/requirements.txt\t2026-12-26 12:00:00 +0000\n"
+        "@@ -1,1 +1,2 @@\n"
+        "-old==1.0\n"
+        "\\ No newline at end of file\n"
+        "++++ not-a-header\n"
+        "+real-py==2.0\n"
+    )
+    added = parse_unified_diff(diff)
+    assert [(a.path, a.line, a.content) for a in added] == [
+        ("requirements.txt", 1, "+++ not-a-header"),
+        ("requirements.txt", 2, "real-py==2.0"),
+    ]
+
+
+def test_extract_from_diff_ignores_mismatched_context_and_edge_manifests() -> None:
+    # Mismatched file_reader content must fall back to diff-only context.
+    stale_pkg = '{\n  "scripts": {\n    "ghost-dep": "^1.0.0"\n  }\n}\n'
+    pkg_diff = (
+        'diff --git a/package.json b/package.json\n+++ b/package.json\n@@ -1,0 +3,1 @@\n+    "real-dep": "^1.0.0"\n'
+    )
+    assert ("npm", "real-dep") in {
+        (d.ecosystem, d.name) for d in extract_from_diff(pkg_diff, file_reader=lambda _p: stale_pkg)
+    }
+
+    # Inline arrays, npm aliases, workspace/file/vcs skips, Cargo package rename & section tables, go.mod blocks, PEP 508 URLs.
+    diff = (
+        "diff --git a/requirements.txt b/requirements.txt\n+++ b/requirements.txt\n@@ -1,0 +1,5 @@\n"
+        "+pkg@https://example.test/p.whl\n+svn+https://example.test/s\n+hg+https://example.test/h\n+bzr+https://example.test/b\n+/abs/local/pkg\n"
+        "diff --git a/pyproject.toml b/pyproject.toml\n+++ b/pyproject.toml\n@@ -1,0 +1,4 @@\n"
+        '+dependencies = ["alpha>=1", "beta>=2"]\n'
+        '+name = "my-proj"\n'
+        "+[tool.poetry.dev-dependencies]\n"
+        '+dev-ghost = "^1.0"\n'
+        "diff --git a/package.json b/package.json\n+++ b/package.json\n@@ -1,0 +1,5 @@\n"
+        '+    "alias-a": "npm:real-alias@^1.0.0",\n'
+        '+    "ws-pkg": "workspace:*",\n'
+        '+    "f-pkg": "file:../f",\n'
+        '+    "gh-pkg": "github:org/repo",\n'
+        '+    "ln-pkg": "link:../l"\n'
+        "diff --git a/Cargo.toml b/Cargo.toml\n+++ b/Cargo.toml\n@@ -1,0 +1,6 @@\n"
+        '+renamed = { package = "actual-crate", version = "1.0" }\n'
+        "+ws_dep = { workspace = true }\n"
+        "+[dependencies.sub-crate]\n"
+        '+version = "0.5"\n'
+        "+[dependencies.local-sub]\n"
+        '+path = "../local"\n'
+        "diff --git a/go.mod b/go.mod\n+++ b/go.mod\n@@ -1,0 +1,7 @@\n"
+        "+exclude (\n"
+        "+    example.invalid/excl v0.1.0\n"
+        "+)\n"
+        "+replace (\n"
+        "+    example.invalid/a v1.0.0 => example.invalid/b v1.0.1\n"
+        "+)\n"
+        "+require example.invalid/real-go v1.0.0\n"
+        "diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml\n+++ b/.github/workflows/ci.yml\n@@ -1,0 +1,2 @@\n"
+        "+  - uses: acme/repo/.github/workflows/not-yaml.txt@v1\n"
+        "+  - uses: acme/repo/.github/workflows/ok.yaml@v1\n"
+        "diff --git a/AGENTS.md b/AGENTS.md\n+++ b/AGENTS.md\n@@ -1,0 +1,6 @@\n"
+        "+npx --package=pkg-eq run\n"
+        "+npx -p pkg-flag cmd\n"
+        "+npx ./local-bin\n"
+        "+uvx --python 3.12 --from real-uvx[extra] cli\n"
+        "+uvx --from=eq-uvx[foo] run\n"
+        "+npx a; npx b\n"
+    )
+    deps = extract_from_diff(diff)
+    got = {(d.ecosystem, d.name) for d in deps}
+    assert ("pip", "alpha") in got and ("pip", "beta") in got and ("pip", "dev-ghost") in got
+    assert ("pip", "my-proj") not in got and ("pip", "pkg") not in got
+    assert ("npm", "real-alias") in got
+    assert not ({"ws-pkg", "f-pkg", "gh-pkg", "ln-pkg"} & {n for e, n in got if e == "npm"})
+    assert ("cargo", "actual-crate") in got and ("cargo", "sub-crate") in got
+    assert ("cargo", "ws_dep") not in got and ("cargo", "local-sub") not in got
+    assert ("go", "example.invalid/real-go") in got
+    assert ("go", "example.invalid/excl") not in got and ("go", "example.invalid/a") not in got
+    gha = {(d.name, d.subpath, d.ref_kind) for d in deps if d.ecosystem == "github_actions"}
+    assert ("acme/repo", ".github/workflows/not-yaml.txt", "action") in gha
+    assert ("acme/repo", ".github/workflows/ok.yaml", "reusable_workflow") in gha
+    inst = {d.name for d in deps if d.ecosystem == "install_url"}
+    assert {"pkg-eq", "pkg-flag", "real-uvx", "eq-uvx", "a", "b"} <= inst
+    assert "./local-bin" not in inst and "3.12" not in inst
+
+
+def test_extract_from_directory_skips_symlinks(tmp_path: Path) -> None:
+    ext = tmp_path / "ext"
+    ext.mkdir()
+    (ext / "requirements.txt").write_text("leak-py==1.0\n", encoding="utf-8")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "requirements.txt").symlink_to(ext / "requirements.txt")
+    assert extract_from_directory(repo) == []

@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from pathlib import Path
 
 from models import Dependency, Finding, LookupResult, ScanReport
 from policy import Policy, canonicalize_name
@@ -47,7 +48,7 @@ def _emit(
     )
 
 
-def _unverified(policy: Policy, dep: Dependency, label: str, res: LookupResult) -> _Outcome:
+def _unverified(policy: Policy, dep: Dependency, label: str, res: LookupResult, outage: bool = True) -> _Outcome:
     f = _emit(
         policy,
         "SG008",
@@ -57,7 +58,7 @@ def _unverified(policy: Policy, dep: Dependency, label: str, res: LookupResult) 
         force_status="unverified",
         details={"status_code": res.status_code, "error": res.error},
     )
-    return _Outcome((f,) if f else (), 1, False)
+    return _Outcome((f,) if f else (), 1 if outage else 0, False)
 
 
 def _lookup(dep: Dependency, client: RegistryClient) -> LookupResult:
@@ -82,11 +83,32 @@ def _lookup(dep: Dependency, client: RegistryClient) -> LookupResult:
     return LookupResult(None, error=f"Unsupported ecosystem: {dep.ecosystem}")
 
 
+def _policy_targets(dep: Dependency) -> list[tuple[str, str]]:
+    if dep.ecosystem == "github_actions":
+        keys = [dep.name]
+        if dep.subpath:
+            keys.append(f"{dep.name}/{dep.subpath}")
+        if dep.version:
+            keys.append(f"{dep.name}@{dep.version}")
+        if dep.subpath and dep.version:
+            keys.append(f"{dep.name}/{dep.subpath}@{dep.version}")
+        return [("github_actions", k) for k in keys]
+    targets = [(dep.ecosystem, dep.name)]
+    if dep.ecosystem == "install_url":
+        if dep.ref_kind == "npx":
+            targets.append(("npm", dep.name))
+        elif dep.ref_kind == "uvx":
+            targets.append(("pip", dep.name))
+    return targets
+
+
 def _established(res: LookupResult, policy: Policy) -> bool:
     if res.age_status != "ok" or res.age_days is None or res.age_days < policy.established_min_age_days:
         return False
-    return res.downloads_status != "ok" or (
-        res.downloads is not None and res.downloads >= policy.established_min_downloads
+    if res.downloads_status == "not_applicable":
+        return True
+    return (
+        res.downloads_status == "ok" and res.downloads is not None and res.downloads >= policy.established_min_downloads
     )
 
 
@@ -100,7 +122,8 @@ def _cross_registry(dep: Dependency, primary: LookupResult, policy: Policy, clie
     for other in _CROSS_ECOS:
         if other == dep.ecosystem:
             continue
-        for variant in npm_collision_variants(dep.name) if other == "npm" else [dep.name]:
+        variants = npm_collision_variants(dep.name) if other in {"npm", "cargo"} else [dep.name]
+        for variant in variants:
             res = client.check_existence_only(other, variant)
             if res.exists is True:
                 hits.append(f"{other}:{variant}")
@@ -120,22 +143,60 @@ def _cross_registry(dep: Dependency, primary: LookupResult, policy: Policy, clie
     )
 
 
-def _eval_one(dep: Dependency, policy: Policy, client: RegistryClient) -> _Outcome:
-    # Security invariant: allowlisted/internal-prefix entries never hit public registries.
-    if policy.is_allowlisted(dep.ecosystem, dep.name) or policy.matches_internal_prefix(dep.ecosystem, dep.name):
-        return _Outcome((), 0, True)
-    # FR-4: blocklist hard-blocks even if subsequently squatted.
-    if policy.is_blocklisted(dep.ecosystem, dep.name):
+def _check_local_action(dep: Dependency, policy: Policy, repo_root: Path | None) -> _Outcome:
+    if repo_root is None:
+        return _unverified(policy, dep, "local action", LookupResult(None, error="No repo root provided"), outage=False)
+    root = repo_root.resolve()
+    target = (root / dep.name).resolve()
+    try:
+        target.relative_to(root)
+    except ValueError:
         f = _emit(
             policy,
-            "SG003",
+            "SG002",
             dep,
-            f"'{dep.name}' matches hallucination blocklist ({dep.ecosystem})",
-            details={"blocklist_match": True},
+            f"Local action escapes repo root: {dep.name}",
+            details={"detail": "invalid_local_path"},
         )
         return _Outcome((f,) if f else (), 0, f is None)
+    if target.is_dir() and any((target / name).is_file() for name in ("action.yml", "action.yaml", "Dockerfile")):
+        return _Outcome((), 0, True)
+    f = _emit(
+        policy, "SG002", dep, f"Local action missing definition: {dep.name}", details={"detail": "missing_local_action"}
+    )
+    return _Outcome((f,) if f else (), 0, f is None)
+
+
+def _eval_one(dep: Dependency, policy: Policy, client: RegistryClient, repo_root: Path | None = None) -> _Outcome:
+    targets = _policy_targets(dep)
+    # Security invariant: allowlisted/internal-prefix entries never hit public registries.
+    if any(policy.is_allowlisted(e, n) or policy.matches_internal_prefix(e, n) for e, n in targets):
+        return _Outcome((), 0, True)
+    # FR-4: blocklist hard-blocks even if subsequently squatted (including npx->npm and uvx->pip).
+    for eco, name in targets:
+        if policy.is_blocklisted(eco, name):
+            f = _emit(
+                policy,
+                "SG003",
+                dep,
+                f"'{dep.name}' matches hallucination blocklist ({eco})",
+                details={"blocklist_match": True, "matched_ecosystem": eco},
+            )
+            return _Outcome((f,) if f else (), 0, f is None)
     if dep.ecosystem == "install_url" and dep.ref_kind in {"repo", "skill"} and policy.is_trusted_org(dep.name):
         return _Outcome((), 0, True)
+
+    if dep.ecosystem == "github_actions":
+        if dep.name.startswith("./"):
+            return _check_local_action(dep, policy, repo_root)
+        if dep.name.startswith("docker://"):
+            return _unverified(
+                policy,
+                dep,
+                "docker action",
+                LookupResult(None, error="Docker action references are not verified"),
+                outage=False,
+            )
 
     res = _lookup(dep, client)
     if res.exists is None:
@@ -156,7 +217,7 @@ def _eval_one(dep: Dependency, policy: Policy, client: RegistryClient) -> _Outco
 
     if dep.ecosystem == "github_actions":
         if res.exists is False:
-            if policy.is_trusted_org(dep.name):
+            if res.detail == "missing_repo" and policy.is_trusted_org(dep.name):
                 f = _emit(
                     policy,
                     "SG002",
@@ -164,7 +225,7 @@ def _eval_one(dep: Dependency, policy: Policy, client: RegistryClient) -> _Outco
                     f"Trusted-org action returned {res.status_code}; cannot verify private repo",
                     res.url,
                     force_status="unverified",
-                    details={"trusted_org": True},
+                    details={"trusted_org": True, "detail": res.detail},
                 )
                 return _Outcome((f,) if f else (), 0, False)
             reason = (res.detail or "missing_ref").replace("_", " ")
@@ -237,14 +298,15 @@ def analyze(
     client: RegistryClient,
     fail_on_registry_error: bool = False,
     max_workers: int = 8,
+    repo_root: Path | None = None,
 ) -> ScanReport:
     """Evaluate dependencies concurrently and return a deterministic ScanReport."""
     workers = max(1, max_workers)
     if workers == 1 or len(dependencies) <= 1:
-        outcomes = [_eval_one(d, policy, client) for d in dependencies]
+        outcomes = [_eval_one(d, policy, client, repo_root) for d in dependencies]
     else:
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            outcomes = list(pool.map(lambda d: _eval_one(d, policy, client), dependencies))
+            outcomes = list(pool.map(lambda d: _eval_one(d, policy, client, repo_root), dependencies))
     all_f = tuple(
         sorted(
             (f for o in outcomes for f in o.findings), key=lambda f: (f.file, f.line, f.ecosystem, f.name, f.rule_id)

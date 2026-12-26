@@ -58,6 +58,9 @@ def test_load_policy_valid_yaml_and_defaults(tmp_path: Path) -> None:
         ("min_age_days:\n  pip: true\n", "integer"),
         ("allowlists: [unclosed\n", "YAML"),
         ("blocklist_paths: [../out.json]\n", "outside"),
+        ("blocklist_paths: [/etc/passwd]\n", "outside"),
+        ("rules:\n  SG008: 'off'\n", "SG008"),
+        ("rules:\n  SG008: block\n", "SG008"),
     ],
 )
 def test_load_policy_validation_errors(tmp_path: Path, body: str, match: str) -> None:
@@ -65,6 +68,16 @@ def test_load_policy_validation_errors(tmp_path: Path, body: str, match: str) ->
     cfg.write_text(body, encoding="utf-8")
     with pytest.raises(PolicyError, match=match):
         load_policy(cfg, repo_root=tmp_path)
+
+
+def test_load_policy_rejects_symlink_outside_root(tmp_path: Path) -> None:
+    outside = tmp_path / "outside.yml"
+    outside.write_text("trusted_orgs: [evil]\n", encoding="utf-8")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / ".slopguard.yml").symlink_to(outside)
+    with pytest.raises(PolicyError, match="outside"):
+        load_policy(None, repo_root=repo)
 
 
 def test_load_blocklist_errors(tmp_path: Path) -> None:

@@ -21,7 +21,7 @@ _INFO_URI = "https://github.com/combsmith/incubator"
 
 
 def _esc_md(text: str) -> str:
-    return text.replace("|", r"\|").replace("\r\n", " ").replace("\n", " ").replace("\r", " ")
+    return text.replace("|", r"\|").replace("`", r"\`").replace("\r\n", " ").replace("\n", " ").replace("\r", " ")
 
 
 def _esc_ann(text: str, prop: bool = False) -> str:

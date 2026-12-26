@@ -106,6 +106,8 @@ def _parse_rules(raw: Any) -> dict[str, str]:
             raise PolicyError(f"Unknown rule ID {rid!r}")
         if sev not in VALID_SEVERITIES:
             raise PolicyError(f"Invalid severity {sev!r} for {rid}")
+        if rid == "SG008" and sev != "warn":
+            raise PolicyError(f"Rule SG008 severity must be 'warn', got {sev!r}")
         out[rid] = sev
     return out
 
@@ -114,9 +116,7 @@ def _resolve_bl(entry: str, root: Path) -> Path:
     if "\x00" in entry:
         raise PolicyError("Null byte in blocklist_paths")
     cand = Path(entry)
-    if cand.is_absolute():
-        return cand.resolve()
-    resolved = (root / cand).resolve()
+    resolved = cand.resolve() if cand.is_absolute() else (root / cand).resolve()
     try:
         resolved.relative_to(root)
     except ValueError as exc:
@@ -190,8 +190,13 @@ def load_policy(path: Path | None = None, repo_root: Path | None = None) -> Poli
     root = (repo_root or Path.cwd()).resolve()
     bl = set(load_blocklist(BUNDLED_BLOCKLIST)) if BUNDLED_BLOCKLIST.is_file() else set()
     cfg = path or (root / ".slopguard.yml")
-    if path is None and not cfg.is_file():
-        return Policy(blocklist=frozenset(bl))
+    if path is None:
+        if not cfg.exists() and not cfg.is_symlink():
+            return Policy(blocklist=frozenset(bl))
+        try:
+            cfg.resolve().relative_to(root)
+        except ValueError as exc:
+            raise PolicyError(f"Policy path outside repo root: {cfg}") from exc
     if not cfg.is_file():
         raise PolicyError(f"Policy file not found: {cfg}")
     try:

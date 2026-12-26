@@ -59,6 +59,25 @@ def _git_diff(repo_root: Path, base: str, head: str) -> str:
     return proc.stdout
 
 
+def _git_show(repo_root: Path, ref: str, rel: str) -> str | None:
+    if not ref or ref.startswith("-") or "\x00" in ref or "\x00" in rel or rel.startswith("/"):
+        return None
+    if any(part == ".." for part in rel.replace("\\", "/").split("/")):
+        return None
+    git_bin = shutil.which("git")
+    if git_bin is None:
+        return None
+    proc = subprocess.run(
+        [git_bin, "-C", str(repo_root), "show", f"{ref}:{rel}"],
+        check=False,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    return proc.stdout if proc.returncode == 0 else None
+
+
 def _read_repo_file(repo_root: Path, rel: str) -> str | None:
     root = repo_root.resolve()
     cand = (root / rel).resolve()
@@ -104,18 +123,24 @@ def main(
         if args.full:
             deps = extract_from_directory(args.repo_root, policy.skip_local_actions, policy.skip_docker_actions)
         else:
-            diff_text = (
-                (
+            if args.diff_file:
+                diff_text = (
                     in_s.read()
                     if args.diff_file == "-"
                     else Path(args.diff_file).read_text(encoding="utf-8", errors="replace")
                 )
-                if args.diff_file
-                else _git_diff(args.repo_root, args.base, args.head)
-            )
+
+                def _reader(rel: str) -> str | None:
+                    return _read_repo_file(args.repo_root, rel)
+            else:
+                diff_text = _git_diff(args.repo_root, args.base, args.head)
+
+                def _reader(rel: str) -> str | None:
+                    return _git_show(args.repo_root, args.head, rel)
+
             deps = extract_from_diff(
                 diff_text,
-                lambda r: _read_repo_file(args.repo_root, r),
+                _reader,
                 policy.skip_local_actions,
                 policy.skip_docker_actions,
             )
@@ -126,7 +151,7 @@ def main(
     active = client or RegistryClient(
         cache=RegistryCache(args.cache_dir, args.cache_ttl), github_token=os.environ.get("GITHUB_TOKEN") or None
     )
-    report = analyze(deps, policy, active, args.fail_on_registry_error, args.max_workers)
+    report = analyze(deps, policy, active, args.fail_on_registry_error, args.max_workers, repo_root=args.repo_root)
     render = {"json": format_json, "sarif": format_sarif, "markdown": format_markdown}
     primary = render[args.format](report)
     if args.output:

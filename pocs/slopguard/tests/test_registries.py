@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import json
+import os
 import socket
+import threading
+import urllib.request
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -13,6 +16,7 @@ from registries import (
     RegistryCache,
     RegistryClient,
     SSRFError,
+    _SafeRedirect,
     escape_go_module,
     npm_collision_variants,
     validate_https_url,
@@ -44,6 +48,13 @@ def test_validate_https_url_ssrf_guards() -> None:
         "https://169.254.169.254/m",
         "https://[::1]/p",
         "https:///nohost",
+        "https://localhost./p",
+        "https://100.64.0.1/p",
+        "https://2130706433/p",
+        "https://0x7f000001/p",
+        "https://0177.0.0.1/p",
+        "https://127.1/p",
+        "https://example.test:99999/p",
     ]:
         with pytest.raises(SSRFError):
             validate_https_url(bad)
@@ -83,13 +94,16 @@ def test_pypi_npm_cargo_go_and_github_lookups() -> None:
         "https://proxy.golang.org/example.invalid/gone/@latest": HttpResponse(410, {}, b"gone"),
         "https://api.github.com/repos/org/good": _jr(200, {}),
         "https://api.github.com/repos/org/good/commits/v1": _jr(200, {}),
-        "https://api.github.com/repos/org/good/contents/action.yml?ref=v1": _jr(200, {}),
-        "https://api.github.com/repos/org/good/contents/.github/workflows/wf.yml?ref=v1": _jr(200, {}),
+        "https://api.github.com/repos/org/good/contents/action.yml?ref=v1": _jr(200, {"type": "file"}),
+        "https://api.github.com/repos/org/good/contents/.github/workflows/wf.yml?ref=v1": _jr(200, {"type": "file"}),
+        "https://api.github.com/repos/org/dir": _jr(200, {}),
+        "https://api.github.com/repos/org/dir/commits/v1": _jr(200, {}),
+        "https://api.github.com/repos/org/dir/contents/action.yml?ref=v1": _jr(200, [{"name": "a"}]),
         "https://api.github.com/repos/org/nodef": _jr(200, {}),
         "https://api.github.com/repos/org/nodef/commits/v1": _jr(200, {}),
         "https://api.github.com/repos/org/sub": _jr(200, {}),
         "https://api.github.com/repos/org/sub/commits/main": _jr(200, {}),
-        "https://api.github.com/repos/org/sub/contents/s/Dockerfile?ref=main": _jr(200, {}),
+        "https://api.github.com/repos/org/sub/contents/s/Dockerfile?ref=main": _jr(200, {"type": "file"}),
     }
 
     def tr(url: str, h: dict[str, str], t: float) -> HttpResponse:
@@ -120,7 +134,9 @@ def test_pypi_npm_cargo_go_and_github_lookups() -> None:
     assert c.check_github_action("org", "good", "v1", ".github/workflows/wf.yml", "reusable_workflow").exists is True
     assert c.check_github_action("org", "sub", "main", "s").exists is True
     assert c.check_github_action("org", "nodef", "v1").detail == "missing_action_definition"
+    assert c.check_github_action("org", "dir", "v1").detail == "missing_action_definition"
     assert c.check_github_action("org", "good", "badref").detail == "missing_ref"
+    assert c.check_go("example.invalid/../bad").exists is None
 
 
 def test_retries_rate_limit_403_and_timeout() -> None:
@@ -184,3 +200,110 @@ def test_negative_cache_mem_only_and_positive_disk_etag(tmp_path: Path) -> None:
     assert ("https://pypi.org/pypi/good/json", '"e1"') in calls
     assert c2.check_pypi("missing").exists is False
     assert len([x for x in calls if "missing" in x[0]]) == 2
+    # Malformed 200 JSON must NOT be cached positively on disk.
+    bad_dir = tmp_path / "bad"
+    c_bad = RegistryClient(
+        transport=lambda u, h, t: HttpResponse(200, {}, b"{bad"), cache=RegistryCache(bad_dir, 60), max_retries=0
+    )
+    assert c_bad.check_pypi("broken").exists is None
+    assert not list(bad_dir.glob("*.json"))
+
+
+def test_singleflight_and_npm_shared_cache_and_safe_redirect() -> None:
+    import time
+
+    calls: dict[str, int] = {}
+    lock = threading.Lock()
+    entered = threading.Event()
+    release = threading.Event()
+
+    def tr(url: str, h: dict[str, str], t: float) -> HttpResponse:
+        if "registry.npmjs.org/shared" in url:
+            entered.set()
+            release.wait(timeout=2)
+        with lock:
+            calls[url] = calls.get(url, 0) + 1
+        if "api.npmjs.org" in url:
+            return _jr(200, {"downloads": 1234})
+        return _jr(200, {"time": {"created": "2020-01-01T00:00:00Z"}})
+
+    c = RegistryClient(transport=tr, max_retries=0, now_fn=lambda: NOW)
+    out: list[tuple[bool | None, int | None]] = []
+    t1 = threading.Thread(
+        target=lambda: out.append((c.check_npm("shared", True).exists, c.check_npm("shared", True).downloads))
+    )
+    t2 = threading.Thread(
+        target=lambda: out.append((c.check_npm("shared", False).exists, c.check_npm("shared", False).downloads))
+    )
+    t1.start()
+    assert entered.wait(timeout=2)
+    t2.start()
+    time.sleep(0.05)
+    release.set()
+    t1.join(timeout=3)
+    t2.join(timeout=3)
+    assert calls["https://registry.npmjs.org/shared"] == 1
+    assert c.check_npm("shared", True).downloads == 1234
+
+    redir = _SafeRedirect(
+        resolver=lambda h, p, *a, **k: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", p))]
+    )
+    req = urllib.request.Request("https://api.github.com/repos/a/b", headers={"Authorization": "Bearer secret"})
+    cross = redir.redirect_request(req, None, 302, "Found", {}, "https://other.example.test/x")
+    assert cross is not None and "Authorization" not in cross.headers and "Authorization" not in cross.unredirected_hdrs
+    same = redir.redirect_request(req, None, 302, "Found", {}, "https://api.github.com/repos/c/d")
+    assert same is not None and same.get_header("Authorization") == "Bearer secret"
+    with pytest.raises(SSRFError):
+        redir.redirect_request(req, None, 302, "Found", {}, f"{'ht' + 'tp'}://api.github.com/x")
+
+
+def test_transient_dns_retries_and_pinned_https_connection() -> None:
+    from unittest.mock import MagicMock, patch
+
+    from registries import TransientDNSError, _default_transport, _PinnedHTTPSConnection
+
+    attempts = 0
+
+    def flaky_dns(host: str, port: int, *a: object, **k: object) -> list[tuple[object, ...]]:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise OSError("temp dns failure")
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))]
+
+    with pytest.raises(TransientDNSError):
+        validate_https_url("https://dns.example.test/", resolver=flaky_dns)
+
+    c = RegistryClient(
+        transport=lambda u, h, t: _jr(200, {"releases": {}}),
+        max_retries=1,
+        resolver=flaky_dns,
+        sleep_fn=lambda _d: None,
+        jitter_fn=lambda: 0.0,
+    )
+    attempts = 0
+    assert c.check_pypi("dns-retry").exists is True
+    assert attempts == 2
+
+    conn = _PinnedHTTPSConnection(
+        "pin.example.test",
+        443,
+        resolver=lambda h, p, *a, **k: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", p))],
+    )
+    fake_sock = MagicMock()
+    with (
+        patch("registries.socket.create_connection", return_value=fake_sock) as cc,
+        patch("registries.ssl.create_default_context") as sctx,
+    ):
+        conn.connect()
+        cc.assert_called_once()
+        assert cc.call_args[0][0] == ("93.184.216.34", 443)
+        sctx.return_value.wrap_socket.assert_called_once_with(fake_sock, server_hostname="pin.example.test")
+
+    with pytest.raises(SSRFError):
+        _default_transport("https://127.0.0.1/x", {}, 1.0)
+
+
+@pytest.mark.skipif(os.environ.get("SLOPGUARD_LIVE_SMOKE") != "1", reason="opt-in live smoke")
+def test_live_smoke_pypi_known_package() -> None:
+    assert RegistryClient(timeout=5.0, max_retries=0).check_pypi("requests").exists is True

@@ -16,7 +16,7 @@ from reporters import format_annotations, format_json, format_markdown, format_s
 def test_reporters_formats() -> None:
     report = ScanReport(
         findings=(
-            Finding("SG001", "block", "block", "pip", "ph", "requirements.txt", 3, "Missing | check"),
+            Finding("SG001", "block", "block", "pip", "ph`x", "requirements.txt", 3, "Missing | check `cmd`"),
             Finding("SG006", "warn", "warn", "pip", "du", "requirements.txt", 4, "Collision\nL2"),
             Finding("SG008", "warn", "unverified", "npm", "fl", "package.json", 2, "HTTP 503"),
         ),
@@ -31,7 +31,7 @@ def test_reporters_formats() -> None:
     assert sarif["version"] == "2.1.0"
     assert [r["level"] for r in sarif["runs"][0]["results"]] == ["error", "warning", "note"]
     md = format_markdown(report)
-    assert "SlopGuard" in md and r"\|" in md and "`SG001`" in md
+    assert "SlopGuard" in md and r"\|" in md and r"\`cmd\`" in md and "`SG001`" in md
     ann = format_annotations(report)
     assert "::error file=requirements.txt,line=3,title=SlopGuard SG001::" in ann and "%0A" in ann
 
@@ -120,11 +120,30 @@ def test_cli_end_to_end_and_errors(tmp_path: Path) -> None:
     )
     assert json.loads(gout.getvalue())["findings"][0]["name"] == "new-ph"
 
+    # Working-tree mutation must NOT corrupt --base/--head context (reads via git show <head>:<rel>).
+    (repo / "package.json").write_text(
+        '{\n  "dependencies": {\n    "committed-dep": "^1.0.0"\n  }\n}\n', encoding="utf-8"
+    )
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "pkg"], check=True)
+    (repo / "package.json").write_text('{\n  "scripts": {\n    "committed-dep": "echo hi"\n  }\n}\n', encoding="utf-8")
+    gout2 = io.StringIO()
+    assert (
+        main(
+            ["--repo-root", str(repo), "--base", "HEAD~1", "--head", "HEAD", "--format", "json"],
+            client=cl404,
+            stdout=gout2,
+        )
+        == 2
+    )
+    assert json.loads(gout2.getvalue())["findings"][0]["name"] == "committed-dep"
+
 
 def test_action_yml_security_and_hygiene() -> None:
     raw = (Path(__file__).resolve().parent.parent / "action.yml").read_text(encoding="utf-8")
     data = yaml.safe_load(raw)
     assert data["runs"]["using"] == "composite" and "pull-requests" not in raw
+    assert "--require-hashes" in raw and "mktemp" in raw
     assert ("ht" + "tp://") not in raw and ("no" + "sonar") not in raw.lower()
     for step in data["runs"]["steps"]:
         if "uses" in step:

@@ -58,7 +58,7 @@ def test_seeded_corpus_55_entries_100pct_phantom_recall() -> None:
         f"https://proxy.golang.org/{esc}/@v/v1.0.0.info": _jr(200, {"Time": "2019-01-01T00:00:00Z"}),
         "https://api.github.com/repos/actions/checkout": _jr(200, {}),
         "https://api.github.com/repos/actions/checkout/commits/v4": _jr(200, {}),
-        "https://api.github.com/repos/actions/checkout/contents/action.yml?ref=v4": _jr(200, {}),
+        "https://api.github.com/repos/actions/checkout/contents/action.yml?ref=v4": _jr(200, {"type": "file"}),
     }
     report = analyze(
         deps,
@@ -180,3 +180,59 @@ def test_warnings_unverified_age_and_exit_precedence() -> None:
     both = out + [Dependency("pip", "missing", "1.0", "requirements.txt", 2)]
     rb = analyze(both, default_policy(), cl, fail_on_registry_error=True)
     assert rb.exit_code == 2 and rb.hard_block_count == 1 and rb.unverified_count == 1
+
+
+def test_review_fixes_install_url_policy_gha_keys_local_docker_and_established(tmp_path: Path) -> None:
+    calls: list[str] = []
+
+    def tr(url: str, h: dict[str, str], t: float) -> HttpResponse:
+        calls.append(url)
+        if url == "https://registry.npmjs.org/unverified-dl":
+            return _jr(200, {"time": {"created": "2018-01-01T00:00:00Z"}})
+        if url == "https://api.npmjs.org/downloads/point/last-week/unverified-dl":
+            return HttpResponse(503, {}, b"")
+        if url == "https://pypi.org/pypi/unverified-dl/json":
+            return _jr(200, {"releases": {"1": [{"upload_time_iso_8601": "2020-01-01T00:00:00Z"}]}})
+        if url == "https://api.github.com/repos/mytrust/pub-bad-ref":
+            return _jr(200, {})
+        return HttpResponse(404, {}, b"{}")
+
+    cfg = tmp_path / ".slopguard.yml"
+    cfg.write_text(
+        "internal_prefixes:\n  npm: [priv-]\n  pip: [corp-]\n"
+        "allowlists:\n  github_actions: [org/repo/sub@v1]\n"
+        "trusted_orgs: [mytrust]\n",
+        encoding="utf-8",
+    )
+    local_ok = tmp_path / "local-act"
+    local_ok.mkdir()
+    (local_ok / "action.yml").write_text("name: ok\n", encoding="utf-8")
+    deps = [
+        Dependency("install_url", "priv-npx-tool", None, "AGENTS.md", 1, "", "install_ref", "npx"),
+        Dependency("install_url", "corp-uvx-tool", None, "AGENTS.md", 2, "", "install_ref", "uvx"),
+        Dependency("install_url", "react-codeshift", None, "AGENTS.md", 3, "", "install_ref", "npx"),
+        Dependency("github_actions", "org/repo", "v1", ".github/workflows/ci.yml", 1, "", "workflow", "action", "sub"),
+        Dependency("github_actions", "./local-act", None, ".github/workflows/ci.yml", 2, "", "workflow", "action"),
+        Dependency("github_actions", "./missing-act", None, ".github/workflows/ci.yml", 3, "", "workflow", "action"),
+        Dependency(
+            "github_actions", "docker://alpine:3.20", None, ".github/workflows/ci.yml", 4, "", "workflow", "action"
+        ),
+        Dependency(
+            "github_actions", "mytrust/pub-bad-ref", "nope", ".github/workflows/ci.yml", 5, "", "workflow", "action"
+        ),
+        Dependency("npm", "unverified-dl", "1.0", "package.json", 1),
+    ]
+    r = analyze(
+        deps,
+        load_policy(cfg, tmp_path),
+        RegistryClient(transport=tr, max_retries=0, now_fn=lambda: NOW),
+        repo_root=tmp_path,
+    )
+    assert all("priv-npx" not in u and "corp-uvx" not in u for u in calls)
+    got = {(f.rule_id, f.name, f.status) for f in r.findings}
+    assert ("SG003", "react-codeshift", "block") in got
+    assert ("SG002", "./missing-act", "block") in got
+    assert ("SG008", "docker://alpine:3.20", "unverified") in got
+    assert ("SG002", "mytrust/pub-bad-ref", "block") in got
+    assert ("SG006", "unverified-dl", "warn") in got
+    assert all(f.name not in {"org/repo", "./local-act"} for f in r.findings)
