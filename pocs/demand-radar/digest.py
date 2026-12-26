@@ -45,6 +45,23 @@ def _sources(rows, youtube_key):
     return f"- Community source on this week's entries: {ran}{note}"
 
 
+def _resentment_spikes(resented_before, resented_after, min_delta=0.10):
+    """Previously scanned leaders present in both snapshots whose resent_frac rose >= min_delta."""
+    spikes = []
+    for key, after in resented_after.items():
+        before = resented_before.get(key)
+        if not before:
+            continue
+        bf, af = before.get("resent_frac"), after.get("resent_frac")
+        if not isinstance(bf, (int, float)) or not isinstance(af, (int, float)):
+            continue
+        delta = round(af - bf, 4)
+        if delta >= min_delta:
+            spikes.append((delta, after, bf, af))
+    spikes.sort(key=lambda item: (-item[0], (item[1].get("app") or "").lower()))
+    return spikes
+
+
 def build(today, rows, prev_rows, info, resented_before, resented_after, dives, degraded):
     week = info.get("week") or ""
     L = [f"# DemandRadar — weekly digest · {today.isoformat()} ({week})", ""]
@@ -96,6 +113,17 @@ def build(today, rows, prev_rows, info, resented_before, resented_after, dives, 
         )
     L += [NONE] if not fresh else []
     L.append("")
+
+    spikes = _resentment_spikes(resented_before, resented_after)
+    if spikes:
+        L += [f"## Resentment spikes (≥ +10pp) ({len(spikes)})", ""]
+        for delta, v, bf, af in spikes:
+            pp = round(delta * 100)
+            L.append(
+                f"- **{_cell(v.get('app'))}** — {round(bf * 100)}% → {round(af * 100)}% (+{pp}pp); "
+                f"market {v.get('market') or 0:,} reviews; e.g. “{_cell(v.get('kw'))}” [{_cell(v.get('vert'))}]"
+            )
+        L.append("")
 
     L += [f"## Deep-dives written ({len(dives)})", ""]
     for d in dives:

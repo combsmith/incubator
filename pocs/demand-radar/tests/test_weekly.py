@@ -536,7 +536,9 @@ class TestWeeklyPreset:
                 raise fail["deepdive"]
 
         monkeypatch.setattr(pipeline.weekly, "deep_dives", dives)
+        monkeypatch.setattr(pipeline.weekly, "select_expired_recheck", lambda today, max_n=20: [])
         monkeypatch.setattr(pipeline.rank_starter_list, "main", recorder("rank"))
+        monkeypatch.setattr(pipeline.promotion_queue, "main", recorder("queue"))
         monkeypatch.setattr(pipeline.digest, "run", recorder("digest"))
         monkeypatch.setattr(pipeline, "build_dashboard", recorder("build"))
         monkeypatch.delenv("DR_COMMUNITY_SOURCE", raising=False)
@@ -560,6 +562,7 @@ class TestWeeklyPreset:
             "deepdive",
             "export",
             "rank",
+            "queue",
             "digest",
             "build",
         ]
