@@ -23,32 +23,42 @@ URL_RE = re.compile(r"https://[A-Za-z0-9._~:/?#@!$&'*+,;=%-]+")
 REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
 
+def _unquote_scalar(val, quote):
+    out = []
+    i = 1
+    while i < len(val):
+        ch = val[i]
+        if quote == '"' and ch == "\\" and i + 1 < len(val):
+            out.append(val[i + 1])
+            i += 2
+        elif ch == quote:
+            if quote == "'" and val[i : i + 2] == "''":
+                out.append("'")
+                i += 2
+                continue
+            break
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out).strip()
+
+
+def _strip_inline_comment(val):
+    if val.startswith("#"):
+        return ""
+    for idx in range(1, len(val)):
+        if val[idx] == "#" and val[idx - 1].isspace():
+            return val[:idx].strip()
+    return val.strip()
+
+
 def _parse_scalar(raw):
     val = raw.strip()
     if not val:
         return ""
-    quote = val[0]
-    if quote in ('"', "'"):
-        out = []
-        i = 1
-        while i < len(val):
-            ch = val[i]
-            if quote == '"' and ch == "\\" and i + 1 < len(val):
-                out.append(val[i + 1])
-                i += 2
-                continue
-            if quote == "'" and ch == "'" and i + 1 < len(val) and val[i + 1] == "'":
-                out.append("'")
-                i += 2
-                continue
-            if ch == quote:
-                break
-            out.append(ch)
-            i += 1
-        return "".join(out).strip()
-    if val.startswith("#"):
-        return ""
-    return re.sub(r"\s+#.*$", "", val).strip()
+    if val[0] in ('"', "'"):
+        return _unquote_scalar(val, val[0])
+    return _strip_inline_comment(val)
 
 
 def _parse_frontmatter(text):
@@ -152,12 +162,20 @@ def _parse_brief(slug_name, brief_path):
     repo_line = _bullet_value(text, "Graduated repo") or _bullet_value(text, "Source repo")
     repo_url = f"https://github.com/{graduated_repo}" if graduated_repo else _first_https(repo_line)
     updated = _bullet_value(text, "Last updated:")
-    stage = _classify_stage(fm.get("status", ""), body_status)
+    fm_status = fm.get("status", "")
+    fm_lower = fm_status.lower()
+    if fm_lower in ("graduated", "parked"):
+        status_label = fm_status
+    elif fm_lower == "final" and body_status.lower() in ("", "draft"):
+        status_label = fm_status
+    else:
+        status_label = body_status or fm_status or "draft"
+    stage = _classify_stage(fm_status, body_status)
     return {
         "slug": slug_name,
         "title": title,
         "stage": stage,
-        "statusLabel": body_status or fm.get("status") or "draft",
+        "statusLabel": status_label,
         "updated": updated,
         "discussionUrl": disc_url,
         "repoUrl": repo_url,

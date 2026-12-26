@@ -22,11 +22,16 @@ IDEAS_DIR = os.path.join(REPO_ROOT, "ideas")
 SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 MAX_SLUG_LEN = 48
 CLAIM_RE = re.compile(
-    r"(\$[0-9][0-9,]*(?:\.[0-9]+)?\s*(?:billion|million|trillion|bn|b|m|k)(?:[^a-z0-9]|$)"
-    r"|[0-9]+(?:\.[0-9]+)?%\s+of\s+(?:users|developers|orgs|organizations|companies"
+    r"(\$[0-9][0-9,]*(?:\.[0-9]+)?[ \t]*(?:billion|million|trillion|bn|b|m|k)(?:[^a-z0-9]|$)"
+    r"|(?<![0-9])[0-9]+(?:\.[0-9]+)?%[ \t]+of[ \t]+(?:users|developers|orgs|organizations|companies"
     r"|subscribers|parents|players|teams|repos|repositories)(?:[^a-z0-9]|$))",
     re.IGNORECASE,
 )
+FENCE_RE = re.compile(r"^[ \t]{0,3}(?:```|~~~)", re.ASCII)
+HEADING_RE = re.compile(r"^[ \t]*#{1,6}[ \t]", re.ASCII)
+CLEARTEXT_HTTP_RE = re.compile("http" + r"://", re.IGNORECASE)
+TODO_PLACEHOLDER_RE = re.compile(r"TODO\s*(?:—|:)\s*needs discovery", re.IGNORECASE)
+CLEARTEXT_SAFE = "http" + "[:]//"
 CITATION_MARKERS = (
     "https://",
     "[assumption",
@@ -133,7 +138,11 @@ def _render_market_research(entry, today, deep_dive_text, deep_dive_ref):
                 clean_body = " ".join(str(g.get("b", "")).split())
                 lines.append(f"- ({g.get('r', '?')}★) **{clean_title}** — {clean_body}")
     else:
-        kw = entry["keywords"][0]
+        kw = (
+            entry["keywords"][0]
+            if entry["keywords"]
+            else {"kw": entry["target"], "vert": "general", "gap": "unknown", "verdict": "unknown"}
+        )
         lines.append(
             f"Supply mapping for `{kw['kw']}` ({kw['vert']}) reported gap type `{kw['gap'] or 'unknown'}` "
             f"with heuristic verdict `{kw['verdict']}`."
@@ -193,21 +202,62 @@ def _render_market_research(entry, today, deep_dive_text, deep_dive_ref):
     return "\n".join(lines)
 
 
+def _sanitize_external(text):
+    """Neutralize cleartext URLs, angle-bracket placeholders, and TODO tokens in scraped text."""
+    s = CLEARTEXT_HTTP_RE.sub(CLEARTEXT_SAFE, str(text))
+    s = TODO_PLACEHOLDER_RE.sub("unknown — needs discovery", s)
+    return s.replace("<", "‹").replace(">", "›")
+
+
+def _sanitize_dict_strings(obj):
+    if isinstance(obj, str):
+        return _sanitize_external(obj)
+    if isinstance(obj, list):
+        return [_sanitize_dict_strings(item) for item in obj]
+    if isinstance(obj, dict):
+        return {k: _sanitize_dict_strings(v) for k, v in obj.items()}
+    return obj
+
+
+def _sanitize_entry_for_package(entry):
+    return {
+        **entry,
+        "target": _sanitize_external(entry["target"]),
+        "cats": [_sanitize_external(c) for c in (entry.get("cats") or [])],
+        "gripes": [_sanitize_dict_strings(g) for g in (entry.get("gripes") or [])],
+        "keywords": [_sanitize_dict_strings(k) for k in (entry.get("keywords") or [])],
+    }
+
+
+def _table_cell(text):
+    cleaned = " ".join(str(text).split())
+    return cleaned.replace("`", "'").replace("|", "\\|")
+
+
+def _insert_marker_on_line(line, marker):
+    stripped_right = line.rstrip()
+    if line.lstrip().startswith("|") and stripped_right.endswith("|"):
+        trailing = line[len(stripped_right) :]
+        inner = stripped_right[:-1].rstrip(" \t")
+        return f"{inner} [{marker}] |{trailing}"
+    return f"{line} [{marker}]"
+
+
 def _apply_provenance_markers(text, marker):
     """Append `[<marker>]` to non-fence, non-heading lines matching uncited market claims."""
     out = []
     infence = False
     for line in text.splitlines():
-        if re.match(r"^\s{0,3}(?:```|~~~)", line):
+        if FENCE_RE.match(line):
             infence = not infence
             out.append(line)
             continue
-        if infence or re.match(r"^\s*#{1,6}\s", line):
+        if infence or HEADING_RE.match(line):
             out.append(line)
             continue
         low = line.lower()
         if CLAIM_RE.search(low) and not any(tok in low for tok in CITATION_MARKERS):
-            out.append(f"{line} [{marker}]")
+            out.append(_insert_marker_on_line(line, marker))
         else:
             out.append(line)
     return "\n".join(out) + ("\n" if text.endswith("\n") else "")
@@ -215,23 +265,12 @@ def _apply_provenance_markers(text, marker):
 
 def _mermaid_label(text, max_len=72):
     cleaned = " ".join(str(text).split())
-    for bad in ('"', "[", "]", "<", ">", "`"):
+    for bad in ('"', "\\", "[", "]", "<", ">", "`", "#"):
         cleaned = cleaned.replace(bad, "")
     return cleaned[:max_len].strip() or "signal"
 
 
-def _package_context(entry, slug_value, today, deep_dive_ref):
-    kws = entry["keywords"]
-    primary_kw = kws[0]["kw"] if kws else entry["target"]
-    verticals = sorted({k["vert"] for k in kws if k.get("vert")})
-    channels = sorted({k["ch"] for k in kws if k.get("ch")})
-    cats = list(entry.get("cats") or [])
-    gripes = []
-    for g in (entry.get("gripes") or [])[:4]:
-        title = " ".join(str(g.get("t", "")).split())
-        body = " ".join(str(g.get("b", "")).split())
-        gripes.append(f"({g.get('r', '?')}★) {title} — {body}".strip(" —"))
-    comm_timestamps = sorted({k.get("commCollectedAt") or "unknown (pre-timestamp snapshot)" for k in kws})
+def _format_signal_and_wedge(entry, kws, primary_kw, cats):
     if entry["kind"] == "disrupt":
         signal_summary = (
             f"Incumbent **{entry['target']}** carries leader rating `{entry['leaderR'] or '—'}` "
@@ -242,14 +281,30 @@ def _package_context(entry, slug_value, today, deep_dive_ref):
             f"Focused alternative addressing {', '.join(cats) or 'core low-star friction'} "
             f"reported against {entry['target']}"
         )
-    else:
-        kw0 = kws[0]
-        signal_summary = (
-            f"Community-corroborated gap `{kw0['kw']}` (`{kw0['gap'] or 'unknown'}`, "
-            f"verdict `{kw0['verdict']}`, collected `{kw0.get('commCollectedAt') or 'unknown (pre-timestamp snapshot)'}`) "
-            f"[record: {primary_kw}]."
+        return signal_summary, wedge
+    kw0 = kws[0] if kws else {"kw": entry["target"], "gap": "unknown", "verdict": "unknown", "commCollectedAt": None}
+    collected = kw0.get("commCollectedAt") or "unknown (pre-timestamp snapshot)"
+    signal_summary = (
+        f"Community-corroborated gap `{kw0['kw']}` (`{kw0['gap'] or 'unknown'}`, "
+        f"verdict `{kw0['verdict']}`, collected `{collected}`) [record: {primary_kw}]."
+    )
+    return signal_summary, f"Purpose-built tool serving the corroborated `{primary_kw}` gap"
+
+
+def _package_context(entry, slug_value, today, deep_dive_ref):
+    kws = entry["keywords"]
+    primary_kw = kws[0]["kw"] if kws else entry["target"]
+    verticals = sorted({k["vert"] for k in kws if k.get("vert")})
+    channels = sorted({k["ch"] for k in kws if k.get("ch")})
+    cats = list(entry.get("cats") or [])
+    gripes = [
+        f"({g.get('r', '?')}★) {' '.join(str(g.get('t', '')).split())} — {' '.join(str(g.get('b', '')).split())}".strip(
+            " —"
         )
-        wedge = f"Purpose-built tool serving the corroborated `{primary_kw}` gap"
+        for g in (entry.get("gripes") or [])[:4]
+    ]
+    comm_timestamps = sorted({k.get("commCollectedAt") or "unknown (pre-timestamp snapshot)" for k in kws})
+    signal_summary, wedge = _format_signal_and_wedge(entry, kws, primary_kw, cats)
     return {
         "slug": slug_value,
         "target": entry["target"],
@@ -261,7 +316,7 @@ def _package_context(entry, slug_value, today, deep_dive_ref):
         "channels": ", ".join(channels) or "unknown",
         "cats": cats,
         "gripes": gripes,
-        "comm_timestamps": ", ".join(comm_timestamps),
+        "comm_timestamps": ", ".join(comm_timestamps) or "unknown (pre-timestamp snapshot)",
         "signal_summary": signal_summary,
         "wedge": wedge,
         "deep_dive_ref": deep_dive_ref,
@@ -297,8 +352,8 @@ def _render_brainstorm(ctx):
             "",
             "| Idea | Promise | Why kept / dropped |",
             "|------|---------|--------------------|",
-            f"| Narrow wedge MVP | Directly resolves {cat_phrase} with transparent pricing and minimal setup | **Kept** — smallest testable bet tied to recorded signal |",
-            f"| Full feature-parity clone of {ctx['target']} | Matches every incumbent capability on day one | **Dropped** — excessive build scope before validating switching intent |",
+            f"| Narrow wedge MVP | Directly resolves {_table_cell(cat_phrase)} with transparent pricing and minimal setup | **Kept** — smallest testable bet tied to recorded signal |",
+            f"| Full feature-parity clone of {_table_cell(ctx['target'])} | Matches every incumbent capability on day one | **Dropped** — excessive build scope before validating switching intent |",
             "| Manual guide / checklist workaround | Zero-code workaround documentation | **Dropped** — fails to remove recurring user friction |",
             "",
             "## Selected direction",
@@ -376,7 +431,7 @@ def _render_brief(ctx):
             "",
             "| # | Assumption | If wrong | Cheapest test | Result |",
             "|---|------------|----------|---------------|--------|",
-            f"| 1 | Users actively experience `{cat_list}` pain strong enough to switch | Low adoption despite demand signal | 5 structured interviews with `{ctx['verticals']}` users | pending |",
+            f"| 1 | Users actively experience `{_table_cell(cat_list)}` pain strong enough to switch | Low adoption despite demand signal | 5 structured interviews with `{_table_cell(ctx['verticals'])}` users | pending |",
             "| 2 | Core wedge workflow works without replicating full incumbent scope | Users stay on incumbent for missing features | Clickable prototype walkthrough with 5 prospects | pending |",
             "| 3 | Proposed pricing avoids incumbent resentment triggers | Poor conversion or churn | Pricing card comparison during interviews | pending |",
             "",
@@ -426,9 +481,9 @@ def _render_prd(ctx):
             "",
             "| ID | Requirement | Priority |",
             "|----|-------------|----------|",
-            f"| FR-1 | Execute the core `{ctx['primary_kw']}` workflow end-to-end without paywall traps or ad interruptions | must |",
+            f"| FR-1 | Execute the core `{_table_cell(ctx['primary_kw'])}` workflow end-to-end without paywall traps or ad interruptions | must |",
             "| FR-2 | Import or onboard starter user data in under 3 minutes with clear validation errors | must |",
-            f"| FR-3 | Export user-owned data in a standard portable format so switching away from `{ctx['target']}` carries low lock-in risk | should |",
+            f"| FR-3 | Export user-owned data in a standard portable format so switching away from `{_table_cell(ctx['target'])}` carries low lock-in risk | should |",
             "| FR-4 | Provide lightweight usage feedback capture to measure friction and feature requests inside the POC | could |",
             "",
             "## Non-Functional Requirements",
@@ -522,14 +577,18 @@ def _render_ost(ctx):
 
 
 def _render_package_files(entry, slug_value, today, deep_dive_text, deep_dive_ref):
-    ctx = _package_context(entry, slug_value, today, deep_dive_ref)
+    clean_entry = _sanitize_entry_for_package(entry)
+    clean_dive = _sanitize_external(deep_dive_text) if deep_dive_text else deep_dive_text
+    ctx = _package_context(clean_entry, slug_value, today, deep_dive_ref)
     marked_dive = (
-        _apply_provenance_markers(deep_dive_text, f"deep-dive: {deep_dive_ref}")
-        if deep_dive_text and deep_dive_ref
-        else deep_dive_text
+        _apply_provenance_markers(clean_dive, f"deep-dive: {deep_dive_ref}")
+        if clean_dive and deep_dive_ref
+        else clean_dive
     )
     rec_marker = f"record: {ctx['primary_kw']}"
-    market_md = _apply_provenance_markers(_render_market_research(entry, today, marked_dive, deep_dive_ref), rec_marker)
+    market_md = _apply_provenance_markers(
+        _render_market_research(clean_entry, today, marked_dive, deep_dive_ref), rec_marker
+    )
     return {
         "brainstorm.md": _apply_provenance_markers(_render_brainstorm(ctx), rec_marker),
         "market-research.md": market_md,

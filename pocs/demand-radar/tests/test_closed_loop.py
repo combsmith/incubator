@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from datetime import date
 
 import pytest
@@ -357,3 +358,158 @@ class TestBuildHubLifecycleFunnel:
         real_html = out_real.read_text(encoding="utf-8")
         assert '<a href="https://github.com/combsmith/spendcomb">combsmith/spendcomb</a>' in real_html
         assert NO_SCHEME not in real_html
+
+        assert '<a href="https://github.com/combsmith/spendcomb">combsmith/spendcomb</a>' in real_html
+        assert NO_SCHEME not in real_html
+
+
+class TestReviewHardening:
+    def test_apply_provenance_markers_edges_and_tables(self):
+        src = "\n".join(
+            [
+                "## Market is $50m here",
+                "```",
+                "Inside fence $50m claim",
+                "```",
+                "~~~",
+                "Inside tilde fence 80% of users",
+                "~~~",
+                "Already cited $10m via https://example.com/report",
+                "Already marked 50% of users [ASSUMPTION]",
+                "Already record $2m [record: foo]",
+                "Already dive $3m [deep-dive: bar]",
+                "Already unknown 40% of developers — unknown — needs discovery",
+                "Already link $5m [src](https://example.com)",
+                "Uncited prose $12M opportunity",
+                "| Cell | 75% of users complain |",
+            ]
+        )
+        out = promote._apply_provenance_markers(src, "record: alpha")
+        lines = out.splitlines()
+        assert lines[0] == "## Market is $50m here"
+        assert lines[2] == "Inside fence $50m claim"
+        assert lines[5] == "Inside tilde fence 80% of users"
+        for idx in range(7, 13):
+            assert "[record: alpha]" not in lines[idx]
+        assert lines[13] == "Uncited prose $12M opportunity [record: alpha]"
+        assert lines[14] == "| Cell | 75% of users complain [record: alpha] |"
+
+    def test_claim_re_linear_time_on_digits_and_spaces(self):
+        t0 = time.monotonic()
+        assert promote.CLAIM_RE.search("1" * 50000 + "x") is None
+        assert promote.CLAIM_RE.search("$1" + " " * 20000 + "x") is None
+        assert time.monotonic() - t0 < 0.5
+
+    def test_mermaid_label_sanitizes_special_chars_and_truncates(self):
+        raw = 'A "quoted" \\ [box] <tag> `code` #hash ' + ("x" * 100)
+        lbl = promote._mermaid_label(raw)
+        for bad in ('"', "\\", "[", "]", "<", ">", "`", "#"):
+            assert bad not in lbl
+        assert len(lbl) <= 72
+
+    def test_empty_keywords_do_not_crash_or_emit_empty_backticks(self):
+        entry = {
+            "kind": "community-gap",
+            "target": "empty-target",
+            "rankScore": 0.5,
+            "volumeStatus": "n/a",
+            "cats": [],
+            "gripes": [],
+            "keywords": [],
+            "market": 0,
+            "leaderR": None,
+            "resentFrac": 0.0,
+        }
+        mr = promote._render_market_research(entry, TODAY, None, None)
+        assert "empty-target" in mr
+        ctx = promote._package_context(entry, "empty-target", TODAY, None)
+        assert ctx["comm_timestamps"] == "unknown (pre-timestamp snapshot)"
+        assert "``" not in promote._render_brainstorm(ctx)
+
+    def test_full_package_sanitizes_scraped_placeholders_cleartext_and_pipes(self, tmp_path, write_jsonl):
+        here = _fixture_dir(tmp_path / "src", write_jsonl)
+        resented_path = here / "output" / "resented.json"
+        data = json.loads(resented_path.read_text(encoding="utf-8"))
+        data["quizlet"]["gripes"] = [
+            {
+                "r": 1,
+                "t": "See <link> and `pipe|char`",
+                "b": f"Legacy {NO_SCHEME}example.com/a TODO — needs discovery and TODO: needs discovery",
+            }
+        ]
+        resented_path.write_text(json.dumps(data), encoding="utf-8")
+        deep_dir = here / "output" / "deepdive"
+        deep_dir.mkdir(parents=True)
+        (deep_dir / "quizlet.md").write_text(
+            f"# Dive\nRef {NO_SCHEME}example.com/dive <Idea Title> TODO — needs discovery",
+            encoding="utf-8",
+        )
+        ideas_dir = tmp_path / "ideas"
+        promote.run(target="Quizlet", here=str(here), ideas_dir=str(ideas_dir), today=TODAY, full_package=True)
+        pkg_dir = ideas_dir / "quizlet"
+        for name in EXPECTED_FILES:
+            text = (pkg_dir / name).read_text(encoding="utf-8")
+            assert NO_SCHEME not in text.lower(), f"cleartext URL leaked into {name}"
+            assert PLACEHOLDER_RE.search(text) is None, f"placeholder leaked into {name}"
+        assert "http[:]//example.com/dive" in (pkg_dir / "market-research.md").read_text(encoding="utf-8")
+
+        gated = tmp_path / "gated" / "quizlet"
+        shutil.copytree(pkg_dir, gated)
+        _flip_to_final(gated)
+        res = _run_gate(gated)
+        assert res.returncode == 0, f"gate failed:\n{res.stdout}\n{res.stderr}"
+
+    def test_frontmatter_comment_only_scalar_and_status_precedence(self, tmp_path):
+        fm = build_hub._parse_frontmatter("---\nstatus: # comment\nnote: ok # tail\nraw: a#b\n---\n")
+        assert fm["status"] == ""
+        assert fm["note"] == "ok"
+        assert fm["raw"] == "a#b"
+
+        ideas = tmp_path / "ideas"
+        cases = {
+            "g-idea": (
+                "---\nstatus: graduated\ngraduated_repo: combsmith/g\ngraduated_at: 2026-12-26\n---\n# G\n- **Status:** `ready-for-decision`\n",
+                "graduated",
+            ),
+            "p-idea": ("---\nstatus: parked\nparked_reason: paused\n---\n# P\n- **Status:** `draft`\n", "parked"),
+            "f-idea": ("---\nstatus: final\n---\n# F\n- **Status:** `draft`\n", "final"),
+        }
+        for slug, (content, expected_label) in cases.items():
+            d = ideas / slug
+            d.mkdir(parents=True)
+            (d / "brief.md").write_text(content, encoding="utf-8")
+            parsed = build_hub._parse_brief(slug, str(d / "brief.md"))
+            assert parsed["statusLabel"] == expected_label
+
+    def test_end_to_end_promote_hub_graduate_hub(self, tmp_path, write_jsonl):
+        here = _fixture_dir(tmp_path / "src", write_jsonl)
+        ideas_dir = tmp_path / "ideas"
+        promote.run(target="Quizlet", here=str(here), ideas_dir=str(ideas_dir), today=TODAY, full_package=True)
+
+        data = tmp_path / "data.json"
+        data.write_text("[]", encoding="utf-8")
+        queue = tmp_path / "queue.md"
+        queue.write_text("---\nentries: 0\n---\n", encoding="utf-8")
+
+        out_draft = tmp_path / "draft.html"
+        build_hub.build(str(ideas_dir), str(data), str(queue), str(out_draft))
+        draft_html = out_draft.read_text(encoding="utf-8")
+        assert "Draft: <strong>1</strong>" in draft_html
+
+        pkg_dir = ideas_dir / "quizlet"
+        _flip_to_final(pkg_dir)
+        grad_script = os.path.join(REPO_ROOT, "scripts", "graduate-idea.sh")
+        res = subprocess.run(
+            ["bash", grad_script, str(pkg_dir), "combsmith/quizlet-alt", "--date", "2026-12-26"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res.returncode == 0, f"graduate-idea failed:\n{res.stdout}\n{res.stderr}"
+
+        out_grad = tmp_path / "grad.html"
+        build_hub.build(str(ideas_dir), str(data), str(queue), str(out_grad))
+        grad_html = out_grad.read_text(encoding="utf-8")
+        assert "Draft:" not in grad_html
+        assert "Graduated: <strong>1</strong>" in grad_html
+        assert '<a href="https://github.com/combsmith/quizlet-alt">combsmith/quizlet-alt</a> (2026-12-26)' in grad_html
