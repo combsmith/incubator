@@ -19,6 +19,36 @@ DEFAULT_DATA = os.path.join(HERE, "output", "dashboard-data.json")
 DEFAULT_QUEUE = os.path.join(HERE, "output", "promotion-queue.md")
 DEFAULT_OUT = os.path.join(REPO_ROOT, "_site", "index.html")
 URL_RE = re.compile(r"https://[A-Za-z0-9._~:/?#@!$&'*+,;=%-]+")
+REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+DATE_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$")
+
+
+def _parse_scalar(raw):
+    val = raw.strip()
+    if not val:
+        return ""
+    quote = val[0]
+    if quote in ('"', "'"):
+        out = []
+        i = 1
+        while i < len(val):
+            ch = val[i]
+            if quote == '"' and ch == "\\" and i + 1 < len(val):
+                out.append(val[i + 1])
+                i += 2
+                continue
+            if quote == "'" and ch == "'" and i + 1 < len(val) and val[i + 1] == "'":
+                out.append("'")
+                i += 2
+                continue
+            if ch == quote:
+                break
+            out.append(ch)
+            i += 1
+        return "".join(out).strip()
+    if val.startswith("#"):
+        return ""
+    return re.sub(r"\s+#.*$", "", val).strip()
 
 
 def _parse_frontmatter(text):
@@ -27,13 +57,32 @@ def _parse_frontmatter(text):
         return {}
     meta = {}
     for line in lines[1:]:
-        if line.strip() == "---":
+        clean = line.rstrip("\r")
+        stripped = clean.strip()
+        if stripped == "---":
             break
-        if ":" not in line:
+        if not stripped or stripped.startswith("#") or clean[0].isspace() or ":" not in clean:
             continue
-        k, v = line.split(":", 1)
-        meta[k.strip().lower()] = v.split("#", 1)[0].strip().strip("\"'")
+        k, v = clean.split(":", 1)
+        key = k.strip().lower()
+        if key:
+            meta[key] = _parse_scalar(v)
     return meta
+
+
+def _valid_repo_slug(value):
+    slug = (value or "").strip()
+    if not REPO_SLUG_RE.fullmatch(slug):
+        return ""
+    owner, repo = slug.split("/", 1)
+    if owner in (".", "..") or repo in (".", ".."):
+        return ""
+    return slug
+
+
+def _valid_iso_date(value):
+    text = (value or "").strip()
+    return text if DATE_RE.fullmatch(text) else ""
 
 
 def _bullet_value(text, label_prefix):
@@ -91,8 +140,11 @@ def _parse_brief(slug_name, brief_path):
     title = _extract_title(text, slug_name)
     body_status = _bullet_value(text, "Status:").strip("`")
     disc_url = _first_https(_bullet_value(text, "Source Discussion:"))
+    graduated_repo = _valid_repo_slug(fm.get("graduated_repo", ""))
+    graduated_at = _valid_iso_date(fm.get("graduated_at", ""))
+    parked_reason = fm.get("parked_reason", "").strip()
     repo_line = _bullet_value(text, "Graduated repo") or _bullet_value(text, "Source repo")
-    repo_url = _first_https(repo_line)
+    repo_url = f"https://github.com/{graduated_repo}" if graduated_repo else _first_https(repo_line)
     updated = _bullet_value(text, "Last updated:")
     stage = _classify_stage(fm.get("status", ""), body_status)
     return {
@@ -103,6 +155,9 @@ def _parse_brief(slug_name, brief_path):
         "updated": updated,
         "discussionUrl": disc_url,
         "repoUrl": repo_url,
+        "graduatedRepo": graduated_repo,
+        "graduatedAt": graduated_at,
+        "parkedReason": parked_reason,
         "ideaUrl": f"https://github.com/combsmith/incubator/tree/main/ideas/{slug_name}",
     }
 
@@ -154,14 +209,73 @@ def _render_card(item):
         links.append(f'<a href="{_esc(item["discussionUrl"])}">Discussion</a>')
     if item["repoUrl"].startswith("https://"):
         links.append(f'<a href="{_esc(item["repoUrl"])}">Repository</a>')
-    updated = f'<span class="meta">Updated {_esc(item["updated"])}</span>' if item["updated"] else ""
+    meta_parts = []
+    if item["updated"]:
+        meta_parts.append(f"Updated {_esc(item['updated'])}")
+    if item["stage"] == "graduated" and item["graduatedAt"]:
+        meta_parts.append(f"Graduated {_esc(item['graduatedAt'])}")
+    meta_html = f'<span class="meta">{" · ".join(meta_parts)}</span>' if meta_parts else ""
+    reason_html = (
+        f'<p class="reason">{_esc(item["parkedReason"])}</p>'
+        if item["stage"] == "parked" and item["parkedReason"]
+        else ""
+    )
     return (
         f'<article class="card stage-{_esc(item["stage"])}">'
         f'<div class="card-top"><h3>{_esc(item["title"])}</h3>'
         f'<span class="badge">{_esc(item["statusLabel"])}</span></div>'
-        f'<p class="slug"><code>{_esc(item["slug"])}</code> {updated}</p>'
+        f'<p class="slug"><code>{_esc(item["slug"])}</code> {meta_html}</p>'
+        f"{reason_html}"
         f'<div class="links">{" · ".join(links)}</div>'
         "</article>"
+    )
+
+
+def _render_funnel_bar(ideas):
+    active_count = sum(1 for i in ideas if i["stage"] == "complete")
+    graduated_items = [i for i in ideas if i["stage"] == "graduated"]
+    parked_count = sum(1 for i in ideas if i["stage"] == "parked")
+    draft_count = sum(1 for i in ideas if i["stage"] == "draft")
+    total = len(ideas)
+    segments = [
+        ("active", "Active / Approved", active_count),
+        ("graduated", "Graduated", len(graduated_items)),
+        ("parked", "Parked", parked_count),
+    ]
+    if draft_count:
+        segments.append(("draft", "Draft", draft_count))
+    bar_parts = []
+    if total > 0:
+        for key, label, count in segments:
+            if count <= 0:
+                continue
+            pct = (count / total) * 100.0
+            bar_parts.append(
+                f'<span class="seg seg-{key}" style="width: {pct:.1f}%" title="{_esc(label)}: {count}"></span>'
+            )
+    legend_parts = [
+        f'<span class="leg"><span class="dot seg-{key}"></span>{_esc(label)}: <strong>{count}</strong></span>'
+        for key, label, count in segments
+    ]
+    grad_links = []
+    for item in graduated_items:
+        repo = item["graduatedRepo"]
+        if not repo:
+            continue
+        url = f"https://github.com/{repo}"
+        suffix = f" ({_esc(item['graduatedAt'])})" if item["graduatedAt"] else ""
+        grad_links.append(f'<a href="{_esc(url)}">{_esc(repo)}</a>{suffix}')
+    grad_html = f'<p class="grad-links">Graduated repos: {" · ".join(grad_links)}</p>' if grad_links else ""
+    aria = f"Portfolio lifecycle: {active_count} active or approved, {len(graduated_items)} graduated, {parked_count} parked"
+    if draft_count:
+        aria += f", {draft_count} draft"
+    return (
+        '<section class="funnel" aria-label="Portfolio lifecycle funnel">'
+        "<h2>Portfolio Lifecycle</h2>"
+        f'<div class="funnel-bar" role="img" aria-label="{_esc(aria)}">{"".join(bar_parts)}</div>'
+        f'<div class="funnel-legend">{" ".join(legend_parts)}</div>'
+        f"{grad_html}"
+        "</section>"
     )
 
 
@@ -173,6 +287,7 @@ def build(ideas_dir=DEFAULT_IDEAS, data_path=DEFAULT_DATA, queue_path=DEFAULT_QU
     complete_count = sum(1 for i in ideas if i["stage"] == "complete")
     graduated_count = sum(1 for i in ideas if i["stage"] == "graduated")
     parked_count = sum(1 for i in ideas if i["stage"] == "parked")
+    funnel_html = _render_funnel_bar(ideas)
     cards_html = "\n    ".join(_render_card(i) for i in ideas) or '<p class="empty">No idea briefs found.</p>'
 
     page = f"""<!doctype html>
@@ -190,7 +305,7 @@ def build(ideas_dir=DEFAULT_IDEAS, data_path=DEFAULT_DATA, queue_path=DEFAULT_QU
   gtag('config', 'G-RKM2V4WQ9D');
 </script>
 <style>
-  :root {{ color-scheme: light dark; --bg: #0f172a; --card: #1e293b; --fg: #f8fafc; --muted: #94a3b8; --accent: #38bdf8; --border: #334155; }}
+  :root {{ color-scheme: light dark; --bg: #0f172a; --card: #1e293b; --fg: #f8fafc; --muted: #94a3b8; --accent: #38bdf8; --border: #334155; --active: #0ea5e9; --graduated: #22c55e; --parked: #f59e0b; --draft: #64748b; }}
   @media (prefers-color-scheme: light) {{ :root {{ --bg: #f8fafc; --card: #ffffff; --fg: #0f172a; --muted: #475569; --accent: #0284c7; --border: #cbd5e1; }} }}
   body {{ margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--fg); line-height: 1.5; }}
   main {{ max-width: 980px; margin: 0 auto; padding: 2rem 1.25rem 3rem; }}
@@ -198,16 +313,32 @@ def build(ideas_dir=DEFAULT_IDEAS, data_path=DEFAULT_DATA, queue_path=DEFAULT_QU
   h1 {{ margin: 0; font-size: 1.75rem; }}
   .subtitle {{ margin: 0.25rem 0 0; color: var(--muted); }}
   .cta {{ display: inline-block; padding: 0.65rem 1.1rem; border-radius: 0.5rem; background: var(--accent); color: #ffffff; text-decoration: none; font-weight: 600; }}
-  .stats {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0.85rem; margin-bottom: 2rem; }}
+  .stats {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0.85rem; margin-bottom: 1.5rem; }}
   .stat {{ background: var(--card); border: 1px solid var(--border); border-radius: 0.65rem; padding: 0.9rem 1rem; }}
   .stat .num {{ font-size: 1.65rem; font-weight: 700; display: block; }}
   .stat .lbl {{ font-size: 0.85rem; color: var(--muted); }}
+  .funnel {{ background: var(--card); border: 1px solid var(--border); border-radius: 0.65rem; padding: 1rem 1.15rem; margin-bottom: 2rem; }}
+  .funnel h2 {{ margin: 0 0 0.75rem; font-size: 1rem; }}
+  .funnel-bar {{ display: flex; height: 0.75rem; border-radius: 999px; overflow: hidden; background: var(--border); }}
+  .seg {{ display: block; height: 100%; }}
+  .seg-active {{ background: var(--active); }}
+  .seg-graduated {{ background: var(--graduated); }}
+  .seg-parked {{ background: var(--parked); }}
+  .seg-draft {{ background: var(--draft); }}
+  .funnel-legend {{ display: flex; flex-wrap: wrap; gap: 0.75rem 1.25rem; margin-top: 0.75rem; font-size: 0.88rem; color: var(--muted); }}
+  .leg {{ display: inline-flex; align-items: center; gap: 0.4rem; }}
+  .leg strong {{ color: var(--fg); }}
+  .dot {{ display: inline-block; width: 0.65rem; height: 0.65rem; border-radius: 999px; }}
+  .grad-links {{ margin: 0.65rem 0 0; font-size: 0.88rem; color: var(--muted); }}
+  .grad-links a {{ color: var(--accent); text-decoration: none; }}
+  .grad-links a:hover {{ text-decoration: underline; }}
   .grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 1rem; }}
   .card {{ background: var(--card); border: 1px solid var(--border); border-radius: 0.65rem; padding: 1rem 1.1rem; }}
   .card-top {{ display: flex; justify-content: space-between; align-items: flex-start; gap: 0.5rem; }}
   .card h3 {{ margin: 0; font-size: 1.05rem; }}
   .badge {{ font-size: 0.75rem; padding: 0.15rem 0.45rem; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); white-space: nowrap; }}
   .slug {{ margin: 0.4rem 0 0.75rem; color: var(--muted); font-size: 0.85rem; }}
+  .reason {{ margin: 0 0 0.75rem; color: var(--muted); font-size: 0.84rem; }}
   .links a {{ color: var(--accent); text-decoration: none; font-size: 0.9rem; }}
   .links a:hover {{ text-decoration: underline; }}
 </style>
@@ -229,6 +360,8 @@ def build(ideas_dir=DEFAULT_IDEAS, data_path=DEFAULT_DATA, queue_path=DEFAULT_QU
     <div class="stat"><span class="num">{graduated_count}</span><span class="lbl">Graduated</span></div>
     <div class="stat"><span class="num">{parked_count}</span><span class="lbl">Parked</span></div>
   </section>
+
+  {funnel_html}
 
   <section aria-label="Portfolio">
     <h2>Portfolio</h2>

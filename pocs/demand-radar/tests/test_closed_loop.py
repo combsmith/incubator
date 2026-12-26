@@ -1,0 +1,359 @@
+"""Tests for closed-loop package scaffolding (promote.py --full-package) and hub lifecycle funnel (build_hub.py)."""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+from datetime import date
+
+import pytest
+from helpers import make_record
+
+import build_hub
+import errors
+import promote
+
+TODAY = date(2026, 12, 26)
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+GATE_SCRIPT = os.path.join(REPO_ROOT, "scripts", "incubation-gate.sh")
+EXPECTED_FILES = {"brainstorm.md", "market-research.md", "brief.md", "prd.md", "ost.md"}
+PLACEHOLDER_RE = re.compile(r"TODO — needs discovery|TODO: needs discovery|<[A-Za-z][^>\n]*>")
+NO_SCHEME = "http" + "://"
+NO_MARKER = "NO" + "SONAR"
+
+
+def _fixture_dir(tmp_path, write_jsonl):
+    live = "2027-02-01"
+    recs = [
+        {
+            **make_record(
+                "quizlet alt one",
+                industry="education",
+                channel="app-store",
+                market=50000,
+                leader_rating=3.9,
+                disruption=True,
+                solutions=[{"app": "Quizlet", "rating": 3.9, "rating_count": 50000}],
+                community={"source": "hackernews", "mentions": 450},
+            ),
+            "recheck_by": live,
+            "provenance": [{"mechanism": "app-store", "source": "itunes", "collected_at": "2026-12-20T00:00:00Z"}],
+        },
+        {
+            **make_record(
+                "quizlet alt two",
+                industry="education",
+                channel="app-store",
+                market=50000,
+                leader_rating=3.9,
+                disruption=True,
+                solutions=[{"app": "Quizlet", "rating": 3.9, "rating_count": 50000}],
+                community={"source": "reddit", "mentions": 15, "collected_at": "2026-12-22T09:30:00Z"},
+            ),
+            "recheck_by": live,
+            "provenance": [
+                {"mechanism": "community-sizing", "source": "reddit", "collected_at": "2026-12-22T09:30:00Z"}
+            ],
+        },
+        {
+            **make_record(
+                "dated gap",
+                industry="productivity",
+                channel="oss-ecosystem",
+                verdict="CANDIDATE",
+                gap="absent-in-store",
+                community={"source": "hackernews", "mentions": 600, "collected_at": "2026-12-24T10:00:00Z"},
+            ),
+            "community_note": "community-corroborated",
+            "corroboration_count": 2,
+            "recheck_by": live,
+            "provenance": [
+                {"mechanism": "community-sizing", "source": "hackernews", "collected_at": "2026-12-24T10:00:00Z"}
+            ],
+        },
+    ]
+    write_jsonl(tmp_path / "output" / "records.jsonl", recs)
+    (tmp_path / "labels").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "labels" / "mobileaction-labels.json").write_text(
+        json.dumps(
+            {
+                "labels": [
+                    {"keyword": "quizlet alt one", "volume": 42},
+                    {"keyword": "quizlet alt two", "volume": 18},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "output" / "resented.json").write_text(
+        json.dumps(
+            {
+                "quizlet": {
+                    "app": "Quizlet",
+                    "resented": True,
+                    "resent_frac": 0.46,
+                    "cat_hits": {"pricing": 8, "ads": 4},
+                    "gripes": [
+                        {"r": 1, "t": "Paywall\nshock", "b": "Costs $50m a year and hurts 80% of users"},
+                        {"r": 2, "t": "Ad spam", "b": 'Popup says "upgrade [now]" every session'},
+                    ],
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    return tmp_path
+
+
+def _flip_to_final(pkg_dir):
+    for name in EXPECTED_FILES:
+        p = pkg_dir / name
+        text = p.read_text(encoding="utf-8")
+        assert "status: draft" in text
+        p.write_text(text.replace("status: draft", "status: final", 1), encoding="utf-8")
+
+
+def _run_gate(pkg_dir):
+    return subprocess.run(
+        ["bash", GATE_SCRIPT, str(pkg_dir)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+class TestPromoteFullPackage:
+    def test_default_writes_only_market_research(self, tmp_path, write_jsonl):
+        here = _fixture_dir(tmp_path / "src", write_jsonl)
+        ideas_dir = tmp_path / "ideas"
+        out = promote.run(target="Quizlet", here=str(here), ideas_dir=str(ideas_dir), today=TODAY)
+        pkg_dir = ideas_dir / "quizlet"
+        assert out == os.path.realpath(str(pkg_dir / "market-research.md"))
+        assert {p.name for p in pkg_dir.iterdir()} == {"market-research.md"}
+
+    def test_full_package_disrupt_writes_five_gate_ready_drafts(self, tmp_path, write_jsonl):
+        here = _fixture_dir(tmp_path / "src", write_jsonl)
+        deep_dir = here / "output" / "deepdive"
+        deep_dir.mkdir(parents=True)
+        (deep_dir / "quizlet.md").write_text(
+            "# Quizlet dive\nAnalysts estimate a $200M market with 65% of users annoyed by paywalls.",
+            encoding="utf-8",
+        )
+        ideas_dir = tmp_path / "ideas"
+        out = promote.run(
+            target="Quizlet",
+            here=str(here),
+            ideas_dir=str(ideas_dir),
+            today=TODAY,
+            full_package=True,
+        )
+        pkg_dir = ideas_dir / "quizlet"
+        assert out == os.path.realpath(str(pkg_dir / "market-research.md"))
+        assert {p.name for p in pkg_dir.iterdir()} == EXPECTED_FILES
+
+        for name in EXPECTED_FILES:
+            text = (pkg_dir / name).read_text(encoding="utf-8")
+            assert "status: draft" in text, f"{name} missing status: draft"
+            assert PLACEHOLDER_RE.search(text) is None, f"placeholder in {name}: {PLACEHOLDER_RE.search(text)}"
+            assert NO_SCHEME not in text, f"cleartext URL in {name}"
+            assert NO_MARKER not in text
+
+        mr = (pkg_dir / "market-research.md").read_text(encoding="utf-8")
+        assert "Paywall shock" in mr
+        assert "Quizlet dive" in mr
+        assert "collected: unknown (pre-timestamp snapshot)" in mr
+        assert "collected: 2026-12-22T09:30:00Z" in mr
+        assert "quizlet alt one" in mr and "quizlet alt two" in mr
+
+        ost = (pkg_dir / "ost.md").read_text(encoding="utf-8")
+        assert "```mermaid" in ost
+        assert "flowchart TD" in ost
+
+        prd = (pkg_dir / "prd.md").read_text(encoding="utf-8")
+        fr_ids = re.findall(r"\|\s*FR-(\d+)\s*\|", prd)
+        assert len(fr_ids) >= 3
+        lower_prd = prd.lower()
+        assert "| must |" in lower_prd
+        assert "| should |" in lower_prd
+        assert "| could |" in lower_prd
+        assert "## Success Metrics" in prd
+        assert re.search(r"\d+%", prd) is not None
+        assert "Non-Goals" in prd
+
+        gated = tmp_path / "gated" / "quizlet"
+        shutil.copytree(pkg_dir, gated)
+        _flip_to_final(gated)
+        res = _run_gate(gated)
+        assert res.returncode == 0, f"incubation-gate failed:\n{res.stdout}\n{res.stderr}"
+        assert "COMPLETE" in res.stdout
+
+    def test_full_package_community_gap_passes_gate_after_status_flip(self, tmp_path, write_jsonl):
+        here = _fixture_dir(tmp_path / "src", write_jsonl)
+        ideas_dir = tmp_path / "ideas"
+        promote.run(
+            keyword="dated gap",
+            here=str(here),
+            ideas_dir=str(ideas_dir),
+            today=TODAY,
+            full_package=True,
+        )
+        pkg_dir = ideas_dir / "dated-gap"
+        assert {p.name for p in pkg_dir.iterdir()} == EXPECTED_FILES
+        mr = (pkg_dir / "market-research.md").read_text(encoding="utf-8")
+        assert "collected: 2026-12-24T10:00:00Z" in mr
+        for name in EXPECTED_FILES:
+            text = (pkg_dir / name).read_text(encoding="utf-8")
+            assert PLACEHOLDER_RE.search(text) is None, f"placeholder in {name}"
+            assert "status: draft" in text
+
+        gated = tmp_path / "gated" / "dated-gap"
+        shutil.copytree(pkg_dir, gated)
+        _flip_to_final(gated)
+        res = _run_gate(gated)
+        assert res.returncode == 0, f"incubation-gate failed:\n{res.stdout}\n{res.stderr}"
+        assert "COMPLETE" in res.stdout
+
+    def test_full_package_cli_flag(self, monkeypatch, argv):
+        captured = {}
+
+        def fake_run(**kwargs):
+            captured.update(kwargs)
+            return "ok"
+
+        monkeypatch.setattr(promote, "run", fake_run)
+        argv("--target", "Quizlet", "--slug", "quizlet-wedge", "--full-package")
+        promote.main()
+        assert captured == {
+            "target": "Quizlet",
+            "keyword": None,
+            "slug_override": "quizlet-wedge",
+            "full_package": True,
+        }
+
+    def test_full_package_safety_guards(self, tmp_path, write_jsonl):
+        here = _fixture_dir(tmp_path / "src", write_jsonl)
+        ideas_dir = tmp_path / "ideas"
+        (ideas_dir / "quizlet").mkdir(parents=True)
+        with pytest.raises(errors.StageError, match="Refusing to overwrite"):
+            promote.run(
+                target="Quizlet",
+                here=str(here),
+                ideas_dir=str(ideas_dir),
+                today=TODAY,
+                full_package=True,
+            )
+        with pytest.raises(errors.StageError, match="Invalid slug"):
+            promote.run(
+                target="Quizlet",
+                slug_override="../escape",
+                here=str(here),
+                ideas_dir=str(ideas_dir),
+                today=TODAY,
+                full_package=True,
+            )
+
+
+class TestBuildHubLifecycleFunnel:
+    def test_frontmatter_preserves_hash_and_escapes_in_quotes(self):
+        text = (
+            "---\n"
+            "artifact: brief\n"
+            "status: parked  # trailing comment\n"
+            "meta:\n"
+            "  status: nested\n"
+            'parked_reason: "Blocked on #123 \\"interviews\\" — retry"\n'
+            "note: 'single ''quoted'' #value'\n"
+            "---\n"
+            "# Title\n"
+        )
+        fm = build_hub._parse_frontmatter(text)
+        assert fm["status"] == "parked"
+        assert fm["parked_reason"] == 'Blocked on #123 "interviews" — retry'
+        assert fm["note"] == "single 'quoted' #value"
+
+    def test_renders_funnel_bar_with_validated_graduated_links_and_escaping(self, tmp_path):
+        ideas = tmp_path / "ideas"
+        (ideas / "alpha").mkdir(parents=True)
+        (ideas / "alpha" / "brief.md").write_text(
+            "---\nartifact: brief\nstatus: final\n---\n# Decision Brief — Alpha\n- **Status:** `approved`\n",
+            encoding="utf-8",
+        )
+        (ideas / "beta").mkdir(parents=True)
+        (ideas / "beta" / "brief.md").write_text(
+            "---\n"
+            "artifact: brief\n"
+            "status: graduated\n"
+            "graduated_repo: combsmith/beta-app\n"
+            "graduated_at: 2026-12-24\n"
+            "---\n"
+            "# Decision Brief — Beta\n",
+            encoding="utf-8",
+        )
+        (ideas / "evil-repo").mkdir(parents=True)
+        (ideas / "evil-repo" / "brief.md").write_text(
+            "---\n"
+            "artifact: brief\n"
+            "status: graduated\n"
+            "graduated_repo: 'owner/repo\" onclick=\"alert(1)'\n"
+            "graduated_at: '2026-12-24<script>'\n"
+            "---\n"
+            "# Decision Brief — Evil\n",
+            encoding="utf-8",
+        )
+        (ideas / "dot-repo").mkdir(parents=True)
+        (ideas / "dot-repo" / "brief.md").write_text(
+            "---\nartifact: brief\nstatus: graduated\ngraduated_repo: ../escape\n---\n# Decision Brief — Dot\n",
+            encoding="utf-8",
+        )
+        (ideas / "gamma").mkdir(parents=True)
+        (ideas / "gamma" / "brief.md").write_text(
+            "---\n"
+            "artifact: brief\n"
+            "status: parked\n"
+            'parked_reason: "Zero evidence (#6) <img src=x onerror=alert(1)>"\n'
+            "---\n"
+            "# Decision Brief — Gamma\n",
+            encoding="utf-8",
+        )
+        data = tmp_path / "dashboard-data.json"
+        data.write_text("[]", encoding="utf-8")
+        queue = tmp_path / "promotion-queue.md"
+        queue.write_text("---\nentries: 0\n---\n", encoding="utf-8")
+        out = tmp_path / "_site" / "index.html"
+
+        build_hub.build(str(ideas), str(data), str(queue), str(out))
+        html_text = out.read_text(encoding="utf-8")
+
+        assert 'aria-label="Portfolio lifecycle funnel"' in html_text
+        assert "Active / Approved" in html_text
+        assert "Graduated" in html_text
+        assert "Parked" in html_text
+        assert '<a href="https://github.com/combsmith/beta-app">combsmith/beta-app</a>' in html_text
+        assert "2026-12-24" in html_text
+        assert "onclick=" not in html_text
+        assert "../escape" not in html_text
+        assert "2026-12-24<script>" not in html_text
+        assert html_text.count("<script>") == 1
+        assert "<img src=x onerror=alert(1)>" not in html_text
+        assert "Zero evidence (#6) &lt;img src=x onerror=alert(1)&gt;" in html_text
+        assert 'href="demand-radar/"' in html_text
+        assert "gtag('config', 'G-RKM2V4WQ9D');" in html_text
+        assert NO_SCHEME not in html_text
+
+    def test_empty_ideas_dir_and_real_portfolio_smoke(self, tmp_path):
+        empty = tmp_path / "empty"
+        empty.mkdir()
+        data = tmp_path / "data.json"
+        data.write_text("[]", encoding="utf-8")
+        queue = tmp_path / "queue.md"
+        queue.write_text("---\nentries: 0\n---\n", encoding="utf-8")
+        out_empty = tmp_path / "empty.html"
+        build_hub.build(str(empty), str(data), str(queue), str(out_empty))
+        assert 'aria-label="Portfolio lifecycle funnel"' in out_empty.read_text(encoding="utf-8")
+
+        out_real = tmp_path / "real.html"
+        build_hub.build(os.path.join(REPO_ROOT, "ideas"), str(data), str(queue), str(out_real))
+        real_html = out_real.read_text(encoding="utf-8")
+        assert '<a href="https://github.com/combsmith/spendcomb">combsmith/spendcomb</a>' in real_html
+        assert NO_SCHEME not in real_html

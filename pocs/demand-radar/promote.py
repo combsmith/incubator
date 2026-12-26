@@ -21,6 +21,20 @@ REPO_ROOT = os.path.dirname(os.path.dirname(HERE))
 IDEAS_DIR = os.path.join(REPO_ROOT, "ideas")
 SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 MAX_SLUG_LEN = 48
+CLAIM_RE = re.compile(
+    r"(\$[0-9][0-9,]*(?:\.[0-9]+)?\s*(?:billion|million|trillion|bn|b|m|k)(?:[^a-z0-9]|$)"
+    r"|[0-9]+(?:\.[0-9]+)?%\s+of\s+(?:users|developers|orgs|organizations|companies"
+    r"|subscribers|parents|players|teams|repos|repositories)(?:[^a-z0-9]|$))",
+    re.IGNORECASE,
+)
+CITATION_MARKERS = (
+    "https://",
+    "[assumption",
+    "[record:",
+    "[deep-dive:",
+    "unknown — needs discovery",
+    "](",
+)
 
 
 def validate_slug(value):
@@ -179,8 +193,354 @@ def _render_market_research(entry, today, deep_dive_text, deep_dive_ref):
     return "\n".join(lines)
 
 
-def run(target=None, keyword=None, slug_override=None, here=HERE, ideas_dir=IDEAS_DIR, today=None):
-    """Resolve an active promotion-queue entry and write ideas/<slug>/market-research.md."""
+def _apply_provenance_markers(text, marker):
+    """Append `[<marker>]` to non-fence, non-heading lines matching uncited market claims."""
+    out = []
+    infence = False
+    for line in text.splitlines():
+        if re.match(r"^\s{0,3}(?:```|~~~)", line):
+            infence = not infence
+            out.append(line)
+            continue
+        if infence or re.match(r"^\s*#{1,6}\s", line):
+            out.append(line)
+            continue
+        low = line.lower()
+        if CLAIM_RE.search(low) and not any(tok in low for tok in CITATION_MARKERS):
+            out.append(f"{line} [{marker}]")
+        else:
+            out.append(line)
+    return "\n".join(out) + ("\n" if text.endswith("\n") else "")
+
+
+def _mermaid_label(text, max_len=72):
+    cleaned = " ".join(str(text).split())
+    for bad in ('"', "[", "]", "<", ">", "`"):
+        cleaned = cleaned.replace(bad, "")
+    return cleaned[:max_len].strip() or "signal"
+
+
+def _package_context(entry, slug_value, today, deep_dive_ref):
+    kws = entry["keywords"]
+    primary_kw = kws[0]["kw"] if kws else entry["target"]
+    verticals = sorted({k["vert"] for k in kws if k.get("vert")})
+    channels = sorted({k["ch"] for k in kws if k.get("ch")})
+    cats = list(entry.get("cats") or [])
+    gripes = []
+    for g in (entry.get("gripes") or [])[:4]:
+        title = " ".join(str(g.get("t", "")).split())
+        body = " ".join(str(g.get("b", "")).split())
+        gripes.append(f"({g.get('r', '?')}★) {title} — {body}".strip(" —"))
+    comm_timestamps = sorted({k.get("commCollectedAt") or "unknown (pre-timestamp snapshot)" for k in kws})
+    if entry["kind"] == "disrupt":
+        signal_summary = (
+            f"Incumbent **{entry['target']}** carries leader rating `{entry['leaderR'] or '—'}` "
+            f"across `{entry['market'] or 0:,}` market ratings with `{round((entry['resentFrac'] or 0) * 100)}%` "
+            f"resentment share across `{', '.join(cats) or 'none recorded'}` [record: {primary_kw}]."
+        )
+        wedge = (
+            f"Focused alternative addressing {', '.join(cats) or 'core low-star friction'} "
+            f"reported against {entry['target']}"
+        )
+    else:
+        kw0 = kws[0]
+        signal_summary = (
+            f"Community-corroborated gap `{kw0['kw']}` (`{kw0['gap'] or 'unknown'}`, "
+            f"verdict `{kw0['verdict']}`, collected `{kw0.get('commCollectedAt') or 'unknown (pre-timestamp snapshot)'}`) "
+            f"[record: {primary_kw}]."
+        )
+        wedge = f"Purpose-built tool serving the corroborated `{primary_kw}` gap"
+    return {
+        "slug": slug_value,
+        "target": entry["target"],
+        "kind": entry["kind"],
+        "today": today.isoformat(),
+        "primary_kw": primary_kw,
+        "kw_count": len(kws),
+        "verticals": ", ".join(verticals) or "general",
+        "channels": ", ".join(channels) or "unknown",
+        "cats": cats,
+        "gripes": gripes,
+        "comm_timestamps": ", ".join(comm_timestamps),
+        "signal_summary": signal_summary,
+        "wedge": wedge,
+        "deep_dive_ref": deep_dive_ref,
+        "rank_score": f"{entry['rankScore']:.3f}",
+        "volume_status": entry["volumeStatus"],
+    }
+
+
+def _render_brainstorm(ctx):
+    deep_note = f" Deep-dive input: `{ctx['deep_dive_ref']}`." if ctx["deep_dive_ref"] else ""
+    cat_phrase = ", ".join(ctx["cats"]) if ctx["cats"] else "unmet workflow demand"
+    gripe_line = f" Observed review excerpt: {ctx['gripes'][0]}." if ctx["gripes"] else ""
+    return "\n".join(
+        [
+            "---",
+            "artifact: brainstorm",
+            "status: draft",
+            "---",
+            "",
+            f"# Brainstorm — {ctx['target']}",
+            "",
+            f"- **Slug:** `{ctx['slug']}`",
+            f"- **Queue type:** `{ctx['kind']}` (rank score `{ctx['rank_score']}`)",
+            f"- **Last updated:** {ctx['today']}",
+            "- **Seeded from:** `pocs/demand-radar/promote.py`",
+            "",
+            "## Problem space",
+            "",
+            f"DemandRadar surfaced **{ctx['target']}** across {ctx['kw_count']} matched keyword record(s) "
+            f"in `{ctx['verticals']}` via `{ctx['channels']}`.{deep_note} {ctx['signal_summary']}{gripe_line}",
+            "",
+            "## Ideas explored",
+            "",
+            "| Idea | Promise | Why kept / dropped |",
+            "|------|---------|--------------------|",
+            f"| Narrow wedge MVP | Directly resolves {cat_phrase} with transparent pricing and minimal setup | **Kept** — smallest testable bet tied to recorded signal |",
+            f"| Full feature-parity clone of {ctx['target']} | Matches every incumbent capability on day one | **Dropped** — excessive build scope before validating switching intent |",
+            "| Manual guide / checklist workaround | Zero-code workaround documentation | **Dropped** — fails to remove recurring user friction |",
+            "",
+            "## Selected direction",
+            "",
+            f"Pursue **{ctx['wedge']}**. Keep the initial scope limited to the core pain reflected in "
+            f"`market-research.md` (community timestamps: `{ctx['comm_timestamps']}`), and validate "
+            "switching willingness before building secondary workflows.",
+            "",
+            "## Open questions",
+            "",
+            f"- Which exact segment within `{ctx['verticals']}` feels the `{cat_phrase}` pain most acutely?",
+            "- What migration or data-import friction blocks users from trying an alternative?",
+            "- What pricing model earns trust without triggering the resentment pattern captured in DemandRadar?",
+            "",
+        ]
+    )
+
+
+def _render_brief(ctx):
+    deep_line = (
+        f" Detailed analysis lives in [`market-research.md`](./market-research.md) and `{ctx['deep_dive_ref']}`."
+        if ctx["deep_dive_ref"]
+        else " Detailed signal evidence lives in [`market-research.md`](./market-research.md)."
+    )
+    gripe_rows = ""
+    if ctx["gripes"]:
+        gripe_rows = "\n\nRecorded review evidence:\n" + "\n".join(
+            f"- {g} [record: {ctx['primary_kw']}]" for g in ctx["gripes"]
+        )
+    cat_list = ", ".join(ctx["cats"]) or "core workflow friction"
+    return "\n".join(
+        [
+            "---",
+            "artifact: brief",
+            "status: draft",
+            "---",
+            "",
+            f"# Decision Brief — {ctx['target']}",
+            "",
+            f"- **Slug:** `{ctx['slug']}`",
+            "- **Author / owner:** DemandRadar promote.py (draft — assign human owner before final)",
+            "- **Status:** `draft`",
+            f"- **Queue type:** `{ctx['kind']}` (rank score `{ctx['rank_score']}`, volume gate `{ctx['volume_status']}`)",
+            f"- **Last updated:** {ctx['today']}",
+            "",
+            "## 1. Problem",
+            "",
+            f"{ctx['signal_summary']} Users searching across `{ctx['kw_count']}` DemandRadar record(s) "
+            f"in `{ctx['verticals']}` face `{cat_list}` friction, with community corroboration timestamps "
+            f"`{ctx['comm_timestamps']}`.{gripe_rows}",
+            "",
+            "## 2. Target user & JTBD",
+            "",
+            f"- **Who:** Users in `{ctx['verticals']}` currently relying on `{ctx['target']}` or ad-hoc workarounds (`{ctx['channels']}`).",
+            f"- **Job to be done:** When encountering `{cat_list}` friction, I want a reliable alternative with predictable value, so I can complete my workflow without wasted time or surprise costs.",
+            "",
+            "## 3. Market & competitive context",
+            "",
+            f"{ctx['signal_summary']}{deep_line}",
+            "",
+            "## 4. Opportunity & solution",
+            "",
+            "Mapped in [`ost.md`](./ost.md):",
+            "- **Desired outcome (metric):** Confirmed switching intent from target-user discovery interviews `[ASSUMPTION — baseline unknown — needs discovery]`.",
+            f"- **Opportunity addressed:** `{cat_list}` pain documented across `{ctx['kw_count']}` keyword record(s).",
+            f"- **Proposed solution:** {ctx['wedge']}.",
+            "",
+            "## 5. Value & feasibility",
+            "",
+            f"- **Impact:** medium — queue rank score `{ctx['rank_score']}` `[ASSUMPTION — refine after interviews]`.",
+            "- **Effort:** small-to-medium (2–4 week thin POC) `[ASSUMPTION — estimate before build]`.",
+            f"- **Prioritization basis:** DemandRadar rank score `{ctx['rank_score']}` with volume gate `{ctx['volume_status']}`.",
+            "",
+            "## 6. Riskiest assumptions & cheapest test",
+            "",
+            "| # | Assumption | If wrong | Cheapest test | Result |",
+            "|---|------------|----------|---------------|--------|",
+            f"| 1 | Users actively experience `{cat_list}` pain strong enough to switch | Low adoption despite demand signal | 5 structured interviews with `{ctx['verticals']}` users | pending |",
+            "| 2 | Core wedge workflow works without replicating full incumbent scope | Users stay on incumbent for missing features | Clickable prototype walkthrough with 5 prospects | pending |",
+            "| 3 | Proposed pricing avoids incumbent resentment triggers | Poor conversion or churn | Pricing card comparison during interviews | pending |",
+            "",
+            "## 7. Recommendation",
+            "",
+            f"**Conditional proceed to discovery** (draft — human decision required before flipping to `final`). "
+            f"Do not commit full product engineering until a thin POC demonstrates that target users validate "
+            f"`{cat_list}` pain and complete the core workflow end-to-end.",
+            "",
+            "## 8. Open questions",
+            "",
+            "- Assign a human owner and link the approved Ideas Discussion before moving to `final`.",
+            "- Confirm whether existing data import/export is required for initial switching.",
+            "- Validate willingness to pay versus free or open-source workarounds.",
+            "",
+        ]
+    )
+
+
+def _render_prd(ctx):
+    cat_list = ", ".join(ctx["cats"]) or "core workflow friction"
+    return "\n".join(
+        [
+            "---",
+            "artifact: prd",
+            "status: draft",
+            "---",
+            "",
+            f"# PRD — {ctx['target']}",
+            "",
+            f"- **Slug:** `{ctx['slug']}`",
+            "- **Seeded from:** `brief.md`",
+            f"- **Last updated:** {ctx['today']}",
+            "",
+            "## Vision",
+            "",
+            f"Deliver {ctx['wedge']} so users in `{ctx['verticals']}` can replace frustrating `{cat_list}` "
+            "workflows with a fast, predictable, transparent product backed by the evidence captured in "
+            f"`market-research.md` (`{ctx['comm_timestamps']}`).",
+            "",
+            "## Target User & JTBD",
+            "",
+            f"Serves the primary user segment defined in [`brief.md`](./brief.md): `{ctx['verticals']}` users "
+            f"encountering `{cat_list}` pain across `{ctx['channels']}` discovery channels.",
+            "",
+            "## Functional Requirements",
+            "",
+            "| ID | Requirement | Priority |",
+            "|----|-------------|----------|",
+            f"| FR-1 | Execute the core `{ctx['primary_kw']}` workflow end-to-end without paywall traps or ad interruptions | must |",
+            "| FR-2 | Import or onboard starter user data in under 3 minutes with clear validation errors | must |",
+            f"| FR-3 | Export user-owned data in a standard portable format so switching away from `{ctx['target']}` carries low lock-in risk | should |",
+            "| FR-4 | Provide lightweight usage feedback capture to measure friction and feature requests inside the POC | could |",
+            "",
+            "## Non-Functional Requirements",
+            "",
+            "- **Security & privacy:** Store minimum required user data, encrypt in transit over HTTPS, and never collect secrets without explicit consent.",
+            "- **Reliability:** Core workflow must succeed deterministically on supported platforms with actionable error states.",
+            "- **Cost & operability:** Stay within zero- or low-cost tier limits during POC validation.",
+            "- **Accessibility:** Keyboard-navigable primary flows with readable contrast.",
+            "",
+            "## Success Metrics",
+            "",
+            "| Metric | Target | Measurement | Notes |",
+            "|--------|--------|-------------|-------|",
+            "| Discovery pain confirmation | >= 3 of 5 interviewed users (60%) confirm acute pain | Structured interview log | `[ASSUMPTION — calibrate during discovery]` |",
+            "| Core workflow activation | >= 40% of trial users complete FR-1 within 7 days | Anonymous event count | `[ASSUMPTION — calibrate during POC]` |",
+            "| Day-14 retention | >= 25% of activated users return by day 14 | Cohort check | `[ASSUMPTION — calibrate during POC]` |",
+            "",
+            "## Scope & Non-Goals",
+            "",
+            "**In scope (v1 POC):** FR-1 through FR-3 covering the minimum wedge validated in `brief.md`, plus optional FR-4 feedback hook.",
+            "",
+            "**Explicit Non-Goals (v1):**",
+            f"- Full feature parity with `{ctx['target']}` beyond the `{cat_list}` wedge.",
+            "- Enterprise SSO, multi-tenant RBAC, or custom SLA contracts during POC.",
+            "- Paid acquisition campaigns before interview and activation targets are met.",
+            "",
+            "## Open Questions",
+            "",
+            "- Which platform (web, mobile, CLI, or desktop) maximizes early access for interviewed users?",
+            "- What exact import format matters most to early switchers?",
+            "- What free-tier vs. paid boundary keeps unit economics sustainable?",
+            "",
+            "## Assumptions",
+            "",
+            f"1. Demand signal recorded in `market-research.md` (`{ctx['kw_count']}` keyword record(s)) reflects durable pain `[ASSUMPTION — verify in interviews]`.",
+            f"2. Users will switch away from `{ctx['target']}` for a narrower tool focused on `{cat_list}` `[ASSUMPTION — verify via prototype]`.",
+            "3. Operating cost remains negligible for the first 100 POC users `[ASSUMPTION — verify hosting quota]`.",
+            "",
+        ]
+    )
+
+
+def _render_ost(ctx):
+    cat_list = ", ".join(ctx["cats"]) or "core workflow friction"
+    o_lbl = _mermaid_label(f"Outcome: 60% of 5 interviewed users validate {ctx['target']} wedge")
+    opp1_lbl = _mermaid_label(f"Opportunity: Resolve {cat_list} pain")
+    opp2_lbl = _mermaid_label(f"Opportunity: Reduce switching friction from {ctx['target']}")
+    s1_lbl = _mermaid_label(f"Solution: Thin wedge MVP for {ctx['primary_kw']}")
+    s2_lbl = _mermaid_label("Solution: Transparent pricing and zero ad clutter")
+    s3_lbl = _mermaid_label("Solution: Guided import and portable export")
+    a1_lbl = _mermaid_label("Assumption test: 5 problem interviews")
+    a2_lbl = _mermaid_label("Assumption test: Pricing preference check")
+    a3_lbl = _mermaid_label("Assumption test: Sample data import spike")
+    return "\n".join(
+        [
+            "---",
+            "artifact: ost",
+            "status: draft",
+            "---",
+            "",
+            f"# Opportunity–Solution Tree — {ctx['target']}",
+            "",
+            f"- **Slug:** `{ctx['slug']}`",
+            f"- **Last updated:** {ctx['today']}",
+            f"- **Evidence source:** [`market-research.md`](./market-research.md) (timestamps: `{ctx['comm_timestamps']}`)",
+            "",
+            "```mermaid",
+            "flowchart TD",
+            f'    O["{o_lbl}"]',
+            "",
+            f'    O --> OPP1["{opp1_lbl}"]',
+            f'    O --> OPP2["{opp2_lbl}"]',
+            "",
+            f'    OPP1 --> S1["{s1_lbl}"]',
+            f'    OPP1 --> S2["{s2_lbl}"]',
+            f'    OPP2 --> S3["{s3_lbl}"]',
+            "",
+            f'    S1 --> A1["{a1_lbl}"]',
+            f'    S2 --> A2["{a2_lbl}"]',
+            f'    S3 --> A3["{a3_lbl}"]',
+            "```",
+            "",
+            "## Notes",
+            "",
+            "- **Outcome** is measurable and tied to `prd.md` Success Metrics.",
+            "- Revisit opportunity branches after completing interviews linked in `brief.md`.",
+            "- Each solution maps to the cheapest falsification test before building full scope.",
+            "",
+        ]
+    )
+
+
+def _render_package_files(entry, slug_value, today, deep_dive_text, deep_dive_ref):
+    ctx = _package_context(entry, slug_value, today, deep_dive_ref)
+    marked_dive = (
+        _apply_provenance_markers(deep_dive_text, f"deep-dive: {deep_dive_ref}")
+        if deep_dive_text and deep_dive_ref
+        else deep_dive_text
+    )
+    rec_marker = f"record: {ctx['primary_kw']}"
+    market_md = _apply_provenance_markers(_render_market_research(entry, today, marked_dive, deep_dive_ref), rec_marker)
+    return {
+        "brainstorm.md": _apply_provenance_markers(_render_brainstorm(ctx), rec_marker),
+        "market-research.md": market_md,
+        "brief.md": _apply_provenance_markers(_render_brief(ctx), rec_marker),
+        "prd.md": _render_prd(ctx),
+        "ost.md": _render_ost(ctx),
+    }
+
+
+def run(target=None, keyword=None, slug_override=None, here=HERE, ideas_dir=IDEAS_DIR, today=None, full_package=False):
+    """Resolve an active promotion-queue entry and write draft idea artifacts under ideas/<slug>/."""
     today = today or datetime.now(UTC).date()
     records_list = load_current(here)
     labels = load_labels(here)
@@ -190,22 +550,42 @@ def run(target=None, keyword=None, slug_override=None, here=HERE, ideas_dir=IDEA
     derived = slug_override if slug_override is not None else make_slug(entry["target"])[:MAX_SLUG_LEN].strip("-")
     dest_dir = resolve_dest(ideas_dir, derived)
     deep_dive_text, deep_dive_ref = _load_deep_dive(here, entry)
-    md = _render_market_research(entry, today, deep_dive_text, deep_dive_ref)
     os.makedirs(dest_dir, exist_ok=False)
     out_path = os.path.join(dest_dir, "market-research.md")
-    with open(out_path, "w", encoding="utf-8") as f:
-        f.write(md)
-    print(f"wrote {out_path} ({len(entry['keywords'])} keyword record(s))")
+    if full_package:
+        files = _render_package_files(entry, derived, today, deep_dive_text, deep_dive_ref)
+        for name, content in files.items():
+            with open(os.path.join(dest_dir, name), "w", encoding="utf-8") as f:
+                f.write(content)
+        print(f"wrote {dest_dir} ({len(files)} files, {len(entry['keywords'])} keyword record(s))")
+    else:
+        md = _render_market_research(entry, today, deep_dive_text, deep_dive_ref)
+        with open(out_path, "w", encoding="utf-8") as f:
+            f.write(md)
+        print(f"wrote {out_path} ({len(entry['keywords'])} keyword record(s))")
     return out_path
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Write draft market-research.md from a DemandRadar queue entry.")
+    ap = argparse.ArgumentParser(
+        description="Write draft market-research.md (or 5-file package) from a DemandRadar queue entry."
+    )
     ap.add_argument("--target", help="Queue entry target (leader app for DISRUPT, keyword for community-gap)")
     ap.add_argument("--keyword", help="Shortcut for a keyword-keyed community-gap queue entry")
     ap.add_argument("--slug", dest="slug_override", help="Optional validated ideas/<slug> override")
+    ap.add_argument(
+        "--full-package",
+        action="store_true",
+        help="Write a complete 5-file draft package (brainstorm, market-research, brief, prd, ost).",
+    )
     args = ap.parse_args()
-    run_cli(run, target=args.target, keyword=args.keyword, slug_override=args.slug_override)
+    run_cli(
+        run,
+        target=args.target,
+        keyword=args.keyword,
+        slug_override=args.slug_override,
+        full_package=args.full_package,
+    )
 
 
 if __name__ == "__main__":
