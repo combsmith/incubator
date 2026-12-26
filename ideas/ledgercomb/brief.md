@@ -26,7 +26,7 @@ Summary from [`market-research.md`](market-research.md):
 
 - Existing OSS SimpleFIN → Beancount tools are tiny and transactions-only (`robcohen/beangulp-simplefin` `2★`, `sfin2beancount` `0★`, `sfin2ledger` `13★` dormant since 2022), while full apps (`hermes-finance` `140★`, `Actual Budget`, `Sure`) lock state in SQLite/app databases.
 - Supporting the **SimpleFIN Protocol** opens **both** US/CA coverage (**SimpleFIN Bridge**, `$15/yr` for 25 institutions — GA in `v1.0`) **and** UK/EU/Global coverage (**Lunch Flow**, `$34.99/yr+`, SimpleFIN-compatible server — `experimental` in `v1.0` pending live non-USD soak).
-- Adversarial review (`3A`) retired the proposed `$5–$9/mo` hosted runner because a free user-owned GitHub Actions workflow beats it on both trust (no third-party plaintext token/ledger custody) and price.
+- Adversarial review (`3A`) retired the proposed `$5–$9/mo` hosted runner because a free user-owned GitHub Actions workflow beats it on both trust (no LedgerComb-operated token/ledger custody; GitHub remains a trusted third party holding the repo and Secrets) and price.
 
 ## 4. Opportunity → solution
 

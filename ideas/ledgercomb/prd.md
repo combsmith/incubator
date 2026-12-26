@@ -80,14 +80,14 @@ Every major unofficial Personal Capital / Empower scraper broke in December 2026
 
 - **UJ-3. Devon runs a multi-source archive feeding `SpendComb`.**
   - *Entry state:* Devon pulls checking/cards via experimental Plaid BYOT, global bank via experimental Lunch Flow SimpleFIN Server (`EUR`/`GBP`), and one niche credit union via CSV drop-in.
-  - *Path:* All three sources normalize using compound `(source, conn_id, id)` keys into `Decimal`-exact multi-currency canonical `transactions.jsonl` + `pending.jsonl`, correlating pending → posted replacements without mutating settled entries, and trigger `spendcomb scan`.
+  - *Path:* All three sources normalize using compound `(source, conn_id, account_id, id)` keys into `Decimal`-exact multi-currency canonical `transactions.jsonl` + `pending.jsonl`, correlating pending → posted replacements without mutating settled entries, and trigger `spendcomb scan`.
   - *Climax:* `SpendComb` ingests the canonical archive cleanly with `0` duplicate-pending false positives.
   - *Edge case:* A malformed CSV row fails closed with exit `1` without touching the prior archive.
 
 - **UJ-4. Elena automates nightly PRs in her own private GitHub repo (`$0/mo`).**
   - *Entry state:* Elena stores her Beancount repo privately on GitHub, creates a dedicated SimpleFIN Setup Token exclusively for CI, and copies `examples/github-actions/ledgercomb-nightly.yml` with `SIMPLEFIN_ACCESS_URL` in GitHub Actions Secrets.
   - *Path:* Each night, the workflow runs Stage 1 (`ledgercomb sync --write` with cached encrypted/restored `quota.json` + sync cursors, no Git push token), runs the secret-free `bean-check` subprocess, and hands `publish_ready.json` to Stage 2, which validates a strict file allowlist (feed-owned `.bean`/archive paths only; rejects `.github/**`, symlinks, `..`) and opens/updates a PR against `main`.
-  - *Climax:* Elena wakes up to a clean, reviewable PR (or skips merges on bank re-auth errors); neither tokens nor plaintext ledgers ever touch a third-party vendor server.
+  - *Climax:* Elena wakes up to a clean, reviewable PR (or skips merges on bank re-auth errors); no LedgerComb-operated or other vendor server ever sees her tokens or ledgers. GitHub is a trusted third party in this setup: it hosts her private repo (the ledger) and exposes the Access URL secret to the workflow run, so she accepts GitHub's trust boundary.
 
 ---
 
@@ -102,7 +102,7 @@ Every major unofficial Personal Capital / Empower scraper broke in December 2026
 - **Canonical Account** — Normalized `Decimal`-exact account record `(source, conn_id, id, name, institution, account_type, currency, balance_mode, cash_balance, total_value, available_balance, balance_date)`.
 - **BalanceSnapshot** — Dated assertion record `(source, conn_id, account_id, as_of_date, balance: Decimal, currency, unit_type: cash|share|total)`.
 - **Canonical Transaction** — Normalized record `(source, conn_id, tx_id, account_id, posted_date, transacted_date, amount: Decimal, currency, status: posted|pending, payee, memo, raw_description, pending_ref)`.
-- **HoldingLot** — Normalized investment position `(source, conn_id, account_id, holding_id, commodity, raw_symbol, description, shares: Decimal, cost_basis: Decimal|None, purchase_price: Decimal|None, market_value: Decimal|None, market_value_currency, cost_currency: str|None, fx_rate: Decimal|None, implied_price: Decimal|None, lot_tier, as_of_date)`.
+- **HoldingLot** — Normalized investment position `(source, conn_id, account_id, holding_id, commodity, raw_symbol, description, shares: Decimal, cost_basis: Decimal|None, purchase_price: Decimal|None, market_value: Decimal|None, market_value_currency, cost_currency: str|None, fx_rate: Decimal|None, implied_price: Decimal|None, lot_tier, as_of_date, lots: list[LotDetail])`. A **LotDetail** `(lot_id, acquired_date, shares: Decimal, per_unit_cost: Decimal, cost_currency)` is populated only for Tier 1 (CSV lot overlay or upstream lot records) and is retained in `holdings.jsonl` so dated lots can be emitted and replayed from the archive.
 - **Truthful Lot Tier** — Exact lot-accuracy classification on a `HoldingLot`: **Tier 1** (verified per-lot data with acquisition dates — CSV lot overlay or lot-level upstream records), **Tier 2** (opt-in only via `allow_estimated_avg_basis: true` on `"NONE"`-booked accounts when `purchase_price > 0`; labeled `estimated_avg_purchase_price`, not FIFO accurate), or **Tier 3** (default uncosted unit tracking in `holdings_units.bean` + daily `price` directives; never `{0.00}` lots).
 - **Mapping Ruleset** — User-authored deterministic YAML/TOML configuration (`beancount_map.yaml`-compatible) mapping source account IDs, `balance_mode`, cash-sweep exclusions, ticker overrides, payee regexes, commodity aliases, and transfer rules.
 - **Modular Ledger Tree** — Multi-file Beancount directory containing `main.bean`, regenerated feed files (`accounts.bean`, `balances.bean`, `holdings_units.bean`, `prices.bean`, optional `pending.bean`), idempotently merged settled-only `transactions.bean`, and user-owned untouched files (`manual_accounts.bean`, `manual_assets.bean`, `*_split.bean`).
@@ -170,7 +170,7 @@ Users can import bank or brokerage `CSV`, `OFX`, and `QFX` files with zero netwo
 All upstream payloads normalize strictly into `Decimal`-exact canonical objects handling every quirk verified in the Phase 1 SimpleFIN Bridge POC (enumerated below; sanitized aggregate evidence lives in `combsmith/ledgercomb` `_bmad-output/evidence/poc-validation.md`). Realizes `UJ-2`, `UJ-3`.
 - **Testable consequences:**
   - Zero binary `float` arithmetic on any balance, amount, share count, price, cost basis, or FX rate.
-  - Namespaces every `Canonical Account` and `Canonical Transaction` with compound `(source, conn_id, id)` keys so cross-backend imports never collide.
+  - Namespaces every `Canonical Account` and `Canonical Transaction` with compound `(source, conn_id, account_id, id)` keys (SimpleFIN permits `tx_id` reuse across accounts) so cross-backend imports never collide.
   - Requires explicit per-account `balance_mode: cash_only | total_value | holdings_only` in `Mapping Ruleset` (flagging large `account.balance` vs. `holdings` discrepancies for review rather than guessing). In `cash_only` mode, excludes mapped cash-equivalent/money-market sweep holdings before computing `total_value = cash_balance + sum(non_sweep_holding.market_value)`.
   - Quarantines sudden `holdings: []` responses on previously populated investment accounts (preserving prior `balances.bean` / `holdings_units.bean` and marking `Attention needed` in `status.json`).
   - Applies `Mapping Ruleset` ticker overrides (handling multi-token tickers like `BRK.B` / `BRK B`) before splitting packed clearing-custodian `symbol` strings (`"<TICKER> <SECURITY NAME>"`, e.g., `"ACME ACME CORP COM"`).
@@ -183,15 +183,15 @@ Each `HoldingLot` is assigned its exact **Truthful Lot Tier** and exported witho
 - **Testable consequences:**
   - **Tier 1 (Verified Per-Lot Basis):** Emits `{per_unit_cost <cost_currency>, YYYY-MM-DD}` lots **only** when per-lot data (matched brokerage CSV lot overlay or explicit upstream lot records with acquisition dates) exists. Aggregate position `cost_basis` without lot detail is retained as metadata (`basis_source: "aggregate_cost_basis"`) rather than collapsed into one fake lot.
   - **Tier 2 (Opt-In Estimated Average Basis):** **Disabled by default.** Positions with `purchase_price > 0` and no per-lot data default to **Tier 3** unless opted in per account (`allow_estimated_avg_basis: true` on an account opened with `"NONE"` booking), emitting `{purchase_price <cost_currency>}` tagged `basis_source: "estimated_avg_purchase_price"` with an explicit warning that blended `purchase_price` is non-FIFO and can shift on DRIPs/sales.
-  - **Tier 3 (Default Uncosted Unit Tracking):** Emits holdings into a dedicated regenerated **`holdings_units.bean`** (`open <date> <Account> <Commodity> "NONE"`, explicit balanced synthetic unit adjustments against `Equity:Opening-Balances:Holdings` — **never** `pad` on investment commodities or fake cash flows), unit `balance` assertions, and daily `price <date> <commodity> <implied_price> <market_value_currency>` directives (`market_value / shares`, rounded to 6 decimals; skipped when `shares <= 0`; negative/short positions flagged for review). Never emits `{0.00 <currency>}` lots.
+  - **Tier 3 (Default Uncosted Unit Tracking):** Emits holdings into a dedicated regenerated **`holdings_units.bean`** (`<date> open <Account> <Commodity> "NONE"`, explicit balanced synthetic unit adjustments against `Equity:Opening-Balances:Holdings` — **never** `pad` on investment commodities or fake cash flows), unit `balance` assertions, and daily `<date> price <commodity> <implied_price> <market_value_currency>` directives (`market_value / shares`, rounded to 6 decimals; skipped when `shares <= 0`; negative/short positions flagged for review). Never emits `{0.00 <currency>}` lots.
   - **Tier 3 → Tier 1 Upgrade Path:** Upgrading an account via CSV lot overlay uses either a dedicated costed account or a date-bounded cutover (dropping the account from regenerated `holdings_units.bean` and opening full Tier 1 lots from the CSV overlay) so uncosted and `{cost}` lots never mix in one `STRICT` inventory.
 
 #### FR-8: Pending Isolation, Correlation & Cross-Source Dedup (`1A`)
 Pending rows never pollute `transactions.bean`, and repeated fetches or overlapping sources never silently double-book or drop transactions `[ASSUMPTION: A-3]`. Realizes `UJ-1`, `UJ-3`.
 - **Testable consequences:**
   - `transactions.bean` accepts **only settled (`status == "posted"`) transactions**. Pending rows emit strictly to `pending.jsonl` and an optional regenerated `pending.bean` (`!` flag, `AUTO-GENERATED — DO NOT HAND-EDIT`, omitted from `main.bean` unless explicitly included).
-  - Exact compound-key matches `(source, conn_id, tx_id)` skip idempotently when unchanged and update in place inside `pending.jsonl` / canonical archive when `status`, `amount`, or `posted_date` change (promoting to `transactions.bean` only upon settlement).
-  - Cross-source / changed-`tx_id` correlation uses `pending_ref` when present, or unambiguous `(account_id, currency, amount_within_tolerance, date_window=14d, normalized_payee)` (`amount_tolerance` defaults to `0`, configurable per account/category `%` or fixed hold cap for tips/fuel/FX pre-auths); ambiguous multi-candidate matches retain both flagged for review (`CM-1`).
+  - Exact compound-key matches `(source, conn_id, account_id, tx_id)` skip idempotently when unchanged and update in place inside `pending.jsonl` / canonical archive when `status`, `amount`, or `posted_date` change (promoting to `transactions.bean` only upon settlement).
+  - Cross-source / changed-`tx_id` correlation uses `pending_ref` when present, or unambiguous `(canonical_account, currency, amount_within_tolerance, date_window=14d, normalized_payee)` (`amount_tolerance` defaults to `0`, configurable per account/category `%` or fixed hold cap for tips/fuel/FX pre-auths); `canonical_account` is a user-mapped identity in the `Mapping Ruleset` linking each source's `account_id` (e.g., SimpleFIN and Plaid IDs for one bank account), with source IDs retained for provenance; unmapped accounts match only within their own source. Ambiguous multi-candidate matches retain both flagged for review (`CM-1`).
 
 ---
 
@@ -226,7 +226,7 @@ Decouples and upgrades `empower_personal_dashboard/beancount.py` patterns to man
 - **Testable consequences:**
   - **Strict serialization:** Strips ASCII control chars (`\x00`–`\x1f`, `\x7f`, including `\r`, `\n`, `\t`), escapes `\` and `"` inside all quoted string literals, and validates generated account names and commodity tickers against strict lexical grammars so untrusted bank strings can never inject `plugin`, `include`, comments (`;`), or forged directives.
   - Regenerates only feed-owned entries inside `accounts.bean`, `balances.bean`, `holdings_units.bean`, `prices.bean`, and optional `pending.bean` — **never** touches `manual_accounts.bean`, `manual_assets.bean`, or user-owned `*.bean` files.
-  - Preserves existing hand-edited narrations, categories, split postings, comments, and explicit `Removed on purpose` tombstones keyed by `; ledgercomb-ignore-tx: <source>:<conn_id>:<tx_id>` or `; ledgercomb-ignore-fingerprint: <account_id>:<posted_date>:<amount>:<currency>` inside settled-only `transactions.bean`.
+  - Preserves existing hand-edited narrations, categories, split postings, comments, and explicit `Removed on purpose` tombstones keyed by `; ledgercomb-ignore-tx: <source>:<conn_id>:<account_id>:<tx_id>` or `; ledgercomb-ignore-fingerprint: <account_id>:<posted_date>:<amount>:<currency>` inside settled-only `transactions.bean`.
   - Resolves all seven legacy exporter defects from `combsmith/empower-personal-dashboard` inline:
 
     | Legacy Issue | Required Behavior in LedgerComb `v1.0` |
@@ -257,12 +257,12 @@ Every sync can emit deterministic normalized archives consumable by `SpendComb` 
 #### FR-15: Allowlist-Schema Zero-Dollar Health Telemetry (`status.json`) & `Notifier`
 Operators receive timely alerts on stale connections, upstream errors, and quota headroom without exposing sensitive data. Realizes `UJ-1`, `UJ-4`.
 - **Testable consequences:**
-  - Emits `status.json` strictly from an **allowlist schema**: `state` (`Healthy` | `Attention needed` | `Degraded`), opaque connection/account IDs, integer counts, ISO dates, stale-account count (`> 7d`), rolling quota used/cap, and mapped enum error codes — **never** dollar amounts, account numbers, raw account display names, or raw upstream `errlist` strings (raw messages stay in `0o600` local logs only).
+  - Emits `status.json` strictly from an **allowlist schema**: `state` (`Healthy` | `Attention needed` | `Degraded`), opaque connection/account IDs, integer counts, ISO dates, stale-account count (`> 7d`), rolling quota used/cap, and mapped enum error codes — **never** dollar amounts, account numbers, raw account display names, or raw upstream `errlist` strings (local `0o600` logs carry only redacted or mapped diagnostics, per `CM-4`).
   - Surfaces SimpleFIN `> 45d` cap/deprecation notices distinctly in `status.json` enum warnings so operators see if upstream tightens range limits.
   - Supports pluggable webhook (`ntfy`/Discord/Slack/Home Assistant) delivery with explicit HTTP timeouts, enforcing the SSRF guard by default and honoring `--allow-private-webhook-host <host>` strictly for user-configured LAN/Tailscale endpoints (`8A`).
 
 #### FR-16: Stateless CLI & Turnkey `$0/mo` GitHub Actions Workflow Contract (`3A`)
-The CLI runs identically on a laptop, cron box, or user-owned GitHub Actions runner with zero third-party custody. Realizes `UJ-1`, `UJ-4`.
+The CLI runs identically on a laptop, cron box, or user-owned GitHub Actions runner with no LedgerComb-operated custody of tokens or ledgers (on GitHub Actions, GitHub itself remains a trusted third party that stores the repo and exposes Secrets to the run). Realizes `UJ-1`, `UJ-4`.
 - **Testable consequences:**
   - Defaults strictly to `--dry-run` (writes require explicit `--write`).
   - Exits `0` (clean), `2` (review / rollback / stale / `Connection` error / quarantined `holdings: []`), or `1` (fatal config/network/quota error).
