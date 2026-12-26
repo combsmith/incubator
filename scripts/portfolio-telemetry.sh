@@ -184,8 +184,8 @@ _compute_telemetry_json() {
         | gsub("[^a-z0-9]"; ""));
 
     def match_pkg($d):
-      (($pkgs | map(select(.source_discussion != null and .source_discussion == $d.number)) | first)
-        // ($pkgs | map(select(.source_discussion == null and .slug_norm != "" and .slug_norm == lead_norm($d.title))) | first));
+      (($pkgs | map(select(.source_discussion != null and .source_discussion == $d.number))[0])
+        // ($pkgs | map(select(.source_discussion == null and .slug_norm != "" and .slug_norm == lead_norm($d.title)))[0]));
 
     def bucket($labels; $p):
       if ($labels | index("idea:graduated")) != null or ($p != null and $p.brief_status == "graduated") then "graduated"

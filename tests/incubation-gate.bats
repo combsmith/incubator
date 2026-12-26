@@ -734,3 +734,49 @@ EOF
   [ "$status" -eq 1 ]
   [[ "$output" == *"Metrics"* ]]
 }
+
+@test "tier-3 PRD gate: accepts plain '## Metrics' heading and rejects '## Asymmetrics'" {
+  local dir; dir="$(_make_complete_pkg)"
+  cat > "$dir/prd.md" <<'EOF'
+---
+artifact: prd
+status: final
+---
+## Vision
+Test plain Metrics heading.
+## Target User
+Maintainers.
+## Functional Requirements
+- FR-1: One (must)
+- FR-2: Two (should)
+- FR-3: Three (could)
+## Metrics
+- Latency p95 < 100ms.
+## Scope & Non-Goals
+Out of scope: SaaS hosting.
+EOF
+  run check_prd_quality "$dir/prd.md"
+  [ "$status" -eq 0 ]
+
+  cat > "$dir/prd.md" <<'EOF'
+---
+artifact: prd
+status: final
+---
+## Vision
+Test non-metrics heading rejection.
+## Target User
+Maintainers.
+## Functional Requirements
+- FR-1: One (must)
+- FR-2: Two (should)
+- FR-3: Three (could)
+## Asymmetrics
+- Latency p95 < 100ms.
+## Scope & Non-Goals
+Out of scope: SaaS hosting.
+EOF
+  run check_prd_quality "$dir/prd.md"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Metrics"* ]]
+}

@@ -257,10 +257,12 @@ check_prd_quality() {
       if (match($0, /^#{1,6}[[:space:]]/)) {
         match($0, /^#+/)
         hlvl = RLENGTH
+        htitle = low
+        sub(/^#{1,6}[[:space:]]+/, "", htitle)
         if (in_metrics && hlvl <= metrics_lvl) {
           in_metrics = 0
         }
-        if (!in_metrics && low ~ /^#{1,6}[[:space:]].*(^|[^a-z0-9_])metrics([^a-z0-9_]|$)/) {
+        if (!in_metrics && htitle ~ /(^|[^a-z0-9_])metrics([^a-z0-9_]|$)/) {
           in_metrics = 1
           metrics_lvl = hlvl
         }
