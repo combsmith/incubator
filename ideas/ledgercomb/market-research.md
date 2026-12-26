@@ -26,7 +26,7 @@ Users wanting automated bank, credit-card, loan, and investment data inside plai
 
 ## The gap
 
-Every existing open-source SimpleFIN → Beancount tool stops at `Expenses:Uncategorized` transaction piping (`0–2★`), while active self-hosted apps (`hermes-finance`, `Actual Budget`, `Sure`) lock data inside app databases. Nobody ships a **battle-tested, 100% MIT, BYOT plain-text extractor** with:
+Every existing open-source SimpleFIN → Beancount tool stops at `Expenses:Uncategorized` transaction piping (`0–13★`), while active self-hosted apps (`hermes-finance`, `Actual Budget`, `Sure`) lock data inside app databases. Nobody ships a **battle-tested, 100% MIT, BYOT plain-text extractor** with:
 
 1. **SimpleFIN Protocol interoperability (with honest maturity labeling):** SimpleFIN `1.0` via **SimpleFIN Bridge** (`$15/yr`, up to 25 North American institutions — empirically verified across **14 connections / 43 accounts / 89 holdings** in live testing) ships GA in `v1.0`, while a multi-currency canonical schema prepares **SimpleFIN `2.0`**, **Lunch Flow** (`lunchflow.app`, UK/EU/Global SimpleFIN-compatible server), and **`[plaid]` BYOT** as `experimental`/`beta` until live non-USD, v2, and Plaid soak passes.
 2. **Real-world investment & brokerage normalization:** Solving the messy payload bugs caught during live validation — clearing-custodian cash-only `balance` + packed `"<TICKER> <SECURITY NAME>"` symbols, retail-brokerage `"0.00"` `cost_basis` with valid `purchase_price`, workplace 401(k) blank `symbol=""`, state 529 29-character truncated symbols, and **Tiered Truthful Booking** (never fabricating `{0.00}` cost lots or silently mutating blended average basis).
