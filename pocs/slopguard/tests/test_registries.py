@@ -4,6 +4,7 @@ import json
 import os
 import socket
 import threading
+import urllib.parse
 import urllib.request
 from datetime import UTC, datetime
 from pathlib import Path
@@ -223,7 +224,7 @@ def test_singleflight_and_npm_shared_cache_and_safe_redirect() -> None:
             release.wait(timeout=2)
         with lock:
             calls[url] = calls.get(url, 0) + 1
-        if "api.npmjs.org" in url:
+        if urllib.parse.urlparse(url).hostname == "api.npmjs.org":
             return _jr(200, {"downloads": 1234})
         return _jr(200, {"time": {"created": "2020-01-01T00:00:00Z"}})
 

@@ -159,7 +159,10 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
                 last_exc = exc
         if raw_sock is None:
             raise last_exc or OSError(f"Failed to connect to {self.host}:{port}")
-        ctx = self._ssl_ctx or ssl.create_default_context()
+        ctx = self._ssl_ctx
+        if ctx is None:
+            ctx = ssl.create_default_context()
+            ctx.minimum_version = ssl.TLSVersion.TLSv1_2
         self.sock = ctx.wrap_socket(raw_sock, server_hostname=self.host)
 
 
