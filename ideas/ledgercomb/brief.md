@@ -62,7 +62,7 @@ Mapped onto [`ost.md`](ost.md):
 **GO — graduate to `combsmith/ledgercomb`, finalize the `v1.0` PRD ([`prd.md`](prd.md)), and resolve adversarial review questions before building `v0.1` MIT core.**
 
 **Graduation & compliance gates before public `v1.0` launch:**
-1. **Unattended soak:** `14`–`30` consecutive clean nightly runs (`0` WAF blocks, `0` quota breaches, `0` lost hand-edited lines, `bean-check` green), verifying pending → posted ID stability.
+1. **Unattended soak:** `30`+ consecutive clean nightly runs (`0` WAF blocks, `0` quota breaches, `0` lost hand-edited lines, `bean-check` green), verifying pending → posted ID stability.
 2. **Privacy & fixtures:** 100% synthetic multi-institution test suite reproducing all 7 schema quirks with zero PII or household data.
 3. **Commercial & software-utility compliance:** Confirm SimpleFIN ToS in writing before charging for the Hosted Runner; keep LedgerComb strictly a deterministic data-transport and plain-text ledger formatting utility (never financial, tax, investment, accounting, assurance, or legal advice).
 

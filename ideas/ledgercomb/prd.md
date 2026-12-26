@@ -169,7 +169,7 @@ All upstream payloads normalize strictly into `Decimal`-exact canonical objects 
 - **Testable consequences:**
   - Zero binary `float` arithmetic on any balance, amount, share count, price, or cost basis.
   - Splits packed clearing-custodian `symbol` strings (`"<TICKER> <SECURITY NAME>"` with empty `description`, e.g., `"ACME ACME CORP COM"`) into clean `commodity` ticker + `description`.
-  - Computes `total_value = cash_balance + sum(holding.market_value)` when an institution reports cash-only `balance` (e.g., synthetic IRA reporting `balance="50.00"` alongside `holdings market_value="125,000.00"`).
+  - Computes `total_value = cash_balance + sum(holding.market_value)` when an institution reports cash-only `balance` (e.g., synthetic IRA reporting `balance="50.00"` alongside `holdings market_value="125,000.00"`), first excluding cash-equivalent holdings (sweep/money-market funds or synthetic cash positions mapped via the `Mapping Ruleset`) already reflected in `cash_balance`, so cash is never double-counted.
   - Resolves blank (`symbol=""`) and 29-character truncated symbols (e.g., `"Target Enrollment 2030 Portfo"`) stably via `Mapping Ruleset` commodity map keyed by `holding_id` or full `description`.
   - Treats `"0.00"` `cost_basis` as *missing* (not zero-cost basis).
 
@@ -178,14 +178,14 @@ Each `HoldingLot` is assigned its exact **Truthful Lot Tier** and exported witho
 - **Testable consequences:**
   - **Tier 1:** Non-zero `cost_basis` (or matched brokerage CSV lot overlay) emits explicit `{per_unit_cost USD}` lots.
   - **Tier 2:** `cost_basis` is `0`/absent and `purchase_price > 0` (retail brokerage equities/funds) derives `cost_basis = shares × purchase_price` and tags metadata `basis_source: "purchase_price"`.
-  - **Tier 3:** Both `cost_basis` and `purchase_price` are `0`/absent (clearing custodians, workplace 401(k) trusts, state 529 plans) emits share-unit postings/assertions + daily implied `price` directive (`market_value / shares`, rounded to 6 decimals), **never** `{0.00 USD}`.
+  - **Tier 3:** Both `cost_basis` and `purchase_price` are `0`/absent (clearing custodians, workplace 401(k) trusts, state 529 plans) emits share-unit postings/assertions + daily implied `price` directive (`market_value / shares`, rounded to 6 decimals; skipped when `shares` is zero or near-zero, e.g., a liquidated holding or aggregator lag, so no division by zero occurs), **never** `{0.00 USD}`.
 
 #### FR-8: Pending → Posted Reconciliation & Cross-Source Dedup
 Repeated fetches and overlapping sources (e.g., SimpleFIN + Plaid cutover) never double-book transactions `[ASSUMPTION: A-3]`. Realizes `UJ-1`, `UJ-3`.
 - **Testable consequences:**
   - Exact source-ID matches (`tx_id`) are skipped idempotently.
   - Authoritative pending removals (Plaid `removed[]`) execute before matching.
-  - Pending → posted transitions match explicitly via `pending_ref` when present, or unambiguously via `(account_id, currency, amount_within_tip_tolerance=0, date_window=7d, normalized_payee)` when absent; ambiguous multi-candidate matches retain both flagged for review rather than silently dropping real spend.
+  - Pending → posted transitions match explicitly via `pending_ref` when present, or unambiguously via `(account_id, currency, amount_within_tip_tolerance` (default `0`; configurable per account or payee category, e.g., up to `20%` for restaurants/taxis or a fixed hold amount for fuel pre-authorizations)`, date_window=7d, normalized_payee)` when absent; ambiguous multi-candidate matches retain both flagged for review rather than silently dropping real spend. Tipped or hold-adjusted amounts therefore need a configured tolerance for `SM-5` to be met.
 
 ---
 
@@ -202,6 +202,7 @@ Users configure account mappings, commodity symbols, payee aliases, and regex ca
 Internal transfers (e.g., checking → credit-card payment, brokerage sweep) pair deterministically without inflating income or expenses. Realizes `UJ-1`.
 - **Testable consequences:**
   - Opposite-sign postings across two distinct `Canonical Account`s within a configurable date window (`default: 5d`) route through a clearing account (`Equity:Transfers` default) and tag paired `link` IDs, preserving balance integrity across split-source syncs.
+  - Pairing is deterministic: candidates are processed chronologically (ties broken by stable source ID) and each transaction is consumed by at most one pair; a posting with more than one equally valid counterpart (e.g., two identical `$100` transfers inside the window) is left unpaired and flagged for review rather than cross-matched.
 
 #### FR-11: Optional Review-Only ML / BYO-LLM Suggestion Hook
 Power users may run `ledgercomb suggest` invoking optional `smart_importer` or a BYO-LLM endpoint to propose rules for uncategorized merchants. Realizes `UJ-1`.
@@ -225,6 +226,7 @@ Every ledger write validates integrity before replacing live files. Realizes `UJ
 - **Testable consequences:**
   - Stages output to temp files, runs uncached `beancount.loader.load_file()`, and compares error count against pre-write baseline.
   - If any syntax, duplicate-`open`, or balance error is introduced, rolls back byte-for-byte, leaves the live Modular Ledger Tree untouched, and exits `2` with account/line diagnostics.
+  - Persistent sync state (Plaid cursors, SimpleFIN snapshot caches, quota counters) is staged with the ledger write and committed only after validation succeeds; a rollback discards it, so the next run refetches the same transactions and none are silently lost.
 
 #### FR-14: Canonical `JSONL`/`CSV` Archive & `SpendComb` Handoff
 Every sync can emit deterministic normalized archives consumable by `SpendComb` and external tools. Realizes `UJ-3`.
