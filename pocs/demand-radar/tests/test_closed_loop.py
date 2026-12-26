@@ -364,7 +364,7 @@ class TestBuildHubLifecycleFunnel:
         html_text = out.read_text(encoding="utf-8")
 
         assert 'aria-label="Portfolio lifecycle funnel"' in html_text
-        assert "Active / Approved" in html_text
+        assert "Complete / Active" in html_text
         assert "Graduated" in html_text
         assert "Parked" in html_text
         assert '<a href="https://github.com/combsmith/beta-app">combsmith/beta-app</a>' in html_text

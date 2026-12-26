@@ -263,7 +263,7 @@ def _render_funnel_bar(ideas):
     draft_count = sum(1 for i in ideas if i["stage"] == "draft")
     total = len(ideas)
     segments = [
-        ("active", "Active / Approved", active_count),
+        ("active", "Complete / Active", active_count),
         ("graduated", "Graduated", len(graduated_items)),
         ("parked", "Parked", parked_count),
     ]
@@ -291,7 +291,7 @@ def _render_funnel_bar(ideas):
         suffix = f" ({_esc(item['graduatedAt'])})" if item["graduatedAt"] else ""
         grad_links.append(f'<a href="{_esc(url)}">{_esc(repo)}</a>{suffix}')
     grad_html = f'<p class="grad-links">Graduated repos: {" · ".join(grad_links)}</p>' if grad_links else ""
-    aria = f"Portfolio lifecycle: {active_count} active or approved, {len(graduated_items)} graduated, {parked_count} parked"
+    aria = f"Portfolio lifecycle: {active_count} complete or active, {len(graduated_items)} graduated, {parked_count} parked"
     if draft_count:
         aria += f", {draft_count} draft"
     return (
