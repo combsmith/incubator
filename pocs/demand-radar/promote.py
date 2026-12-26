@@ -130,11 +130,19 @@ def _render_market_research(entry, today, deep_dive_text, deep_dive_ref):
 
     lines += ["## The gap", ""]
     if entry["kind"] == "disrupt":
-        lines.append(
-            f"Users across {len(entry['keywords'])} matched keyword(s) converge on **{entry['target']}**, "
-            "yet recent low-star reviews cite recurring monetization/experience friction. "
-            "Verify the wedge through user interviews before scoping an MVP."
-        )
+        if entry["gripes"] or entry["cats"]:
+            lines.append(
+                f"Users across {len(entry['keywords'])} matched keyword(s) converge on **{entry['target']}**, "
+                "yet recent low-star reviews cite recurring monetization/experience friction. "
+                "Verify the wedge through user interviews before scoping an MVP."
+            )
+        else:
+            lines.append(
+                f"Users across {len(entry['keywords'])} matched keyword(s) converge on **{entry['target']}**, "
+                "whose aggregate App Store rating is low. No review-level evidence was collected, so the "
+                "cause of the low rating is unknown. Read the incumbent's reviews and interview users "
+                "before scoping an MVP."
+            )
     else:
         lines.append(
             "Demand is corroborated in community sources while App Store supply appears absent, nascent, "

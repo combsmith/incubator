@@ -172,7 +172,7 @@ def scan(reviews):
     }
 
 
-def run(inp=IN_PATH, out_path=OUT_PATH, min_market=8000, max_n=0, sleep=2.2):
+def run(inp=IN_PATH, out_path=OUT_PATH, min_market=8000, max_n=0, sleep=2.2, refresh=None):
     with open(inp, encoding="utf-8") as f:
         records = [json.loads(line) for line in f]
     leaders = {}
@@ -206,7 +206,10 @@ def run(inp=IN_PATH, out_path=OUT_PATH, min_market=8000, max_n=0, sleep=2.2):
     # never attempted — so with --max a persistently failing leader cannot hold a batch slot
     # run after run and starve the rest.
     deferred = [k for k in leaders if out.get(k, {}).get("note") == UNFETCHED]
-    todo = [k for k in leaders if k not in out] + deferred
+    # `refresh` (lowercase app names): leaders whose records were just rechecked are re-scanned
+    # first so their resentment evidence is as fresh as their supply data.
+    stale = [k for k in leaders if k in (refresh or ()) and k in out and k not in deferred]
+    todo = stale + [k for k in leaders if k not in out] + deferred
     if max_n:
         todo = todo[:max_n]
     done = len(out) - sum(1 for v in out.values() if v.get("note") == UNFETCHED)

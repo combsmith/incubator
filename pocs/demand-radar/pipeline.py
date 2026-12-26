@@ -51,7 +51,7 @@ import records
 import resented_giants
 import select_priority
 import weekly
-from errors import StageError
+from errors import StageError, ThrottleError
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "output")
@@ -123,12 +123,20 @@ def weekly_stages(stage, a, today, info, dives):
         fatal=False,
     )
     stage("select priority (slice)", lambda: weekly.pick_priority(per_vertical=a.per_vertical), fatal=True)
-    stage(
-        "supply (iTunes)",
-        lambda: extract.run(keywords_path=weekly.WEEKLY_PATH, workers=2, rate=a.rate, max_n=a.max),
-        fatal=False,
-    )
-    if a.recheck_max > 0:
+    throttled = []
+
+    def supply():
+        try:
+            extract.run(keywords_path=weekly.WEEKLY_PATH, workers=2, rate=a.rate, max_n=a.max)
+        except ThrottleError:
+            throttled.append(True)  # defer rechecks: the same iTunes endpoint is banning us
+            raise
+
+    stage("supply (iTunes)", supply, fatal=False)
+    refresh = set()
+    if a.recheck_max > 0 and throttled:
+        print("  ~~ iTunes throttled in the supply stage: deferring rechecks to a later run", flush=True)
+    elif a.recheck_max > 0:
         expired = weekly.select_expired_recheck(today, max_n=a.recheck_max)
         if expired:
             stage(
@@ -136,6 +144,10 @@ def weekly_stages(stage, a, today, info, dives):
                 lambda: extract.recheck(expired, workers=2, rate=a.rate),
                 fatal=False,
             )
+            for rec in expired:
+                lapp = promotion_queue.disruption(rec)[2]
+                if lapp:
+                    refresh.add(lapp.lower())
     stage("stamp first_seen", lambda: records.stamp_first_seen(extract.OUT_PATH, today), fatal=True)
     stage(
         "community enrich (slice)",
@@ -148,7 +160,9 @@ def weekly_stages(stage, a, today, info, dives):
     # markets that became proven since the last scan (plus earlier fetch failures).
     stage(
         "resented-giant scan (new proven markets)",
-        lambda: resented_giants.run(max_n=a.resented_max, sleep=RESENTED_SLEEP),
+        lambda: resented_giants.run(
+            max_n=a.resented_max, sleep=RESENTED_SLEEP, **({"refresh": refresh} if refresh else {})
+        ),
         fatal=False,
     )
     # deep dives pick from the exported board (new rows, by score), then the common tail

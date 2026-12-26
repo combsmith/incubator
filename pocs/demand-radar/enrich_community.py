@@ -393,8 +393,15 @@ def run(inp=IN_PATH, out=OUT_PATH, source="", max_n=300, sleep=0.25, only=None):
         print("  ~ YOUTUBE_API_KEY not set; skipping youtube source", file=sys.stderr)
     changed = []
     collected_at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    fetched = 0
     for i, r in enumerate(targets):
         raw_cm = fetch_for(r, source or None, budget_left, rtoken, dead)
+        prior = (r.get("demand") or {}).get("community_metric") or {}
+        if raw_cm.get("mentions") is None and prior.get("mentions") is not None:
+            # failed fetch: keep the previous metric/timestamp so corroboration stays backed
+            time.sleep(sleep)
+            continue
+        fetched += raw_cm.get("mentions") is not None
         cm = _stamp_enrichment(r, raw_cm, collected_at)
         base_row = base_rows.get((r.get("industry"), r.get("canonical_query")), r)
         old_verdict, nv = _apply_recomputed_verdict(r, base_row, cm)
@@ -404,7 +411,7 @@ def run(inp=IN_PATH, out=OUT_PATH, source="", max_n=300, sleep=0.25, only=None):
             print(f"  {i + 1}/{len(targets)}  budgets={budget_left}", flush=True)
         time.sleep(sleep)
 
-    if targets and all((r.get("demand") or {}).get("community_metric", {}).get("mentions") is None for r in targets):
+    if targets and fetched == 0:
         # Every source was exhausted or unreachable. Fail the stage and leave the previous
         # enriched file alone rather than overwrite real metrics with an all-empty pass.
         raise StageError(
