@@ -111,6 +111,9 @@ def _read_repo_file(repo_root: Path, rel: str) -> str | None:
 
 
 def _write(path: Path, text: str) -> None:
+    if "\x00" in str(path) or path.is_dir():
+        raise OSError(f"invalid output path: {path}")
+    path = Path(os.path.realpath(path))
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
 

@@ -16,8 +16,6 @@ from models import Dependency
 
 _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 _QUOTED_ITEM = re.compile(r'["\']([^"\']+)["\']')
-_J_INLINE = re.compile(r'"(dependencies|devDependencies|peerDependencies|optionalDependencies)"\s*:\s*\{([^}]*)\}')
-_J_PAIR = re.compile(r'"([^"]+)"\s*:\s*"([^"]*)"')
 _GIT = re.compile(r"\bgit\s+clone\s+(https://[^\s`'\"]+)")
 _GH = re.compile(r"\bgh\s+repo\s+clone\s+([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)")
 _GHURL = re.compile(r"(https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)")
@@ -169,6 +167,26 @@ def _json_sec_open(line: str) -> str | None:
         return None
     rest = s[end_k + 1 :].strip()
     return s[1:end_k] if rest == ": {" or (rest.startswith(":") and rest[1:].strip() == "{") else None
+
+
+def _json_inline_pairs(content: str) -> list[tuple[str, str]] | None:
+    """Linear scan for inline `"<section>": { "a": "1", ... }` objects; None if no section found."""
+    pairs: list[tuple[str, str]] = []
+    found = False
+    for sec in _NPM_SECS:
+        start = content.find(f'"{sec}"')
+        while start >= 0:
+            after = content[start + len(sec) + 2 :].lstrip()
+            if after.startswith(":") and after[1:].lstrip().startswith("{"):
+                found = True
+                body = after[1:].lstrip()[1:]
+                body = body[: body.find("}")] if "}" in body else body
+                for part in body.split(","):
+                    kv = _json_kv(part)
+                    if kv:
+                        pairs.append(kv)
+            start = content.find(f'"{sec}"', start + 1)
+    return pairs if found else None
 
 
 def _lock_npm_name(line: str) -> str | None:
@@ -551,13 +569,12 @@ def _structured(it: AddedLine, kind: str, ctx: dict[str, Any], sec_override: str
         return []
     if kind == "package_json":
         out_npm: list[Dependency] = []
-        if inline_matches := list(_J_INLINE.finditer(it.content)):
+        if (inline_pairs := _json_inline_pairs(it.content)) is not None:
             kn = ctx.get("names")
-            for im in inline_matches:
-                for pm in _J_PAIR.finditer(im[2]):
-                    dep = _npm_dep(it.path, it.line, pm[1], pm[2], it.content)
-                    if dep and (kn is None or dep.name in kn):
-                        out_npm.append(dep)
+            for pk, pv in inline_pairs:
+                dep = _npm_dep(it.path, it.line, pk, pv, it.content)
+                if dep and (kn is None or dep.name in kn):
+                    out_npm.append(dep)
             return out_npm
         kv_j = _json_kv(it.content)
         if kv_j is None:
