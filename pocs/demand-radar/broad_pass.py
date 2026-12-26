@@ -22,11 +22,12 @@ import os
 import re
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, wait
 
-from errors import StageError, run_cli
+from errors import StageError, ThrottleError, run_cli
 
 UA = "Mozilla/5.0 (research; combsmith/incubator DemandRadar-spike)"
 
@@ -121,15 +122,30 @@ def run(inp=IN_PATH, out=OUT_PATH, workers=8, engine="ddg"):
 
     lock = threading.Lock()
     counts = {"n": 0, "fail": 0}
+    throttled = threading.Event()
+    throttle_info = {"code": None}
 
     with open(out, "a", encoding="utf-8") as out_f:
 
         def work(k):
+            if throttled.is_set():
+                return False
             pace()  # global rate limit BEFORE the request — spaces bursts across all workers
+            if throttled.is_set():  # re-check: another worker may have tripped the breaker while we slept
+                return False
             try:
                 sg = suggest(k.get("keyword", ""), engine=engine)
                 rec = {**k, **score(k.get("keyword", ""), sg), "suggestions": sg[:6]}
                 okk = True
+            except urllib.error.HTTPError as e:
+                if e.code in (403, 429):
+                    with lock:
+                        if not throttled.is_set():
+                            throttle_info["code"] = e.code
+                            throttled.set()
+                    return False
+                rec = {**k, "broad_interest": None, "n_suggestions": None, "error": True}
+                okk = False
             except Exception:  # noqa: BLE001
                 rec = {**k, "broad_interest": None, "n_suggestions": None, "error": True}
                 okk = False
@@ -145,6 +161,11 @@ def run(inp=IN_PATH, out=OUT_PATH, workers=8, engine="ddg"):
 
         with ThreadPoolExecutor(max_workers=workers) as ex:
             wait([ex.submit(work, k) for k in pending])
+    if throttled.is_set():
+        raise ThrottleError(
+            f"broad autocomplete throttled (HTTP {throttle_info['code']}): aborted after "
+            f"{counts['n']} scored; pending keywords preserved"
+        )
     print(f"DONE broad pass: {counts['n']} scored (fail={counts['fail']}) -> {out}", flush=True)
     return counts
 

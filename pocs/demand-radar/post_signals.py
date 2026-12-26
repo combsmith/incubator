@@ -15,7 +15,7 @@ import json
 import os
 import sys
 import urllib.request
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 COMMENT_PATH = os.path.join(HERE, "output", "signals-comment.md")  # fixed; never argv
@@ -40,7 +40,7 @@ class PostError(Exception):
 
 
 def _today():
-    return datetime.now(timezone.utc).date()
+    return datetime.now(UTC).date()
 
 
 def _gql(token, query, variables):
