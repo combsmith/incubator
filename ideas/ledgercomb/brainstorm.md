@@ -39,11 +39,11 @@ Build **LedgerComb** (`https://ledgercomb.combsmith.com`, standalone `*Comb` sis
 1. **SimpleFIN Protocol (`1.0` GA via Bridge; `2.0` / Lunch Flow / `[plaid]` experimental in `v1.0`) + offline `CSV`/`OFX`/`QFX`** — multi-currency canonical schema from day one, strict DNS-pinned global-IP SSRF guard (with explicit `--allow-private-webhook-host` opt-in for LAN notifiers), and pre-reserved `12/24h` quota guard.
 2. **100% MIT open-source local CLI/library + turnkey free GitHub Actions workflow template** (`examples/github-actions/ledgercomb-nightly.yml`, PR-by-default output) — zero paid hosted runner, zero credential custody.
 3. **`v1.0` sink wedge: `Beancount` (isolated `bean-check` subprocess) + canonical `JSONL`/`CSV`** (clean `SpendComb` feed; `pending.bean` isolated from `transactions.bean`); `hledger` in `v1.1`, `Actual`/`Firefly` in `v1.2+`.
-4. **Tiered Truthful Booking for investments (`2A`):** Tier 1 verified per-lot data only (CSV overlay or lot records); Tier 2 (`purchase_price`) **opt-in** tagged `estimated_avg_purchase_price` on `"NONE"`-booked accounts; Tier 3 (default) uncosted unit tracking in dedicated `holdings_units.bean` (`open ... "NONE"`, synthetic equity adjustment, no `pad`) + daily `price` directives — **never** fake `{0.00}` lots.
+4. **Tiered Truthful Booking for investments (`2A`):** Tier 1 exact per-lot records with acquisition dates only (CSV overlay or lot records); Tier 2 (position-level aggregate `cost_basis` or `purchase_price > 0` without lot dates) **opt-in** on `"NONE"`-booked accounts (`{<per_unit_cost> <cost_currency>}`, upgradeable to Tier 1 via CSV lot overlay); Tier 3 (both `0`/absent, or default when Tier 2 opt-in is `false`) uncosted unit tracking in dedicated `holdings_units.bean` (`open ... "NONE"`, synthetic equity adjustment, no `pad`) + daily `price` directives — **never** fake `{0.00}` lots.
 5. **Deterministic YAML/TOML `Mapping Ruleset` (`beancount_map.yaml`-compatible) + immutability-safe transfer pairing (`ledgercomb_auto: TRUE` digest guard)** for unattended runs; optional redacted `smart_importer` / BYO-LLM suggestions strictly in review-only `--suggest` mode.
 
 ## Open questions
 
-- Live soak measurement of SimpleFIN `transaction.id` stability across pending → posted transitions over the 30-run unattended soak.
+- Live soak measurement of SimpleFIN `transaction.id` stability across pending → posted transitions over the 30-consecutive-night unattended soak.
 - Live non-USD and protocol `2.0` fixture validation to promote SimpleFIN `2.0`, Lunch Flow, and `[plaid]` from `experimental` to GA.
 - Clean extraction of `empower-personal-dashboard`'s Beancount exporter patterns (`#175`, `#176`, `#197`–`#201`) before archiving `combsmith/empower-personal-dashboard`.
