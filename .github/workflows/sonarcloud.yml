@@ -83,10 +83,9 @@ jobs:
       # sonar.python.coverage.reportPaths. The pass/fail threshold lives in ci.yml's
       # `coverage` job; this step only has to produce the report, though a genuinely
       # failing test still fails the job rather than scanning with stale numbers.
-      - name: Generate Python coverage report (DemandRadar)
+      - name: Generate Python coverage reports (all POCs)
         # Same guard as the scan: with no SONAR_TOKEN the job stays a green no-op.
         if: env.SONAR_TOKEN != ''
-        working-directory: pocs/demand-radar
         run: |
           # One retry after a short backoff for a transient PyPI blip (org CI standard:
           # network-bound steps get exactly one retry; paid only on failure).
@@ -96,11 +95,41 @@ jobs:
             sleep 15
             "$@"
           }
-          # Hash-pinned, wheels-only install (S8544 / S8541) — see requirements-ci.txt.
-          retry python3 -m pip install -q --only-binary :all: --require-hashes -r requirements-ci.txt
-          # The job-level SONAR_TOKEN is for the scanner only: strip it from the
-          # environment of the process that executes the repository's test code.
-          env -u SONAR_TOKEN python3 -m pytest tests/ -q --cov=. --cov-report=xml:coverage.xml
+          sonar_tests=""
+          sonar_cov=""
+          for poc_dir in pocs/demand-radar/ pocs/*/; do
+            poc_dir="${poc_dir%/}"
+            [ -d "${poc_dir}/tests" ] || continue
+            case ",${sonar_tests}," in
+              *",${poc_dir}/tests,"*) continue ;;
+            esac
+            (
+              cd "$poc_dir"
+              req_file="../requirements-ci.txt"
+              [ -f "requirements-ci.txt" ] && req_file="requirements-ci.txt"
+              # Hash-pinned, wheels-only install (S8544 / S8541) — see requirements-ci.txt.
+              retry python3 -m pip install -q --only-binary :all: --require-hashes -r "$req_file"
+              # The job-level SONAR_TOKEN is for the scanner only: strip it from the
+              # environment of the process that executes the repository's test code.
+              env -u SONAR_TOKEN python3 -m pytest tests/ -q --cov=. --cov-report=xml:coverage.xml
+            )
+            sonar_tests="${sonar_tests:+${sonar_tests},}${poc_dir}/tests"
+            sonar_cov="${sonar_cov:+${sonar_cov},}${poc_dir}/coverage.xml"
+          done
+          if [ -n "$sonar_tests" ]; then
+            SONAR_TESTS="$sonar_tests" SONAR_COV="$sonar_cov" python3 - <<'PY'
+          import os, pathlib, re
+          p = pathlib.Path("sonar-project.properties")
+          text = p.read_text(encoding="utf-8")
+          text = re.sub(r"(?m)^sonar\.tests=.*$", f"sonar.tests={os.environ['SONAR_TESTS']}", text)
+          text = re.sub(
+              r"(?m)^sonar\.python\.coverage\.reportPaths=.*$",
+              f"sonar.python.coverage.reportPaths={os.environ['SONAR_COV']}",
+              text,
+          )
+          p.write_text(text, encoding="utf-8")
+          PY
+          fi
       - name: SonarCloud Scan
         id: sonar
         if: env.SONAR_TOKEN != ''

@@ -117,6 +117,29 @@ jobs:
           retry python3 -m pip install -q --only-binary :all: --require-hashes -r requirements-ci.txt
           python3 -m pytest tests/ -q --tb=short
           echo "✓ DemandRadar tests passed"
+      - name: Additional POCs lint + format + typecheck + tests
+        run: |
+          retry() {
+            "$@" && return 0
+            echo "::warning::'$*' failed (momentary network blip) — retrying once in 15s"
+            sleep 15
+            "$@"
+          }
+          for poc_dir in pocs/*/; do
+            [ "$poc_dir" = "pocs/demand-radar/" ] && continue
+            [ -d "${poc_dir}tests" ] || continue
+            (
+              cd "$poc_dir"
+              req_file="../requirements-ci.txt"
+              [ -f "requirements-ci.txt" ] && req_file="requirements-ci.txt"
+              retry python3 -m pip install -q --only-binary :all: --require-hashes -r "$req_file"
+              ruff check .
+              ruff format --check .
+              mypy --ignore-missing-imports .
+              python3 -m pytest tests/ -q --tb=short
+              echo "✓ ${poc_dir} lint / format / typecheck / tests passed"
+            )
+          done
 
   # Canonical secret-scan job — copied verbatim from push-protection.md#required-ci-job.
   # Produces the `Secret scan (gitleaks)` required check. Uses the gitleaks CLI (not
@@ -236,6 +259,19 @@ jobs:
               python3 -m pytest tests/ --cov=. --cov-report=xml:coverage.xml --cov-report=term-missing --cov-fail-under=80
             )
           fi
+
+          # Additional Python POCs coverage (pocs/* excluding demand-radar)
+          for poc_dir in pocs/*/; do
+            [ "$poc_dir" = "pocs/demand-radar/" ] && continue
+            [ -d "${poc_dir}tests" ] || continue
+            (
+              cd "$poc_dir"
+              req_file="../requirements-ci.txt"
+              [ -f "requirements-ci.txt" ] && req_file="requirements-ci.txt"
+              retry pip3 install -q --only-binary :all: --require-hashes -r "$req_file"
+              python3 -m pytest tests/ --cov=. --cov-report=xml:coverage.xml --cov-report=term-missing --cov-fail-under=80
+            )
+          done
 
           # Shell/bats coverage (legacy)
           shopt -s globstar nullglob
