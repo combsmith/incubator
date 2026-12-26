@@ -165,7 +165,7 @@ Users can import bank or brokerage `CSV`, `OFX`, and `QFX` files with zero netwo
 ### Feature Group B — Canonical Normalization & Investment Truth (`UJ-2`, `UJ-3`)
 
 #### FR-6: `Decimal`-Exact Canonical Schema & Real-World Normalizer
-All upstream payloads normalize strictly into `Decimal`-exact canonical objects handling every quirk verified in `_bmad-output/evidence/poc-validation.md`. Realizes `UJ-2`, `UJ-3`.
+All upstream payloads normalize strictly into `Decimal`-exact canonical objects handling every quirk verified in `_bmad-output/evidence/poc-validation.md` (the Phase 1 POC evidence file; it is not committed to this repo because it derives from live account data — the quirks it verified are enumerated in the bullets below, and a sanitized copy ships in `combsmith/ledgercomb` before story breakdown). Realizes `UJ-2`, `UJ-3`.
 - **Testable consequences:**
   - Zero binary `float` arithmetic on any balance, amount, share count, price, or cost basis.
   - Splits packed clearing-custodian `symbol` strings (`"<TICKER> <SECURITY NAME>"` with empty `description`, e.g., `"ACME ACME CORP COM"`) into clean `commodity` ticker + `description`.
@@ -176,14 +176,14 @@ All upstream payloads normalize strictly into `Decimal`-exact canonical objects 
 #### FR-7: Tiered Truthful Booking (`HoldingLot`) & CSV Lot Overlay
 Each `HoldingLot` is assigned its exact **Truthful Lot Tier** and exported without ever fabricating fake cost basis. Realizes `UJ-2`.
 - **Testable consequences:**
-  - **Tier 1:** Non-zero `cost_basis` (or matched brokerage CSV lot overlay) emits explicit `{per_unit_cost USD}` lots.
+  - **Tier 1:** Requires actual lot-level data (a matched brokerage CSV lot overlay, or a source that reports individual lots with acquisition dates) to emit explicit `{per_unit_cost USD}` lots. A non-zero aggregate position `cost_basis` with no lot detail does not identify individual lots (e.g., 1 share at `10` + 1 share at `30` = 2 shares / `40` basis), so it is retained as an aggregate-basis position (metadata `basis_source: "aggregate_cost_basis"`, average-cost unit price only) until a lot overlay is available.
   - **Tier 2:** `cost_basis` is `0`/absent and `purchase_price > 0` (retail brokerage equities/funds) derives `cost_basis = shares × purchase_price` and tags metadata `basis_source: "purchase_price"`.
   - **Tier 3:** Both `cost_basis` and `purchase_price` are `0`/absent (clearing custodians, workplace 401(k) trusts, state 529 plans) emits share-unit postings/assertions + daily implied `price` directive (`market_value / shares`, rounded to 6 decimals; skipped when `shares` is zero or near-zero, e.g., a liquidated holding or aggregator lag, so no division by zero occurs), **never** `{0.00 USD}`.
 
 #### FR-8: Pending → Posted Reconciliation & Cross-Source Dedup
 Repeated fetches and overlapping sources (e.g., SimpleFIN + Plaid cutover) never double-book transactions `[ASSUMPTION: A-3]`. Realizes `UJ-1`, `UJ-3`.
 - **Testable consequences:**
-  - Exact source-ID matches (`tx_id`) are skipped idempotently.
+  - Exact source-ID matches (`tx_id`) are skipped idempotently only when the incoming record is unchanged from the stored transaction; if `status`, `amount`, or `posted_date` differ (e.g., pending → posted under the same `tx_id`), the stored transaction is updated in place rather than skipped.
   - Authoritative pending removals (Plaid `removed[]`) execute before matching.
   - Pending → posted transitions match explicitly via `pending_ref` when present, or unambiguously via `(account_id, currency, amount_within_tip_tolerance, date_window=7d, normalized_payee)` (`amount_within_tip_tolerance` defaults to `0` but is configurable per account or payee category, e.g., up to `20%` for restaurants/taxis or a fixed hold amount for fuel pre-authorizations) when absent; ambiguous multi-candidate matches retain both flagged for review rather than silently dropping real spend. Tipped or hold-adjusted amounts therefore need a configured tolerance for `SM-5` to be met.
 
@@ -224,9 +224,9 @@ Decouples and upgrades `empower_personal_dashboard/beancount.py` patterns to man
 #### FR-13: `Atomic Rollback Gate`
 Every ledger write validates integrity before replacing live files. Realizes `UJ-1`, `UJ-2`.
 - **Testable consequences:**
-  - Stages output to temp files, runs uncached `beancount.loader.load_file()`, and compares error count against pre-write baseline.
+  - Stages output to temp files, runs uncached `beancount.loader.load_file()`, and compares staged errors against the pre-write baseline by stable identity (error type + source file + normalized message, not line number), so a write that fixes one existing error but introduces another is still rejected.
   - If any syntax, duplicate-`open`, or balance error is introduced, rolls back byte-for-byte, leaves the live Modular Ledger Tree untouched, and exits `2` with account/line diagnostics.
-  - Persistent sync state (Plaid cursors, SimpleFIN snapshot caches, quota counters) is staged with the ledger write and committed only after validation succeeds; a rollback discards it, so the next run refetches the same transactions and none are silently lost.
+  - Persistent sync state (Plaid cursors, SimpleFIN snapshot caches) is staged with the ledger write and committed only after validation succeeds; a rollback discards it, so the next run refetches the same transactions and none are silently lost. The `quota.json` request timestamps are the exception: they are recorded at request time, independent of rollback, because the upstream quota is consumed even when validation fails.
 
 #### FR-14: Canonical `JSONL`/`CSV` Archive & `SpendComb` Handoff
 Every sync can emit deterministic normalized archives consumable by `SpendComb` and external tools. Realizes `UJ-3`.

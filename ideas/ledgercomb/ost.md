@@ -35,5 +35,5 @@ flowchart TD
 ## Notes
 
 - **Solved in Phase 1 POC (`A1`–`A3`):** SimpleFIN Protocol compatibility, Cloudflare `Error 1010` `User-Agent` requirement, `pending=1`, 45d/90d range limits, retail-brokerage `purchase_price`, and clearing-custodian cash-only `balance` + packed `symbol` quirks are all measured facts in `_bmad-output/evidence/poc-validation.md`.
-- **Next disconfirming checks (`A4`–`A6`):** Byte-idempotent modular Beancount export, clean `SpendComb` JSONL handoff, pending → posted `transaction.id` stability across a 14–30 night unattended soak, and written SimpleFIN ToS review prior to monetizing the Hosted Runner.
+- **Next disconfirming checks (`A4`–`A6`):** Byte-idempotent modular Beancount export, clean `SpendComb` JSONL handoff, pending → posted `transaction.id` stability across the 30-consecutive-night unattended soak, and written SimpleFIN ToS review prior to monetizing the Hosted Runner.
 - **Scope discipline (`D2`, `D4`):** Keep `hledger` in `v1.1`, `Actual`/`Firefly` in `v1.2+`, and read-only anomaly/subscription detection inside `combsmith/spendcomb`.
