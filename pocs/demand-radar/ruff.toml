@@ -3,6 +3,7 @@
 # Rules are a pragmatic, legible set for a research spike: pyflakes + pycodestyle
 # (errors/warnings) + isort + pyupgrade. E501 (line length) is relaxed — several stages
 # carry long, deliberately dense literals — but layout is still enforced via `ruff format`.
+target-version = "py311"
 line-length = 120
 
 [lint]

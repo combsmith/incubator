@@ -1,0 +1,42 @@
+{
+  "_comment": "Synthetic/curated cross-source community calibration anchor set (PRD FR-6) pending human re-calibration. Maps representative keywords across youtube (summed relevant views), stackexchange (total questions), hackernews (Algolia hits), and reddit (relevant posts) onto expected 0.0-1.0 corroboration buckets.",
+  "status": "synthetic-pending-human-recalibration",
+  "anchors": {
+    "zero": 0.0,
+    "too_thin": 0.35,
+    "corroborate": 0.7,
+    "saturated_multiplier": 10
+  },
+  "thresholds": {
+    "youtube": {"too_thin": 2000, "corroborate": 50000, "unit": "summed_relevant_views"},
+    "stackexchange": {"too_thin": 3, "corroborate": 25, "unit": "questions_total"},
+    "hackernews": {"too_thin": 50, "corroborate": 300, "unit": "algolia_hits"},
+    "reddit": {"too_thin": 2, "corroborate": 10, "unit": "relevant_posts"}
+  },
+  "entries": [
+    {"keyword": "niche crochet row counter", "source": "youtube", "vertical": "hobbies-crafts", "mentions": 0, "tier": "none"},
+    {"keyword": "blind accessible timer", "source": "youtube", "vertical": "accessibility-seniors", "mentions": 1500, "tier": "thin"},
+    {"keyword": "trading card scanner", "source": "youtube", "vertical": "collectors-hobbies", "mentions": 12000, "tier": "weak"},
+    {"keyword": "mood tracker", "source": "youtube", "vertical": "mental-wellness", "mentions": 55000, "tier": "corroborated"},
+    {"keyword": "watermark remover", "source": "youtube", "vertical": "creator-content", "mentions": 210000, "tier": "strong"},
+    {"keyword": "white noise sleep", "source": "youtube", "vertical": "mental-wellness", "mentions": 620000, "tier": "saturated"},
+    {"keyword": "obscure ferret diary", "source": "stackexchange", "vertical": "pets-animals", "mentions": 0, "tier": "none"},
+    {"keyword": "sourdough hydration log", "source": "stackexchange", "vertical": "food-cooking", "mentions": 2, "tier": "thin"},
+    {"keyword": "speedrun tracker", "source": "stackexchange", "vertical": "gaming-companions", "mentions": 4, "tier": "weak"},
+    {"keyword": "guitar chords trainer", "source": "stackexchange", "vertical": "music-audio", "mentions": 28, "tier": "corroborated"},
+    {"keyword": "citation manager", "source": "stackexchange", "vertical": "student-education", "mentions": 115, "tier": "strong"},
+    {"keyword": "dice roller", "source": "stackexchange", "vertical": "tabletop-ttrpg", "mentions": 320, "tier": "saturated"},
+    {"keyword": "boutique wax melt planner", "source": "hackernews", "vertical": "small-business", "mentions": 0, "tier": "none"},
+    {"keyword": "firewood moisture log", "source": "hackernews", "vertical": "home-diy", "mentions": 35, "tier": "thin"},
+    {"keyword": "couch co op finder", "source": "hackernews", "vertical": "gaming-companions", "mentions": 140, "tier": "weak"},
+    {"keyword": "speedrun timer", "source": "hackernews", "vertical": "gaming-companions", "mentions": 400, "tier": "corroborated"},
+    {"keyword": "trading card tracker", "source": "hackernews", "vertical": "collectors-hobbies", "mentions": 770, "tier": "strong"},
+    {"keyword": "markdown note sync", "source": "hackernews", "vertical": "productivity-work", "mentions": 4200, "tier": "saturated"},
+    {"keyword": "ultra niche bead sorter", "source": "reddit", "vertical": "hobbies-crafts", "mentions": 0, "tier": "none"},
+    {"keyword": "kayak launch log", "source": "reddit", "vertical": "niche-sports", "mentions": 1, "tier": "thin"},
+    {"keyword": "loadout randomizer", "source": "reddit", "vertical": "gaming-companions", "mentions": 5, "tier": "weak"},
+    {"keyword": "valheim base builder", "source": "reddit", "vertical": "gaming-companions", "mentions": 12, "tier": "corroborated"},
+    {"keyword": "warhammer army builder", "source": "reddit", "vertical": "tabletop-ttrpg", "mentions": 45, "tier": "strong"},
+    {"keyword": "minecraft world backup", "source": "reddit", "vertical": "gaming-companions", "mentions": 120, "tier": "saturated"}
+  ]
+}

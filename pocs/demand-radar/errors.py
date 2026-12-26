@@ -13,6 +13,10 @@ class StageError(Exception):
     """A stage cannot continue: unreadable/malformed input or missing credentials."""
 
 
+class ThrottleError(StageError):
+    """A remote endpoint returned HTTP 403/429; abort the stage immediately without retrying."""
+
+
 def run_cli(fn, *args, **kwargs):
     """Call a stage's run() from its CLI main(): a StageError becomes a one-line stderr
     message and exit status 1 instead of a traceback."""
