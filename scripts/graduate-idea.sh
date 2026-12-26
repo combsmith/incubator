@@ -144,7 +144,25 @@ main() {
   fi
 
   local gate_report
-  if ! gate_report="$(check_package "$dir")"; then
+  if [[ "$current_status" = "graduated" ]]; then
+    local n i file res pass=0 failed=0
+    n="$(jq -r '.required_artifacts | length' "$SPEC")"
+    gate_report=""
+    for ((i = 0; i < n; i++)); do
+      file="$(jq -r ".required_artifacts[$i].file" "$SPEC")"
+      if res="$(check_artifact "$dir" "$i" allow_graduated)"; then
+        pass=$((pass + 1))
+      else
+        gate_report+="- [ ] \`$file\` — ${res#*|}"$'\n'
+        failed=1
+      fi
+    done
+    if [[ "$failed" -ne 0 ]]; then
+      echo "Error: package is not complete ($pass/$n required before graduation):" >&2
+      printf '%s' "$gate_report" >&2
+      return 1
+    fi
+  elif ! gate_report="$(check_package "$dir")"; then
     echo "Error: package is not complete (4/4 required before graduation):" >&2
     printf '%s\n' "$gate_report" >&2
     return 1

@@ -125,3 +125,26 @@ EOF
   done
   grep -qFx 'status: graduated' "$out/_bmad-output/planning-artifacts/brief.md"
 }
+
+@test "graduate-idea.sh: repairs stale graduated metadata while still enforcing required artifacts" {
+  local dir; dir="$(_make_complete_pkg)"
+  printf -- '---\nartifact: brief\nstatus: graduated\ngraduated_at: not-a-date\ncustom_note: keep-me\n---\n\n# Demo Brief\n\n## Problem\nReal pain.\n\n## Target user\nDevs.\n\n## Recommendation\nGo.\n' > "$dir/brief.md"
+
+  run bash "$GRAD_SCRIPT" "$dir" "combsmith/demo" --date "2026-12-26"
+  [ "$status" -eq 0 ]
+  grep -qFx 'status: graduated' "$dir/brief.md"
+  grep -qFx 'graduated_repo: combsmith/demo' "$dir/brief.md"
+  grep -qFx 'graduated_at: 2026-12-26' "$dir/brief.md"
+  grep -qFx 'custom_note: keep-me' "$dir/brief.md"
+
+  run bash "$REPO_ROOT/scripts/incubation-gate.sh" "$dir"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"4/4 — GRADUATED 🎓 (combsmith/demo)"* ]]
+
+  # Still rejects if a required artifact is missing
+  printf -- '---\nartifact: brief\nstatus: graduated\ngraduated_at: bad\n---\n\n# Demo Brief\n\n## Problem\nReal pain.\n\n## Target user\nDevs.\n\n## Recommendation\nGo.\n' > "$dir/brief.md"
+  rm "$dir/prd.md"
+  run bash "$GRAD_SCRIPT" "$dir" "combsmith/demo" --date "2026-12-26"
+  [ "$status" -ne 0 ]
+  grep -qFx 'graduated_at: bad' "$dir/brief.md"
+}

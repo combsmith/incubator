@@ -126,8 +126,7 @@ _render_queue() {
   local today
   today="$(date -u +%Y-%m-%d)"
 
-  jq -nr \
-    --argjson raw "$disc_json" \
+  printf '%s\n' "$disc_json" | jq -sr \
     --argjson pkgs "$pkgs_json" \
     --argjson prs "$prs_json" \
     --arg repo "$repo" \
@@ -144,16 +143,18 @@ _render_queue() {
         | map(select(length > 0)));
 
     def lead_norm($t):
-      ($t
+      (($t // "" | tostring)
         | sub("^[^A-Za-z0-9]+"; "")
         | sub("[[:space:]]*(—|–|:|\\(| - ).*$"; "")
         | ascii_downcase
         | gsub("[^a-z0-9]"; ""));
 
-    def pr_disc_nums:
+    def pr_disc_nums($idea_nums):
       [(.title // "" | tostring
-          | scan("\\(#[0-9]+\\)|discussions?[[:space:]]+#[0-9]+(?:[[:space:]]*,[[:space:]]*#[0-9]+)*"; "i"))
-        | scan("[0-9]+") | tonumber];
+          | scan("(?:^|[^A-Za-z0-9_])#[0-9]+|/discussions/[0-9]+"; "i"))
+        | scan("[0-9]+") | tonumber
+        | select(($idea_nums | index(.)) != null)]
+      | unique;
 
     def pr_slug_norm:
       ((.headRefName // "")
@@ -163,13 +164,20 @@ _render_queue() {
 
     def match_pkg($d):
       (($pkgs | map(select(.source_discussion != null and .source_discussion == $d.number)) | first)
-        // ($pkgs | map(select(.slug_norm != "" and .slug_norm == lead_norm($d.title))) | first));
+        // ($pkgs | map(select(.source_discussion == null and .slug_norm != "" and .slug_norm == lead_norm($d.title))) | first));
 
-    ($prs | map(select((.headRefName // "") | test("^(incubate|onboard)/")))) as $open_prs
+    (map(if type == "object" then (.data.repository.discussions.nodes // [])
+         elif type == "array" then .
+         else [] end)
+      | add // []
+      | map(select(type == "object" and ((.category.name // "Ideas" | ascii_downcase) == "ideas")))
+      | sort_by(.number)) as $ideas
+    | ($ideas | map(.number | select(type == "number"))) as $idea_nums
+    | ($prs | map(select((.headRefName // "") | test("^(incubate|onboard)/")))) as $open_prs
     |
     def match_pr($d):
-      (($open_prs | map(select((pr_disc_nums | index($d.number)) != null)) | sort_by(.number) | last)
-        // ($open_prs | map(select(pr_slug_norm != "" and pr_slug_norm == lead_norm($d.title))) | sort_by(.number) | last));
+      (($open_prs | map(select((pr_disc_nums($idea_nums) | index($d.number)) != null)) | sort_by(.number) | last)
+        // ($open_prs | map(select(((pr_disc_nums($idea_nums) - [$d.number]) | length) == 0 and pr_slug_norm != "" and pr_slug_norm == lead_norm($d.title))) | sort_by(.number) | last));
 
     def brief_cell($p; $pr):
       if $p != null and $p.has_brief then "ideas/\($p.slug)/brief.md (\($p.artifact_count)/4)"
@@ -215,9 +223,7 @@ _render_queue() {
        else ([$header, $sep] + ($items | map(row_fn))) | join("\n")
        end);
 
-    (if ($raw | type) == "object" then ($raw.data.repository.discussions.nodes // []) else $raw end)
-    | map(select((.category.name // "Ideas" | ascii_downcase) == "ideas"))
-    | sort_by(.number)
+    $ideas
     | map(. as $d | label_list as $l | match_pkg($d) as $p | match_pr($d) as $pr | {d: $d, labels: $l, pkg: $p, pr: $pr, bucket: bucket($l; $p; $pr)})
     | . as $all
     | {
@@ -260,10 +266,10 @@ _upsert_discussion() {
   # shellcheck disable=SC2016
   meta="$(gh api graphql \
     -f query='query($owner:String!,$name:String!){repository(owner:$owner,name:$name){id discussionCategories(first:50){nodes{id name slug}}}}' \
-    -f owner="$owner" -f name="$name")"
-  repo_id="$(jq -r '.data.repository.id' <<< "$meta")"
-  cat_id="$(jq -r '.data.repository.discussionCategories.nodes[] | select((.slug | ascii_downcase) == "general") | .id' <<< "$meta" | head -1)"
-  cat_name="$(jq -r '.data.repository.discussionCategories.nodes[] | select((.slug | ascii_downcase) == "general") | .name' <<< "$meta" | head -1)"
+    -f owner="$owner" -f name="$name")" || return 1
+  repo_id="$(jq -r '.data.repository.id // ""' <<< "$meta")" || return 1
+  cat_id="$(jq -r '(.data.repository.discussionCategories.nodes // [])[] | select((.slug // "" | ascii_downcase) == "general") | .id // ""' <<< "$meta" | head -1)" || return 1
+  cat_name="$(jq -r '(.data.repository.discussionCategories.nodes // [])[] | select((.slug // "" | ascii_downcase) == "general") | .name // ""' <<< "$meta" | head -1)" || return 1
 
   if [[ -z "$cat_id" ]]; then
     echo "Error: could not find 'General' discussion category in $repo" >&2
@@ -276,26 +282,28 @@ _upsert_discussion() {
   while [[ "$ehas" = "true" && -z "$existing_id" ]]; do
     # shellcheck disable=SC2016
     eresp="$(gh api graphql \
-      -f query='query($owner:String!,$name:String!,$catId:ID!,$cursor:String){repository(owner:$owner,name:$name){discussions(first:100,categoryId:$catId,after:$cursor){pageInfo{hasNextPage endCursor}nodes{id title}}}}' \
+      -f query='query($owner:String!,$name:String!,$catId:ID!,$cursor:String){repository(owner:$owner,name:$name){discussions(first:100,states:[OPEN],categoryId:$catId,after:$cursor){pageInfo{hasNextPage endCursor}nodes{id title}}}}' \
       -f owner="$owner" -f name="$name" -f catId="$cat_id" ${ecursor:+-f cursor="$ecursor"})" || return 1
-    existing_id="$(jq -r --arg t "$QUEUE_TITLE" '.data.repository.discussions.nodes[] | select(.title == $t) | .id' <<< "$eresp" | head -1)"
-    ehas="$(jq -r '.data.repository.discussions.pageInfo.hasNextPage // false' <<< "$eresp")"
-    ecursor="$(jq -r '.data.repository.discussions.pageInfo.endCursor // ""' <<< "$eresp")"
+    existing_id="$(jq -r --arg t "$QUEUE_TITLE" '(.data.repository.discussions.nodes // [])[] | select(type == "object" and .title == $t) | .id // ""' <<< "$eresp" | head -1)" || return 1
+    ehas="$(jq -r '.data.repository.discussions.pageInfo.hasNextPage // false' <<< "$eresp")" || return 1
+    ecursor="$(jq -r '.data.repository.discussions.pageInfo.endCursor // ""' <<< "$eresp")" || return 1
     [[ -n "$ecursor" ]] || ehas="false"
   done
 
   if [[ -n "$existing_id" ]]; then
+    local uresp
     # shellcheck disable=SC2016
-    gh api graphql \
+    uresp="$(gh api graphql \
       -f query='mutation($id:ID!,$body:String!){updateDiscussion(input:{discussionId:$id,body:$body}){discussion{url}}}' \
-      -f id="$existing_id" -f body="$body" \
-      | jq -r '.data.updateDiscussion.discussion.url'
+      -f id="$existing_id" -f body="$body")" || return 1
+    jq -r '.data.updateDiscussion.discussion.url // ""' <<< "$uresp"
   else
+    local cresp
     # shellcheck disable=SC2016
-    gh api graphql \
+    cresp="$(gh api graphql \
       -f query='mutation($repoId:ID!,$catId:ID!,$title:String!,$body:String!){createDiscussion(input:{repositoryId:$repoId,categoryId:$catId,title:$title,body:$body}){discussion{url}}}' \
-      -f repoId="$repo_id" -f catId="$cat_id" -f title="$QUEUE_TITLE" -f body="$body" \
-      | jq -r '.data.createDiscussion.discussion.url'
+      -f repoId="$repo_id" -f catId="$cat_id" -f title="$QUEUE_TITLE" -f body="$body")" || return 1
+    jq -r '.data.createDiscussion.discussion.url // ""' <<< "$cresp"
   fi
 }
 

@@ -237,3 +237,180 @@ EOF
   [ "$status" -eq 0 ]
   printf '%s\n' "$output" | awk '/^## Ripe/{p=1;next} /^## /{p=0} p' | grep -q '#96'
 }
+
+@test "idea-triage.sh: slug fallback skips packages and PRs bound to another discussion" {
+  mkdir -p "$IDEAS/spendcomb"
+  cat > "$IDEAS/spendcomb/brief.md" <<'EOF'
+---
+artifact: brief
+status: graduated
+graduated_repo: combsmith/spendcomb
+graduated_at: 2026-12-24
+---
+- **Source Discussion:** https://github.com/combsmith/incubator/discussions/229
+EOF
+  cat > "$WORK/bound_disc.json" <<'EOF'
+[
+  {"number": 229, "title": "💡 SpendComb — subscription watchdog", "url": "https://github.com/combsmith/incubator/discussions/229", "category": {"name": "Ideas"}, "labels": []},
+  {"number": 310, "title": "💡 SpendComb — v2 enterprise pivot", "url": "https://github.com/combsmith/incubator/discussions/310", "category": {"name": "Ideas"}, "labels": []},
+  {"number": 96, "title": "💡 SlopGuard — slopsquatting defense", "url": "https://github.com/combsmith/incubator/discussions/96", "category": {"name": "Ideas"}, "labels": ["idea:ripe"]},
+  {"number": 311, "title": "💡 SlopGuard — browser extension", "url": "https://github.com/combsmith/incubator/discussions/311", "category": {"name": "Ideas"}, "labels": ["idea:ripe"]}
+]
+EOF
+  cat > "$WORK/bound_prs.json" <<'EOF'
+[
+  {"number": 242, "headRefName": "incubate/slopguard", "title": "feat(slopguard): complete 4/4 (#96)", "url": "https://github.com/combsmith/incubator/pull/242"}
+]
+EOF
+  run bash "$TRIAGE_SCRIPT" --input "$WORK/bound_disc.json" --prs-input "$WORK/bound_prs.json" --ideas-dir "$IDEAS" --output "$WORK/q_bound.md"
+  [ "$status" -eq 0 ]
+
+  local ripe approved graduated untriaged
+  ripe="$(awk '/^## Ripe/{p=1;next} /^## /{p=0} p' "$WORK/q_bound.md")"
+  approved="$(awk '/^## Approved \/ In Package/{p=1;next} /^## /{p=0} p' "$WORK/q_bound.md")"
+  graduated="$(awk '/^## Graduated/{p=1;next} /^## /{p=0} p' "$WORK/q_bound.md")"
+  untriaged="$(awk '/^## Untriaged/{p=1;next} /^## /{p=0} p' "$WORK/q_bound.md")"
+
+  [[ "$graduated" == *"#229"* && "$graduated" != *"#310"* ]]
+  [[ "$untriaged" == *"#310"* ]]
+  [[ "$approved" == *"#96"* && "$approved" == *"[Open PR #242]"* && "$approved" != *"#311"* ]]
+  [[ "$ripe" == *"#311"* && "$ripe" != *"#96"* ]]
+}
+
+@test "idea-triage.sh: extracts all #num and /discussions/num tokens intersected with open Ideas" {
+  cat > "$WORK/tok_disc.json" <<'EOF'
+[
+  {"number": 5, "title": "💡 Alpha — unrelated title", "url": "https://github.com/combsmith/incubator/discussions/5", "category": {"name": "Ideas"}, "labels": ["idea:ripe"]},
+  {"number": 96, "title": "💡 Beta — unrelated title", "url": "https://github.com/combsmith/incubator/discussions/96", "category": {"name": "Ideas"}, "labels": ["idea:ripe"]},
+  {"number": 156, "title": "💡 Gamma — unrelated title", "url": "https://github.com/combsmith/incubator/discussions/156", "category": {"name": "Ideas"}, "labels": ["idea:ripe"]},
+  {"number": 170, "title": "💡 Delta — unrelated title", "url": "https://github.com/combsmith/incubator/discussions/170", "category": {"name": "Ideas"}, "labels": ["idea:ripe"]},
+  {"number": 171, "title": "💡 Epsilon — unrelated title", "url": "https://github.com/combsmith/incubator/discussions/171", "category": {"name": "Ideas"}, "labels": ["idea:ripe"]},
+  {"number": 227, "title": "💡 Zeta — unrelated title", "url": "https://github.com/combsmith/incubator/discussions/227", "category": {"name": "Ideas"}, "labels": ["idea:ripe"]},
+  {"number": 99, "title": "💡 Unmatched — word boundary test", "url": "https://github.com/combsmith/incubator/discussions/99", "category": {"name": "Ideas"}, "labels": ["idea:ripe"]}
+]
+EOF
+  cat > "$WORK/tok_prs.json" <<'EOF'
+[
+  {"number": 301, "headRefName": "incubate/pkg-a", "title": "feat: bundle (#96, #156)", "url": "https://github.com/combsmith/incubator/pull/301"},
+  {"number": 302, "headRefName": "incubate/pkg-b", "title": "feat: pair (discussions #170 and #171)", "url": "https://github.com/combsmith/incubator/pull/302"},
+  {"number": 303, "headRefName": "incubate/pkg-c", "title": "brief: draft for #5", "url": "https://github.com/combsmith/incubator/pull/303"},
+  {"number": 304, "headRefName": "incubate/pkg-d", "title": "brief: refs https://github.com/combsmith/incubator/discussions/227", "url": "https://github.com/combsmith/incubator/pull/304"},
+  {"number": 305, "headRefName": "incubate/pkg-e", "title": "feat: C#99 not a discussion ref", "url": "https://github.com/combsmith/incubator/pull/305"}
+]
+EOF
+  run bash "$TRIAGE_SCRIPT" --input "$WORK/tok_disc.json" --prs-input "$WORK/tok_prs.json" --ideas-dir "$IDEAS" --output "$WORK/q_tok.md"
+  [ "$status" -eq 0 ]
+
+  local ripe approved
+  ripe="$(awk '/^## Ripe/{p=1;next} /^## /{p=0} p' "$WORK/q_tok.md")"
+  approved="$(awk '/^## Approved \/ In Package/{p=1;next} /^## /{p=0} p' "$WORK/q_tok.md")"
+
+  for n in 5 96 156 170 171 227; do
+    [[ "$ripe" != *"#${n}]"* ]]
+    [[ "$approved" == *"[#${n}]"* ]]
+  done
+  [[ "$approved" == *"[Open PR #301]"* ]]
+  [[ "$approved" == *"[Open PR #302]"* ]]
+  [[ "$approved" == *"[Open PR #303]"* ]]
+  [[ "$approved" == *"[Open PR #304]"* ]]
+  [[ "$ripe" == *"[#99]"* ]]
+  [[ "$approved" != *"#305"* ]]
+}
+
+@test "idea-triage.sh: handles concatenated paginate arrays, nullable nodes, and >132 KiB bodies" {
+  local pad
+  pad="$(printf '%*s' 140000 '' | tr ' ' 'x')"
+  cat > "$WORK/large.json" <<EOF
+[
+  null,
+  {"number": 11, "title": "FirstPageIdea — large body", "body": "$pad", "category": {"name": "Ideas"}, "labels": ["idea:ripe"]}
+]
+[
+  {"number": 12, "title": null, "category": {"name": "Ideas"}, "labels": []}
+]
+EOF
+  run bash "$TRIAGE_SCRIPT" --input "$WORK/large.json" --ideas-dir "$IDEAS" --output "$WORK/q_large.md"
+  [ "$status" -eq 0 ]
+  awk '/^## Ripe/{p=1;next} /^## /{p=0} p' "$WORK/q_large.md" | grep -q '#11'
+  awk '/^## Untriaged/{p=1;next} /^## /{p=0} p' "$WORK/q_large.md" | grep -q '#12'
+}
+
+@test "idea-triage.sh: _upsert_discussion uses states:[OPEN] for update, create, and propagates GraphQL errors" {
+  mkdir -p "$WORK/bin"
+  cat > "$WORK/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+args="$*"
+printf '%s\n' "$args" >> "$GH_LOG"
+
+case "$GH_MODE" in
+  error)
+    echo "gh: Bad credentials (HTTP 401)" >&2
+    exit 1
+    ;;
+  update)
+    if [[ "$args" == *"discussionCategories"* ]]; then
+      printf '%s\n' '{"data":{"repository":{"id":"R_1","discussionCategories":{"nodes":[{"id":"C_ideas","name":"Ideas","slug":"ideas"},{"id":"C_gen","name":"General","slug":"general"}]}}}}'
+    elif [[ "$args" == *"discussions(first:100"* ]]; then
+      if [[ "$args" != *"states:[OPEN]"* ]]; then
+        echo "missing states:[OPEN]" >&2
+        exit 99
+      fi
+      printf '%s\n' '{"data":{"repository":{"discussions":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"id":"D_open","title":"🧭 Idea Promotion Queue"}]}}}}'
+    elif [[ "$args" == *"updateDiscussion"* ]]; then
+      printf '%s\n' '{"data":{"updateDiscussion":{"discussion":{"url":"https://github.com/combsmith/incubator/discussions/401"}}}}'
+    else
+      echo "unexpected query: $args" >&2
+      exit 98
+    fi
+    ;;
+  create)
+    if [[ "$args" == *"discussionCategories"* ]]; then
+      printf '%s\n' '{"data":{"repository":{"id":"R_1","discussionCategories":{"nodes":[null,{"id":"C_other","name":"Other","slug":null},{"id":"C_gen","name":"General","slug":"general"}]}}}}'
+    elif [[ "$args" == *"discussions(first:100"* ]]; then
+      if [[ "$args" != *"states:[OPEN]"* ]]; then
+        echo "missing states:[OPEN]" >&2
+        exit 99
+      fi
+      printf '%s\n' '{"data":{"repository":{"discussions":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}'
+    elif [[ "$args" == *"createDiscussion"* ]]; then
+      printf '%s\n' '{"data":{"createDiscussion":{"discussion":{"url":"https://github.com/combsmith/incubator/discussions/402"}}}}'
+    else
+      echo "unexpected query: $args" >&2
+      exit 98
+    fi
+    ;;
+esac
+EOF
+  chmod +x "$WORK/bin/gh"
+
+  # shellcheck disable=SC1091
+  source "$TRIAGE_SCRIPT"
+  export PATH="$WORK/bin:$PATH"
+  export GH_LOG="$WORK/gh.log"
+
+  # Update existing open queue discussion
+  : > "$GH_LOG"
+  GH_MODE=update run _upsert_discussion "combsmith/incubator" "body text"
+  [ "$status" -eq 0 ]
+  [ "$output" = "https://github.com/combsmith/incubator/discussions/401" ]
+  grep -q 'states:\[OPEN\]' "$GH_LOG"
+  grep -q 'updateDiscussion' "$GH_LOG"
+  grep -q 'D_open' "$GH_LOG"
+
+  # Create when no open queue discussion matches (also tolerates null node/slug in categories)
+  : > "$GH_LOG"
+  GH_MODE=create run _upsert_discussion "combsmith/incubator" "body text"
+  [ "$status" -eq 0 ]
+  [ "$output" = "https://github.com/combsmith/incubator/discussions/402" ]
+  grep -q 'states:\[OPEN\]' "$GH_LOG"
+  grep -q 'createDiscussion' "$GH_LOG"
+  grep -q 'C_gen' "$GH_LOG"
+
+  # Error propagation without misleading missing-category message
+  : > "$GH_LOG"
+  GH_MODE=error run _upsert_discussion "combsmith/incubator" "body text"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"Bad credentials"* ]]
+  [[ "$output" != *"could not find 'General' discussion category"* ]]
+}
