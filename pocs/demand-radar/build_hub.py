@@ -159,7 +159,6 @@ def _parse_brief(slug_name, brief_path):
     graduated_at = _valid_iso_date(fm.get("graduated_at", ""))
     parked_reason = fm.get("parked_reason", "").strip()
     repo_line = _bullet_value(text, "Graduated repo") or _bullet_value(text, "Source repo")
-    repo_url = f"https://github.com/{graduated_repo}" if graduated_repo else _first_https(repo_line)
     updated = _bullet_value(text, "Last updated:")
     fm_status = fm.get("status", "")
     fm_lower = fm_status.lower()
@@ -170,6 +169,9 @@ def _parse_brief(slug_name, brief_path):
     else:
         status_label = body_status or fm_status or "draft"
     stage = _classify_stage(fm_status, body_status)
+    repo_url = (
+        f"https://github.com/{graduated_repo}" if stage == "graduated" and graduated_repo else _first_https(repo_line)
+    )
     return {
         "slug": slug_name,
         "title": title,
