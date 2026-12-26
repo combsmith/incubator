@@ -174,8 +174,10 @@ been audited. Following October triage, prove internal value first.
   `combsmith` repos for `>= 90` days with `0` missed seeded critical bypasses, `< 2%`
   benign false-positive rate across `>= 500` real events, and `0` broken agent workflows
   attributed to scanner regressions; **and**
-- Clear external demand signal appears (e.g., external maintainer requests, reusable
-  adoption asks, or confirmed gap vs `zizmor` / `harness-eval` / native GitHub controls).
+- Clear **external** demand signal appears (e.g., external maintainer requests or
+  reusable adoption asks from outside `combsmith`); **and**
+- A confirmed gap vs `zizmor` / `harness-eval` / native GitHub controls exists. A gap
+  alone never satisfies the demand requirement.
 
 **Lifecycle note:** This brief recommends approval as an **internal tooling / hardening
 harness**, not as a path to product-repo graduation. Per [`ideas/PACKAGE.md`](../PACKAGE.md)'s
