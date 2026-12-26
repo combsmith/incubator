@@ -63,7 +63,15 @@ acts as the sole security boundary:
    characters, strips/flags HTML comment smuggling, neutralizes closing delimiter breakouts,
    wraps payload text in a per-run cryptographically randomized nonce envelope, and scores
    high-confidence injection patterns (instruction overrides, role hijacks, fake tool-error
-   spoofing, credential/OIDC/env exfiltration).
+   spoofing, credential/OIDC/env exfiltration). **Execution Boundary Definition:** A valid
+   read-only model job establishes an execution boundary when it holds only `contents: read`
+   (or empty `permissions: {}`), no `secrets: inherit` or write-capable PAT secrets, a
+   restricted tool allowlist (excluding unrestricted `Bash` and arbitrary file/network operations),
+   and passes all normalized inputs through the nonce-enveloped scanner before any external-API
+   actions. An invalid boundary (e.g., `demand-radar-signal.yml` analyst job v1) has file-edit
+   authority (`Write`/`Edit` tools) or permission to invoke executables (checked scripts),
+   even if the GitHub token is read-only — such jobs require an explicit clean-checkout
+   split-trust gate downstream (Layer 1 FR-2).
 3. **Layer 3 — Author & Trust-Tier Policy Gate (runtime REST + policy matrix):**
    Resolves author trust via `repos/{owner}/{repo}/collaborators/{author}/permission`
    (never `author_association`) plus an explicit org bot allowlist (never trusting `[bot]`
@@ -128,7 +136,12 @@ acts as the sole security boundary:
   reusables (`agent-shield-reusable.yml`, `dev-lead-reusable.yml`,
   `feature-ideation-reusable.yml`, `persona-mention-reusable.yml`,
   `pr-review-mention-reusable.yml`, `pr-auto-review-reusable.yml`,
-  `decision-brief-reusable.yml`).
+  `decision-brief-reusable.yml`). **Workflow-file coverage:** Layer 1 (FR-1) audit targets
+  all `.yml` and `.yaml` files under `.github/workflows/` on `combsmith/incubator` and
+  participating sibling repos. The 7 agent workflows audited for privilege-separation contract
+  compliance are `persona-mention.yml`, `pr-review-mention.yml`, `pr-auto-review.yml`,
+  `feature-ideation.yml`, `decision-brief.yml`, `dev-lead.yml`, and `demand-radar-signal.yml`
+  (excluding pure-bash dispatcher `initiative-driver.yml`).
 - `pocs/agent-firewall/` stdlib Python + `PyYAML` CLI implementing Layers 1–3, fail-closed
   quarantine, and optional default-OFF Layer-4 `Protocol` stub.
 - External waiver schema (`.github/agent-firewall-waivers.yml`) plus SHA-pinnable composite
