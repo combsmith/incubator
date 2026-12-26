@@ -21,7 +21,7 @@ from normalizer import (
     sha256_hex,
 )
 from scanner import ClassifierConfig, ScanResult, apply_classifier, scan_payload
-from trust_gate import VALID_MODES, build_quarantine_record, load_policy, resolve_trust_and_decision
+from trust_gate import VALID_MODES, GateDecision, build_quarantine_record, load_policy, resolve_trust_and_decision
 from workflow_audit import audit_workflows
 
 DEFAULT_POLICY = Path(__file__).resolve().parent / "policy.default.yml"
@@ -181,15 +181,25 @@ def _cmd_scan_payload(args: argparse.Namespace) -> int:
         cls_text = "\n".join(line for f in extracted.fields for line in (f.normalized_text, *f.hidden_comments))
         scan = apply_classifier(scan, cls_text, cls_cfg)
         score, verdict, rule_ids = scan.score, scan.verdict, scan.rule_ids
-        owner, repo = _split_repo(repo_slug)
-        gate = resolve_trust_and_decision(
-            actors=extracted.actors,
-            has_unattributed_feed=extracted.has_unattributed_feed,
-            scan=scan,
-            policy=policy,
-            owner=owner,
-            repo=repo,
-        )
+        if not repo_slug:
+            gate = GateDecision(
+                trust_tier="external_data_feed",
+                decision="quarantine",
+                actor_tiers={},
+                verdict=scan.verdict,
+                score=scan.score,
+                rule_ids=scan.rule_ids,
+            )
+        else:
+            owner, repo = _split_repo(repo_slug)
+            gate = resolve_trust_and_decision(
+                actors=extracted.actors,
+                has_unattributed_feed=extracted.has_unattributed_feed,
+                scan=scan,
+                policy=policy,
+                owner=owner,
+                repo=repo,
+            )
         if sanitized_path is not None and (mode == "audit" or gate.decision != "quarantine"):
             sanitized_path.parent.mkdir(parents=True, exist_ok=True)
             sanitized_path.write_text("\n\n".join(f.enveloped_text for f in extracted.fields) + "\n", encoding="utf-8")
