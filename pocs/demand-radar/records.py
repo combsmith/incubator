@@ -1,17 +1,126 @@
 """Loading the current opportunity records for the reporting stages
-(export_dashboard.py, rank_starter_list.py), and stamping their first_seen date."""
+(export_dashboard.py, rank_starter_list.py, promotion_queue.py, promote.py),
+decay timestamps (recheck_by), community normalization, MobileAction label
+merging, and atomic JSONL upserts."""
 
 import json
 import os
+from datetime import date, timedelta
+
+RECHECK_DAYS = {
+    "stale": 14,
+    "low-quality": 14,
+    "disruption": 21,
+    "nascent": 30,
+    "thin": 30,
+    "absent-in-store": 45,
+    "served": 45,
+}
+COMMUNITY_THRESHOLDS = {  # (corroborate_at, too_thin_below) — units differ wildly by source
+    "youtube": (50_000, 2_000),
+    "hackernews": (300, 50),
+    "stackexchange": (25, 3),
+    "reddit": (10, 2),
+}
 
 
 def _read(path):
     with open(path, encoding="utf-8") as f:
-        return [json.loads(line) for line in f]
+        return [json.loads(line) for line in f if line.strip()]
 
 
 def _key(rec):
     return rec.get("industry"), rec.get("canonical_query")
+
+
+def _parse_iso_date(value):
+    if isinstance(value, date):
+        return value
+    if not value or not isinstance(value, str):
+        return None
+    try:
+        return date.fromisoformat(value[:10])
+    except ValueError:
+        return None
+
+
+def compute_recheck_by(captured_iso, gap_type, disruption=False):
+    """Compute ISO YYYY-MM-DD expiry date from capture date, gap_type, and disruption flag."""
+    base = _parse_iso_date(captured_iso)
+    if base is None:
+        return None
+    days = RECHECK_DAYS.get(gap_type, 30)
+    if disruption:
+        days = min(days, RECHECK_DAYS["disruption"])
+    return (base + timedelta(days=days)).isoformat()
+
+
+def is_expired(rec, today):
+    """Return True when a record has a recheck_by date strictly before `today`."""
+    rb = _parse_iso_date(rec.get("recheck_by"))
+    ref = _parse_iso_date(today)
+    if rb is None or ref is None:
+        return False
+    return rb < ref
+
+
+def normalize_community(mentions, source):
+    """Map raw per-source community mentions to a 0.0..1.0 corroboration score (3 decimals).
+
+    Piecewise-linear anchors from COMMUNITY_THRESHOLDS:
+      <= 0 -> 0.0, thin -> 0.35, corroborate -> 0.70, >= 10 * corroborate -> 1.0.
+    Returns None when `mentions` is missing or non-numeric.
+    """
+    if mentions is None or isinstance(mentions, bool) or not isinstance(mentions, (int, float)):
+        return None
+    if mentions <= 0:
+        return 0.0
+    corr, thin = COMMUNITY_THRESHOLDS.get(source, (300, 50))
+    top = 10 * corr
+    if mentions < thin:
+        score = 0.35 * (mentions / thin)
+    elif mentions < corr:
+        score = 0.35 + 0.35 * ((mentions - thin) / (corr - thin))
+    elif mentions < top:
+        score = 0.70 + 0.30 * ((mentions - corr) / (top - corr))
+    else:
+        score = 1.0
+    return round(min(1.0, max(0.0, score)), 3)
+
+
+def load_labels(here):
+    """Load lowercase-keyword -> MobileAction label dict from labels/mobileaction-labels.json."""
+    path = os.path.join(here, "labels", "mobileaction-labels.json")
+    if not os.path.exists(path):
+        return {}
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+    return {lab["keyword"].lower(): lab for lab in data.get("labels", []) if lab.get("keyword")}
+
+
+def apply_mobileaction_label(rec, labels):
+    """Populate demand.app_store_volume from a matching MobileAction label (FR-7)."""
+    if not labels:
+        return rec
+    kw = (rec.get("canonical_query") or "").lower()
+    lab = labels.get(kw)
+    if lab is None:
+        return rec
+    demand = dict(rec.get("demand") or {})
+    demand["app_store_volume"] = lab.get("volume")
+    return {**rec, "demand": demand}
+
+
+def _ensure_recheck_by(rec):
+    if rec.get("recheck_by"):
+        return rec
+    captured = rec.get("captured_at") or rec.get("first_seen")
+    gap_type = (rec.get("gap") or {}).get("gap_type")
+    disruption = bool((rec.get("supply") or {}).get("disruption"))
+    rb = compute_recheck_by(captured, gap_type, disruption=disruption)
+    if rb is None:
+        return rec
+    return {**rec, "recheck_by": rb}
 
 
 def merge(base, enriched):
@@ -38,22 +147,65 @@ def merge(base, enriched):
 
 
 def load_current(here):
-    """Every record scored so far, each in its most enriched form.
+    """Every record scored so far, each in its most enriched form, with recheck_by backfilled
+    and MobileAction volume labels merged into demand.app_store_volume (FR-5, FR-7).
 
     output/records.jsonl is appended to by every supply batch; output/records.enriched.jsonl
     is a full rewrite from the last *successful* enrichment. Reading only the enriched file
     would hide records appended after an enrichment that failed or was skipped, so start from
     the base file and overlay the enriched copy of each record that has one."""
-    return merge(
+    rows = merge(
         os.path.join(here, "output", "records.jsonl"),
         os.path.join(here, "output", "records.enriched.jsonl"),
     )
+    labels = load_labels(here)
+    return [apply_mobileaction_label(_ensure_recheck_by(r), labels) for r in rows]
 
 
 def first_seen(rec):
     """The date a record entered the board: its stamp, else the day it was scored (extract
     never re-scores, so captured_at is the first sighting for records older than the stamp)."""
     return rec.get("first_seen") or (rec.get("captured_at") or "")[:10] or None
+
+
+def write_jsonl_atomic(path, rows):
+    """Atomically write JSONL rows via a sibling .tmp file and os.replace."""
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        for r in rows:
+            f.write(json.dumps(r) + "\n")
+    os.replace(tmp, path)
+
+
+def upsert_jsonl(path, new_rows):
+    """Replace existing (industry, canonical_query) rows in `path` atomically, appending new ones.
+
+    Preserves each existing row's original `first_seen` date when a re-scored row arrives.
+    """
+    existing = _read(path) if os.path.exists(path) else []
+    replacements = {_key(r): r for r in new_rows}
+    out = []
+    seen = set()
+    for row in existing:
+        k = _key(row)
+        if k in replacements:
+            updated = dict(replacements[k])
+            if row.get("first_seen"):
+                updated["first_seen"] = row["first_seen"]
+            out.append(updated)
+            seen.add(k)
+        else:
+            out.append(row)
+    for row in new_rows:
+        k = _key(row)
+        if k not in seen:
+            out.append(row)
+            seen.add(k)
+    write_jsonl_atomic(path, out)
+    return len(new_rows)
 
 
 def stamp_first_seen(path, today):
@@ -68,9 +220,5 @@ def stamp_first_seen(path, today):
             r["first_seen"] = first_seen(r) or today.isoformat()
             n += 1
     if n:
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            for r in rows:
-                f.write(json.dumps(r) + "\n")
-        os.replace(tmp, path)
+        write_jsonl_atomic(path, rows)
     return n

@@ -24,6 +24,7 @@ import deep_dive
 import select_priority
 from errors import StageError
 from patterns import slug
+from records import is_expired, load_current
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # Fixed data locations (never taken from argv — see extract.py); tests pass paths directly.
@@ -164,6 +165,15 @@ def pick_priority(slice_path=SLICE_PATH, broad_path=BROAD_PATH, out_path=WEEKLY_
 def priority_keys(path=WEEKLY_PATH):
     """(vertical, keyword) of this week's supply set — the enrich stage's `only` filter."""
     return {(r.get("vertical"), r.get("keyword")) for r in _read_jsonl(path)}
+
+
+def select_expired_recheck(today, max_n=20, here=HERE):
+    """Return up to `max_n` expired records ordered oldest `recheck_by` first (PRD FR-5)."""
+    if max_n <= 0:
+        return []
+    expired = [r for r in load_current(here) if is_expired(r, today)]
+    expired.sort(key=lambda r: (r.get("recheck_by") or "", r.get("industry") or "", r.get("canonical_query") or ""))
+    return expired[:max_n]
 
 
 def deep_dives(n=3, rate=18, data_path=DATA_PATH, written=None):

@@ -128,22 +128,25 @@ _perms() {
   done
 }
 
-@test "the staged site serves the board under /demand-radar/ with a forwarding root page" {
+@test "the staged site serves the board under /demand-radar/ with the funnel hub root page" {
   stage="$(_step_block refresh "Stage the dashboard for GitHub Pages")"
   printf '%s\n' "$stage" | grep -qE 'cp pocs/demand-radar/dashboard\.html _site/demand-radar/index\.html'
-  printf '%s\n' "$stage" | grep -qE 'url=demand-radar/'
+  printf '%s\n' "$stage" | grep -qF 'python3 pocs/demand-radar/build_hub.py --out _site/index.html'
+  grep -qF 'href="demand-radar/"' "${BATS_TEST_DIRNAME}/../pocs/demand-radar/build_hub.py"
   upload="$(_step_block refresh "Upload Pages artifact")"
   printf '%s\n' "$upload" | grep -qE '^          path: _site$'
 }
 
 @test "the staged site includes robots.txt, sitemap.xml, and root GA4 loader" {
   stage="$(_step_block refresh "Stage the dashboard for GitHub Pages")"
+  hub="${BATS_TEST_DIRNAME}/../pocs/demand-radar/build_hub.py"
   printf '%s\n' "$stage" | grep -qF '_site/robots.txt'
   printf '%s\n' "$stage" | grep -qF 'Sitemap: https://incubator.combsmith.com/sitemap.xml'
   printf '%s\n' "$stage" | grep -qF '_site/sitemap.xml'
+  printf '%s\n' "$stage" | grep -qF '<loc>https://incubator.combsmith.com/</loc>'
   printf '%s\n' "$stage" | grep -qF '<loc>https://incubator.combsmith.com/demand-radar/</loc>'
-  printf '%s\n' "$stage" | grep -qF 'https://www.googletagmanager.com/gtag/js?id=G-RKM2V4WQ9D'
-  printf '%s\n' "$stage" | grep -qF 'send_page_view'
+  grep -qF 'https://www.googletagmanager.com/gtag/js?id=G-RKM2V4WQ9D' "$hub"
+  grep -qF 'send_page_view' "$hub"
 }
 
 # ── action pinning ──────────────────────────────────────────────────────────────
@@ -202,9 +205,11 @@ _perms() {
 @test "the digest and deep-dive briefs ship in the artifact and on the Pages site" {
   upload="$(_step_block refresh "Upload data + built dashboard")"
   printf '%s\n' "$upload" | grep -qE 'pocs/demand-radar/output/weekly-digest\.md'
+  printf '%s\n' "$upload" | grep -qE 'pocs/demand-radar/output/promotion-queue\.md'
   printf '%s\n' "$upload" | grep -qE 'pocs/demand-radar/output/deepdive/'
   stage="$(_step_block refresh "Stage the dashboard for GitHub Pages")"
   printf '%s\n' "$stage" | grep -qE 'weekly-digest\.md _site/demand-radar/output/'
+  printf '%s\n' "$stage" | grep -qE 'promotion-queue\.md _site/demand-radar/output/'
   printf '%s\n' "$stage" | grep -qE '_site/demand-radar/output/deepdive/'
 }
 

@@ -29,8 +29,10 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import UTC, datetime
 
 from errors import StageError, run_cli
+from records import COMMUNITY_THRESHOLDS, normalize_community
 from records import merge as merge_records
 
 UA = "DemandRadar-spike/0.4 (+combsmith/incubator; research)"
@@ -107,12 +109,7 @@ SITE_MAP = {
     "pets": "pets",
     "travel": "travel",
 }
-THRESHOLDS = {  # (corroborate_at, too_thin_below) — units differ wildly by source
-    "youtube": (50_000, 2_000),  # summed views of RELEVANT top videos (real demand)
-    "hackernews": (300, 50),
-    "stackexchange": (25, 3),
-    "reddit": (10, 2),
-}
+THRESHOLDS = COMMUNITY_THRESHOLDS  # (corroborate_at, too_thin_below) — units differ wildly by source
 # per-source daily budgets (respect free quotas)
 BUDGET = {"youtube": 90, "stackexchange": 280, "hackernews": 10_000, "reddit": 900}
 
@@ -286,11 +283,47 @@ def default_source():
     return os.environ.get("DR_COMMUNITY_SOURCE", "")
 
 
+def _load_records_preserving_prior(inp, out, only):
+    if only is not None:
+        return merge_records(inp, out)
+    if os.path.exists(out):
+        try:
+            return merge_records(inp, out)
+        except (OSError, json.JSONDecodeError):
+            pass
+    with open(inp, encoding="utf-8") as f:
+        return [json.loads(line) for line in f if line.strip()]
+
+
+def _stamp_enrichment(record, cm, collected_at):
+    enriched = dict(cm)
+    enriched["collected_at"] = collected_at
+    norm = normalize_community(enriched.get("mentions"), enriched.get("source"))
+    if norm is not None:
+        enriched["corroboration_score"] = norm
+    if not isinstance(record.get("demand"), dict):
+        record["demand"] = {}
+    record["demand"]["community_metric"] = enriched
+    if enriched.get("mentions") is not None and enriched.get("source") != "none":
+        prov = list(record.get("provenance") or [])
+        prov.append(
+            {
+                "mechanism": "community-sizing",
+                "source": enriched.get("source"),
+                "query": enriched.get("query", record.get("canonical_query")),
+                "collected_at": collected_at,
+            }
+        )
+        record["provenance"] = prov
+    return enriched
+
+
 def run(inp=IN_PATH, out=OUT_PATH, source="", max_n=300, sleep=0.25, only=None):
-    """Enrich the top survivors. `only` (a set of (industry, canonical_query)) narrows the
-    targets to one slice — the weekly preset's new keywords — and then starts from the
-    current enriched copy of every record, so metrics from earlier runs are kept rather
-    than rewritten as empty."""
+    """Enrich the top survivors while preserving earlier enrichment on untouched records (FR-1c).
+
+    `only` (a set of (industry, canonical_query)) narrows the targets to one slice — the weekly
+    preset's new keywords. Prior enriched rows are merged when `out` holds valid JSONL.
+    """
     # A forced source that cannot work would otherwise "succeed" with every target written
     # as source "none" — fail up front instead. (Auto-routing still just skips youtube.)
     if source and source not in BUDGET:
@@ -301,11 +334,7 @@ def run(inp=IN_PATH, out=OUT_PATH, source="", max_n=300, sleep=0.25, only=None):
     has_youtube_key = bool(os.environ.get("YOUTUBE_API_KEY"))
     if source == "youtube" and not has_youtube_key:
         raise StageError("Error: --source youtube requires YOUTUBE_API_KEY. Aborting instead of falling back.")
-    if only is None:
-        with open(inp, encoding="utf-8") as f:
-            records = [json.loads(line) for line in f]
-    else:
-        records = merge_records(inp, out)
+    records = _load_records_preserving_prior(inp, out, only)
     survivors = [r for r in records if not r.get("verdict_heuristic", "").startswith("REJECT")]
     if only is not None:
         survivors = [r for r in survivors if (r.get("industry"), r.get("canonical_query")) in only]
@@ -333,11 +362,10 @@ def run(inp=IN_PATH, out=OUT_PATH, source="", max_n=300, sleep=0.25, only=None):
         dead.add("youtube")
         print("  ~ YOUTUBE_API_KEY not set; skipping youtube source", file=sys.stderr)
     changed = []
+    collected_at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     for i, r in enumerate(targets):
-        cm = fetch_for(r, source or None, budget_left, rtoken, dead)
-        if not isinstance(r.get("demand"), dict):
-            r["demand"] = {}
-        r["demand"]["community_metric"] = cm
+        raw_cm = fetch_for(r, source or None, budget_left, rtoken, dead)
+        cm = _stamp_enrichment(r, raw_cm, collected_at)
         nv, note = recompute(r, cm)
         old_verdict = r.get("verdict_heuristic")
         if nv != old_verdict:

@@ -36,7 +36,7 @@ import argparse
 import os
 import sys
 import traceback
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import broad_pass
 import digest
@@ -44,6 +44,8 @@ import enrich_community
 import export_dashboard
 import extract
 import generate_keywords
+import oss_signals
+import promotion_queue
 import rank_starter_list
 import records
 import resented_giants
@@ -62,7 +64,7 @@ RESENTED_SLEEP = 4.5
 
 
 def _today():
-    return datetime.now(timezone.utc).date()
+    return datetime.now(UTC).date()
 
 
 def run(label, fn, fatal):
@@ -126,6 +128,14 @@ def weekly_stages(stage, a, today, info, dives):
         lambda: extract.run(keywords_path=weekly.WEEKLY_PATH, workers=2, rate=a.rate, max_n=a.max),
         fatal=False,
     )
+    if a.recheck_max > 0:
+        expired = weekly.select_expired_recheck(today, max_n=a.recheck_max)
+        if expired:
+            stage(
+                "recheck expired (iTunes)",
+                lambda: extract.recheck(expired, workers=2, rate=a.rate),
+                fatal=False,
+            )
     stage("stamp first_seen", lambda: records.stamp_first_seen(extract.OUT_PATH, today), fatal=True)
     stage(
         "community enrich (slice)",
@@ -156,9 +166,13 @@ def main():
     ap.add_argument("--engine", default="ddg", choices=list(broad_pass.ENGINES), help="broad autocomplete engine")
     ap.add_argument("--deep-dives", type=int, default=3, help="weekly: briefs for the top N new entries")
     ap.add_argument("--resented-max", type=int, default=40, help="weekly: newly proven leaders scanned per run")
+    ap.add_argument("--recheck-max", type=int, default=20, help="weekly: expired records re-scored per run (0 = off)")
+    ap.add_argument("--include-oss", action="store_true", default=False, help="also collect OSS ecosystem signals")
     a = ap.parse_args()
-    if a.max < 0 or a.per_vertical < 0 or a.rate <= 0 or a.deep_dives < 0 or a.resented_max < 0:
-        ap.error("--max, --per-vertical, --deep-dives and --resented-max must be >= 0, and --rate must be > 0")
+    if a.max < 0 or a.per_vertical < 0 or a.rate <= 0 or a.deep_dives < 0 or a.resented_max < 0 or a.recheck_max < 0:
+        ap.error(
+            "--max, --per-vertical, --deep-dives, --resented-max and --recheck-max must be >= 0, and --rate must be > 0"
+        )
 
     degraded = []  # non-fatal stages that failed — the run ships but must NOT report clean success
 
@@ -192,10 +206,14 @@ def main():
         if a.preset == "full":
             stage("resented-giant scan", resented_giants.run, fatal=False)
 
+    if a.include_oss and a.preset != "export":
+        stage("oss ecosystem signals", oss_signals.run, fatal=False)
+
     stage("export dashboard data", export_dashboard.main, fatal=True)
     # Refresh the ranked starter list too — it's an uploaded deliverable, so exporting the
     # dashboard data without re-ranking would ship a stale starter-list.md.
     stage("rank starter list", rank_starter_list.main, fatal=True)
+    stage("promotion queue", promotion_queue.main, fatal=True)
     if a.preset == "weekly":
         info.update(
             week=weekly.iso_week(today),

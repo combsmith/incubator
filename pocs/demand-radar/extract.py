@@ -29,9 +29,10 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
-from errors import StageError, run_cli
+from errors import StageError, ThrottleError, run_cli
+from records import compute_recheck_by, upsert_jsonl
 
 ITUNES_SEARCH = "https://itunes.apple.com/search"
 UA = "DemandRadar-spike/0.4 (+combsmith/incubator; research)"
@@ -49,8 +50,43 @@ STOP = {"app", "apps", "the", "for", "best", "free", "pro", "plus", "with", "you
 RELEVANCE_THRESHOLD = 0.6
 
 
+# Cross-domain App Store genres that should not satisfy a vertical unless the query asks for them.
+INCOMPATIBLE_GENRES = {
+    "mental-wellness": ("utilities", "finance", "shopping", "food & drink", "navigation", "sports", "developer tools"),
+    "faith-spiritual": ("utilities", "finance", "shopping", "food & drink", "navigation", "sports", "developer tools"),
+    "finance-money": ("health & fitness", "food & drink", "sports", "photo & video", "games", "music"),
+    "finance-personal": ("health & fitness", "food & drink", "sports", "photo & video", "games", "music"),
+    "collectors-hobbies": ("finance", "health & fitness", "food & drink", "navigation", "medical"),
+    "tabletop-ttrpg": ("sports", "finance", "health & fitness", "food & drink", "navigation", "medical", "shopping"),
+    "gaming-companions": ("sports", "finance", "health & fitness", "food & drink", "navigation", "medical", "shopping"),
+    "music-audio": ("finance", "health & fitness", "food & drink", "navigation", "medical", "sports"),
+    "pets-animals": ("finance", "developer tools", "music", "photo & video"),
+    "pets": ("finance", "developer tools", "music", "photo & video"),
+}
+GENRE_EXCEPTIONS = {
+    "utilities": {"calculator", "calc", "converter", "timer", "scanner", "widget"},
+    "finance": {"budget", "expense", "finance", "money", "tax", "invoice", "ledger", "price", "cost"},
+    "health & fitness": {"health", "fitness", "workout", "calorie", "sleep", "meditation", "breath", "step"},
+    "food & drink": {"food", "meal", "recipe", "cook", "diet", "calorie", "grocery", "sourdough"},
+    "entertainment": {"ticket", "tickets", "movie", "music", "stream", "show", "event", "concert"},
+    "sports": {"sport", "dive", "scuba", "golf", "tennis", "swim", "bike", "hike"},
+}
+CALC_ALLOWED_VERTICALS = {
+    "everyday-utilities",
+    "finance-money",
+    "finance-personal",
+    "student-education",
+    "student-tools",
+    "productivity-work",
+    "small-business",
+    "home-diy",
+}
+_TICKETING_WORDS = {"ticket", "tickets", "seat", "concert", "stubhub", "ticketmaster"}
+_last_throttled = threading.local()
+
+
 def _now():
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 # --- global rate limiter (Apple Search API ~20-30/min; over that => throttle+empty) ---
@@ -70,6 +106,8 @@ def pace():
 
 
 def fetch(term, country="us", limit=20, entity="software", retries=4):
+    _last_throttled.value = False
+    _last_throttled.code = None
     params = urllib.parse.urlencode({"term": term, "country": country, "entity": entity, "limit": limit})
     url = f"{ITUNES_SEARCH}?{params}"
     for attempt in range(retries):
@@ -79,12 +117,22 @@ def fetch(term, country="us", limit=20, entity="software", retries=4):
                 return json.loads(resp.read().decode("utf-8")).get("results", []), True
         except Exception as e:  # noqa: BLE001 — network blip: backoff and retry
             # 403/429 is Apple's throttle/ban, not a blip: retrying only sends more requests
-            # into an active ban. Fail this keyword now and let the batch breaker count it.
+            # into an active ban. Fail this keyword now and let the runner abort immediately.
             banned = isinstance(e, urllib.error.HTTPError) and e.code in (403, 429)
-            if banned or attempt == retries - 1:
+            if banned:
+                _last_throttled.value = True
+                _last_throttled.code = e.code
+                return [], False
+            if attempt == retries - 1:
                 return [], False
             time.sleep(2.0 * (attempt + 1) + _jitter.random())
     return [], False
+
+
+def fetch_result(term, country="us", limit=20, entity="software", retries=4):
+    """Fetch wrapper returning (results, ok, throttled) for callers that inspect throttle state."""
+    results, ok = fetch(term, country=country, limit=limit, entity=entity, retries=retries)
+    return results, ok, bool(getattr(_last_throttled, "value", False))
 
 
 def days_since(iso):
@@ -120,9 +168,54 @@ def is_relevant(term, app):
     return relevance_score(term, app) >= RELEVANCE_THRESHOLD
 
 
-def analyze(term, results, discovery_channel=None):
+def _genre_allowed_by_query(genre, query_words):
+    exc = GENRE_EXCEPTIONS.get(genre)
+    return bool(exc and (query_words & exc))
+
+
+def genre_compatible(vertical, term, app):
+    """Reject clear cross-domain App Store genre collisions while preserving legacy records.
+
+    Missing/empty primaryGenreName/genre always returns True for backward compatibility.
+    """
+    genre = (app.get("primaryGenreName") or app.get("genre") or "").strip().lower()
+    if not genre:
+        return True
+    query_words = _word_set(term)
+    name_words = _word_set(app.get("trackName") or app.get("app"))
+    if genre == "utilities" and "calculator" in name_words and vertical not in CALC_ALLOWED_VERTICALS:
+        return bool(query_words & {"calc", "calculator"})
+    if (
+        vertical in ("tabletop-ttrpg", "gaming-companions")
+        and genre == "entertainment"
+        and (name_words & _TICKETING_WORDS)
+        and not _genre_allowed_by_query(genre, query_words)
+    ):
+        return False
+    blocked = INCOMPATIBLE_GENRES.get(vertical or "", ())
+    if genre in blocked and not _genre_allowed_by_query(genre, query_words):
+        return False
+    return True
+
+
+def _top_app_entry(app):
+    entry = {
+        "app": app.get("trackName"),
+        "seller": app.get("sellerName"),
+        "id": app.get("trackId"),
+        "rating": app.get("averageUserRating"),
+        "rating_count": app.get("userRatingCount"),
+        "last_updated_days": days_since(app.get("currentVersionReleaseDate")),
+        "price": app.get("formattedPrice"),
+    }
+    if app.get("primaryGenreName"):
+        entry["genre"] = app["primaryGenreName"]
+    return entry
+
+
+def analyze(term, results, discovery_channel=None, vertical=None):
     top = results[:TOP_N]
-    relevant = [a for a in top if is_relevant(term, a)]
+    relevant = [a for a in top if is_relevant(term, a) and genre_compatible(vertical, term, a)]
     credible = [a for a in relevant if (a.get("userRatingCount") or 0) >= CREDIBLE_MIN_RATINGS]
     rs = [a.get("averageUserRating") or 0 for a in credible]
     br = round(max(rs), 2) if rs else None
@@ -196,18 +289,7 @@ def analyze(term, results, discovery_channel=None):
         "disruption": disruption,
         "supply_confidence": supply_confidence,
         "verdict": verdict,
-        "top_apps": [
-            {
-                "app": a.get("trackName"),
-                "seller": a.get("sellerName"),
-                "id": a.get("trackId"),
-                "rating": a.get("averageUserRating"),
-                "rating_count": a.get("userRatingCount"),
-                "last_updated_days": days_since(a.get("currentVersionReleaseDate")),
-                "price": a.get("formattedPrice"),
-            }
-            for a in top
-        ],
+        "top_apps": [_top_app_entry(a) for a in top],
     }
 
 
@@ -223,6 +305,7 @@ def to_record(group, term, signal, captured_at):
         # the day this opportunity first entered the records (extract never re-scores, so
         # this is set once); the board's "New this week" filter keys on it
         "first_seen": captured_at[:10],
+        "recheck_by": compute_recheck_by(captured_at, signal["gap_type"], disruption=signal["disruption"]),
         "gap": {"gap_type": signal["gap_type"]},
         "demand": {
             "app_store_volume": None,
@@ -296,6 +379,110 @@ def load_groups_json(path):
     return recs, cfg.get("store", "us")
 
 
+def _record_failure(counts, abort, is_throttle, code, throttle_info):
+    counts["fail"] += 1
+    if is_throttle and not abort.is_set():
+        throttle_info["hit"] = True
+        throttle_info["code"] = code
+        abort.set()
+        print(
+            f"  ~~ throttle breaker (HTTP {code}): ABORTING batch immediately; "
+            f"{counts['ok']} scored this batch, pending preserved for next cooldown ~~",
+            flush=True,
+        )
+    elif counts["consec"] >= 15 and not abort.is_set():
+        abort.set()
+        print(
+            f"  ~~ breaker: ABORTING batch after {counts['fail']} fails (15 consecutive); "
+            f"{counts['ok']} scored this batch, pending preserved for next cooldown ~~",
+            flush=True,
+        )
+
+
+def _execute_batch(pending, workers, limit, country, captured_at, write_fn):
+    lock = threading.Lock()
+    counts = {"ok": 0, "fail": 0, "n": 0, "consec": 0}
+    abort = threading.Event()
+    throttle_info = {"hit": False, "code": None}
+
+    def work(kw):
+        if abort.is_set():
+            return False
+        pace()
+        _last_throttled.value = False
+        _last_throttled.code = None
+        try:
+            results, ok = fetch(kw["keyword"], country=country, limit=limit)
+            is_throttle = bool(getattr(_last_throttled, "value", False))
+            code = getattr(_last_throttled, "code", None)
+        except ThrottleError as e:
+            results, ok, is_throttle, code = [], False, True, str(e)
+        with lock:
+            counts["n"] += 1
+            counts["consec"] = 0 if ok else counts["consec"] + 1
+            if not ok:
+                _record_failure(counts, abort, is_throttle, code, throttle_info)
+                return False
+            sig = analyze(
+                kw["keyword"],
+                results,
+                discovery_channel=kw.get("discovery_channel"),
+                vertical=kw.get("name"),
+            )
+            rec = to_record(kw, kw["keyword"], sig, captured_at)
+            write_fn(rec)
+            counts["ok"] += 1
+            if counts["ok"] % 100 == 0:
+                print(f"  {counts['ok']} scored / {counts['fail']} fail  ({kw['keyword']})", flush=True)
+        return True
+
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        # Read every result: an exception inside work() must fail the stage, not vanish
+        # with its future and leave records silently unwritten.
+        for fut in as_completed([ex.submit(work, k) for k in pending]):
+            fut.result()
+    return counts, abort.is_set(), throttle_info
+
+
+def _raise_if_aborted(aborted, counts, throttle_info):
+    if not aborted:
+        return
+    if throttle_info["hit"]:
+        raise ThrottleError(
+            f"iTunes throttle (HTTP {throttle_info['code']}): batch aborted immediately after "
+            f"{counts['fail']} failed fetch(es) ({counts['ok']} scored; the rest stay pending for a later run)"
+        )
+    raise StageError(
+        f"iTunes fetches kept failing (throttle/ban or network outage): batch aborted after "
+        f"{counts['fail']} failed fetches ({counts['ok']} scored; the rest stay pending for a later run)"
+    )
+
+
+def recheck(targets, out_path=OUT_PATH, workers=2, limit=20, rate=18.0, country="us"):
+    """Re-score an explicit list of expired records and atomically upsert them into out_path."""
+    _min_interval[0] = 60.0 / max(1.0, rate)
+    pending = [
+        {
+            "name": r["industry"],
+            "keyword": r["canonical_query"],
+            "discovery_channel": r.get("discovery_channel"),
+            "vertical_dynamics": r.get("vertical_dynamics"),
+        }
+        for r in targets
+        if r.get("industry") and r.get("canonical_query")
+    ]
+    if not pending:
+        return {"ok": 0, "fail": 0, "n": 0, "consec": 0}
+    captured_at = _now().strftime("%Y-%m-%dT%H:%M:%SZ")
+    rescored = []
+    counts, aborted, throttle_info = _execute_batch(pending, workers, limit, country, captured_at, rescored.append)
+    if rescored:
+        upsert_jsonl(out_path, rescored)
+    _raise_if_aborted(aborted, counts, throttle_info)
+    print(f"RECHECK DONE. refreshed {counts['ok']} records ({counts['fail']} failed) -> {out_path}", flush=True)
+    return counts
+
+
 def run(
     keywords_path=None,
     config_path=GROUPS_PATH,
@@ -339,53 +526,14 @@ def run(
     captured_at = _now().strftime("%Y-%m-%dT%H:%M:%SZ")
     print(f"total={len(kwrecs)} done={len(done)} pending={len(pending)} workers={workers}", flush=True)
 
-    lock = threading.Lock()
-    counts = {"ok": 0, "fail": 0, "n": 0}
-    abort = threading.Event()  # set on a 403-storm → bail the batch fast (ban is active)
-
     with open(out_path, "a", encoding="utf-8") as out_f:
 
-        def work(kw):
-            if abort.is_set():
-                return False
-            pace()  # global rate limit — stay under Apple's throttle
-            results, ok = fetch(kw["keyword"], country=country, limit=limit)
-            with lock:
-                counts["n"] += 1
-                counts["consec"] = 0 if ok else counts.get("consec", 0) + 1
-                if not ok:
-                    # throttled/failed fetch: DO NOT write (avoids false 'absent'); pending preserved
-                    counts["fail"] += 1
-                    if counts["consec"] >= 15 and not abort.is_set():
-                        abort.set()
-                        print(
-                            f"  ~~ breaker: ABORTING batch after {counts['fail']} fails (15 consecutive); "
-                            f"{counts['ok']} scored this batch, pending preserved for next cooldown ~~",
-                            flush=True,
-                        )
-                    return False
-                sig = analyze(kw["keyword"], results, discovery_channel=kw.get("discovery_channel"))
-                rec = to_record(kw, kw["keyword"], sig, captured_at)
-                out_f.write(json.dumps(rec) + "\n")
-                out_f.flush()
-                counts["ok"] += 1
-                if counts["ok"] % 100 == 0:
-                    print(f"  {counts['ok']} scored / {counts['fail']} fail  ({kw['keyword']})", flush=True)
-            return True
+        def write_row(rec):
+            out_f.write(json.dumps(rec) + "\n")
+            out_f.flush()
 
-        with ThreadPoolExecutor(max_workers=workers) as ex:
-            # Read every result: an exception inside work() must fail the stage, not vanish
-            # with its future and leave records silently unwritten.
-            for fut in as_completed([ex.submit(work, k) for k in pending]):
-                fut.result()
-    if abort.is_set():
-        # Per-keyword failures are routine (they stay pending); a tripped breaker means the
-        # run was cut short, so report the stage as failed rather than printing DONE. The
-        # breaker counts consecutive failures of any kind, so don't claim a cause.
-        raise StageError(
-            f"iTunes fetches kept failing (throttle/ban or network outage): batch aborted after "
-            f"{counts['fail']} failed fetches ({counts['ok']} scored; the rest stay pending for a later run)"
-        )
+        counts, aborted, throttle_info = _execute_batch(pending, workers, limit, country, captured_at, write_row)
+    _raise_if_aborted(aborted, counts, throttle_info)
     print(
         f"DONE. wrote {counts['ok']} records ({counts['fail']} failed fetches left pending) -> {out_path}", flush=True
     )

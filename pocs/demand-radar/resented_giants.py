@@ -18,9 +18,11 @@ import argparse
 import json
 import os
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
+from errors import ThrottleError
 from patterns import cat_pattern
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -93,6 +95,13 @@ SWITCH = ("pricing", "ads", "enshittification")  # the gripes that actually driv
 CAT_RE = {c: cat_pattern(kws) for c, kws in CATS.items()}
 
 
+def _write_json_atomic(path, data):
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f)
+    os.replace(tmp, path)
+
+
 def get(url):
     return urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": UA}), timeout=15).read()
 
@@ -124,7 +133,9 @@ def fetch_low_reviews(tid):
             r = json.loads(
                 get(f"https://itunes.apple.com/us/rss/customerreviews/page={page}/id={tid}/sortBy=mostRecent/json")
             )
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            if isinstance(exc, urllib.error.HTTPError) and exc.code in (403, 429):
+                raise ThrottleError(f"iTunes reviews throttled (HTTP {exc.code}) for track id {tid}") from exc
             if page == 1:
                 return None
             break
@@ -206,7 +217,13 @@ def run(inp=IN_PATH, out_path=OUT_PATH, min_market=8000, max_n=0, sleep=2.2):
         L = leaders[k]
         try:
             tid = L["id"] or resolve_id(L["app"])
-        except Exception:  # noqa: BLE001 — lookup failed (timeout/throttle): retry on a later run
+        except ThrottleError:
+            _write_json_atomic(out_path, out)
+            raise
+        except Exception as e:  # noqa: BLE001 — lookup failed (timeout/throttle): retry on a later run
+            if isinstance(e, urllib.error.HTTPError) and e.code in (403, 429):
+                _write_json_atomic(out_path, out)
+                raise ThrottleError(f"iTunes lookup throttled (HTTP {e.code}) for {L['app']!r}") from e
             out[k] = {**L, "resented": False, "note": UNFETCHED}
             unfetched += 1
             time.sleep(sleep)
@@ -215,7 +232,11 @@ def run(inp=IN_PATH, out_path=OUT_PATH, min_market=8000, max_n=0, sleep=2.2):
         if not tid:
             out[k] = {**L, "resented": False, "note": "no-id"}
             continue
-        reviews = fetch_low_reviews(tid)
+        try:
+            reviews = fetch_low_reviews(tid)
+        except ThrottleError:
+            _write_json_atomic(out_path, out)
+            raise
         time.sleep(sleep)
         if reviews is None:
             # Marked, not scored: "no sample" is not "not resented". The marker makes the
@@ -227,15 +248,13 @@ def run(inp=IN_PATH, out_path=OUT_PATH, min_market=8000, max_n=0, sleep=2.2):
         resented = L["market"] >= min_market and sc["switch_hits"] >= 4 and sc["resent_frac"] >= 0.25
         out[k] = {**L, "id": tid, **sc, "resented": resented}
         if (i + 1) % 10 == 0:
-            with open(out_path, "w", encoding="utf-8") as f:
-                json.dump(out, f)
+            _write_json_atomic(out_path, out)
             print(
                 f"  {i + 1}/{len(todo)}  (resented so far: {sum(1 for v in out.values() if v.get('resented'))})",
                 flush=True,
             )
 
-    with open(out_path, "w", encoding="utf-8") as f:
-        json.dump(out, f)
+    _write_json_atomic(out_path, out)
     rg = sorted(
         [v for v in out.values() if v.get("resented")], key=lambda v: -(v["resent_frac"] * (v["market"] ** 0.5))
     )

@@ -8,7 +8,7 @@ resentment scoring, relevance, wedges). These lock that behavior in.
     cd pocs/demand-radar && python -m pytest tests/ -q
 """
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import broad_pass
 import deep_dive
@@ -20,7 +20,7 @@ import resented_giants as rg
 
 
 def iso_days_ago(n):
-    return (datetime.now(timezone.utc) - timedelta(days=n)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return (datetime.now(UTC) - timedelta(days=n)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def app(name, rating=None, count=0, days=15, desc=""):

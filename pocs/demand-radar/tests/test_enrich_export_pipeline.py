@@ -1165,6 +1165,7 @@ class TestPipelineMain:
         monkeypatch.setattr(pipeline.resented_giants, "run", recorder("resented"))
         monkeypatch.setattr(pipeline.export_dashboard, "main", recorder("export"))
         monkeypatch.setattr(pipeline.rank_starter_list, "main", recorder("rank"))
+        monkeypatch.setattr(pipeline.promotion_queue, "main", recorder("queue"))
         monkeypatch.setattr(pipeline, "build_dashboard", recorder("build"))
         monkeypatch.delenv("DR_COMMUNITY_SOURCE", raising=False)
         return calls, fail
@@ -1179,6 +1180,7 @@ class TestPipelineMain:
             ("enrich", {"source": "", "max_n": 240}),
             ("export", {}),
             ("rank", {}),
+            ("queue", {}),
             ("build", {}),
         ]
         assert "pipeline complete" in capsys.readouterr().out
@@ -1197,6 +1199,7 @@ class TestPipelineMain:
             ("resented", {}),
             ("export", {}),
             ("rank", {}),
+            ("queue", {}),
             ("build", {}),
         ]
 
@@ -1204,7 +1207,7 @@ class TestPipelineMain:
         calls, _ = stages
         argv("--preset", "export")
         pipeline.main()
-        assert [name for name, _ in calls] == ["export", "rank", "build"]
+        assert [name for name, _ in calls] == ["export", "rank", "queue", "build"]
 
     def test_failed_network_stage_still_builds_but_exits_degraded(self, stages, argv, capsys):
         calls, fail = stages
@@ -1213,7 +1216,7 @@ class TestPipelineMain:
         with pytest.raises(SystemExit) as exc:
             pipeline.main()
         assert exc.value.code == 1
-        assert [name for name, _ in calls] == ["select", "extract", "enrich", "export", "rank", "build"]
+        assert [name for name, _ in calls] == ["select", "extract", "enrich", "export", "rank", "queue", "build"]
         assert "DEGRADED — 1 stage(s) failed: supply (iTunes)" in capsys.readouterr().err
 
     def test_failed_fatal_stage_stops_the_run(self, stages, argv):
