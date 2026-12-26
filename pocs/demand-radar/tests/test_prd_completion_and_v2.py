@@ -253,6 +253,14 @@ class TestDecayNormalizationAndLabels:
         assert rows[0]["first_seen"] == "2026-07-01"
         assert rows[0]["recheck_by"] == "2027-01-15"
 
+    def test_upsert_jsonl_legacy_row_keeps_captured_at_first_seen(self, tmp_path, write_jsonl):
+        legacy = {**make_record("old kw", industry="pets"), "captured_at": "2026-07-22T10:00:00Z"}
+        legacy.pop("first_seen", None)
+        path = write_jsonl(tmp_path / "records.jsonl", [legacy])
+        new = {**make_record("old kw", industry="pets"), "first_seen": "2026-12-26"}
+        records.upsert_jsonl(path, [new])
+        assert read_jsonl(path)[0]["first_seen"] == "2026-07-22"
+
     def test_upsert_jsonl_last_duplicate_wins_on_inserts(self, tmp_path):
         path = tmp_path / "records.jsonl"
         first = {**make_record("dup kw", industry="pets"), "marker": "first"}

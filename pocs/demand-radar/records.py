@@ -222,8 +222,9 @@ def upsert_jsonl(path, new_rows):
         k = _key(row)
         if k in replacements:
             updated = dict(replacements[k])
-            if row.get("first_seen"):
-                updated["first_seen"] = row["first_seen"]
+            original = first_seen(row)
+            if original:
+                updated["first_seen"] = original
             out.append(updated)
             seen.add(k)
         else:

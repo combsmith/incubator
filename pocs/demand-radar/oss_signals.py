@@ -6,7 +6,7 @@ and aborts immediately on HTTP 403/429 with `ThrottleError`.
 
 Queries GitHub Search API for:
   1. High-upvote open feature requests across self-hosted/developer topics.
-  2. Stale OSS giants (`stars:>1000`, `pushed:<cutoff>`, `open_issues:>50`).
+  2. Stale OSS giants (`stars:>1000`, `pushed:<cutoff>`, filtered client-side to `open_issues_count > 50`).
 
 Writes `output/oss-opportunities.jsonl` and `output/oss-opportunities.md`.
 """
@@ -216,14 +216,16 @@ def run(
     stale_data = _fetch_json(
         "/search/repositories",
         {
-            "q": f"stars:>1000 pushed:<{cutoff} open_issues:>50 archived:false",
+            "q": f"stars:>1000 pushed:<{cutoff} archived:false",
             "sort": "stars",
             "order": "desc",
-            "per_page": max(5, per_topic * 2),
+            "per_page": 100,
         },
         token=token,
     )
-    for item in stale_data.get("items") or []:
+    # open_issues is not a searchable qualifier: filter the returned repos client-side.
+    stale_repos = [item for item in stale_data.get("items") or [] if int(item.get("open_issues_count") or 0) > 50]
+    for item in stale_repos[: max(5, per_topic * 2)]:
         records_list.append(_repo_to_record(item, captured_at))
 
     write_jsonl_atomic(out_jsonl, records_list)
