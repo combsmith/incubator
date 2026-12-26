@@ -1,19 +1,30 @@
 # ideas/
 
-One folder per idea that has passed `idea-triage` and earned a **decision brief**.
-Start a new one by copying [`_TEMPLATE/`](./_TEMPLATE/) to `ideas/<slug>/`.
+One folder per idea tracked through the incubation pipeline. Start a new package by
+copying [`_TEMPLATE/`](./_TEMPLATE/) to `ideas/<slug>/`. See [`PACKAGE.md`](./PACKAGE.md)
+for the complete contract and [`package-spec.json`](./package-spec.json) for the
+machine-readable schema enforced by `scripts/incubation-gate.sh`.
 
 ```
 ideas/<slug>/
-  brief.md            # decision brief / PRD-lite — the go/no-go artifact (Mary)
-  market-research.md  # competitive / market context (Mary)
-  ost.md              # Mermaid opportunity-solution-tree
+  brainstorm.md       # required — problem/solution exploration (Mary)
+  market-research.md  # required — competitive / market context + Tier-2 provenance (Mary)
+  brief.md            # required — decision brief / PRD-lite; tracks terminal state (Mary)
+  prd.md              # required — full PRD (John, PM — bmad-prd)
+  ost.md              # supporting — Mermaid opportunity-solution-tree (optional)
 ```
 
-- **`<slug>`** — short, kebab-case, stable; match the source Discussion where you can.
-- The **brief is the artifact a human decides `idea:approved` on** — it informs the
-  go/no-go, it does not replace it (discovery precedes the PRD).
-- Ideas that don't make the cut stay here as-is (or archived) so the reasoning
-  remains searchable. Don't delete.
-- On **graduation**, the `brief.md` seeds the full PRD in the new product repo;
-  archive the folder here.
+- **`<slug>`** — short, kebab-case, stable; link the source Discussion URL in `brief.md`.
+- **Gate & Provenance** — all four required artifacts must carry `status: final`, required
+  headers, and zero placeholders; quantitative market-sizing claims in `market-research.md`
+  and `brief.md` must carry a citation or explicit assumption/discovery marker (Tier-2
+  provenance guard).
+- **Terminal states** — do not delete history:
+  - **`parked`** — `brief.md` sets `status: parked` and a non-empty `parked_reason`, with
+    zero leftover template placeholders in `ideas/<slug>/*.md`.
+  - **`graduated`** — transition a complete `4/4` package via
+    `scripts/graduate-idea.sh ideas/<slug> <owner/repo> [--export-dir <dir>]`, which
+    records `status: graduated`, `graduated_repo`, and `graduated_at` on `brief.md` and
+    optionally exports planning artifacts to `_bmad-output/planning-artifacts/`.
+- **Triage** — `scripts/idea-triage.sh` reconciles open **Ideas** Discussions against
+  `ideas/*` packages to produce the **"🧭 Idea Promotion Queue"**.
