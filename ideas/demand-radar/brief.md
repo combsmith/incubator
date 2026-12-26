@@ -200,8 +200,7 @@ that decision; it does not make it.
 - **Where the tool lives:** `pocs/` is documented as disposable, yet the weekly workflow
   lives in this repo's `.github/`. Acceptable while the handoff target is this repo's own
   Discussions; revisit at the graduation trigger.
-- **Dashboard URL:** already shipped (Discussion #165, #181): `demand-radar-signal.yml` stages
-  `dashboard.html` under `/demand-radar/` and its `deploy-pages` job publishes it on clean
-  default-branch runs. The only open step is the one-time maintainer setting (Pages enabled
-  with "GitHub Actions" as the source); until then the deploy job fails and the build artifact
-  is unaffected. Not blocking.
+- **Dashboard URL:** shipped and live at https://incubator.combsmith.com/demand-radar/
+  (Discussion #165, #181): GitHub Pages is enabled with "GitHub Actions" as the source, and
+  `demand-radar-signal.yml` publishes both the incubator funnel hub (`/`) and the DemandRadar
+  dashboard (`/demand-radar/`) on clean default-branch runs.

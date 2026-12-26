@@ -11,10 +11,11 @@ import json
 import math
 import os
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
+from extract import genre_compatible
 from patterns import slug
-from records import first_seen, load_current
+from records import COMMUNITY_THRESHOLDS, first_seen, is_expired, load_current, normalize_community
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 GAP_W = {"absent-in-store": 3, "absent": 3, "nascent": 2, "stale": 2, "low-quality": 2, "thin": 1, "served": 0}
@@ -56,15 +57,8 @@ def load_broad():
     return out
 
 
-# Community strength is normalized PER SOURCE: mention units differ wildly (YouTube summed
-# views vs. HN/StackExchange/Reddit post counts), so a raw threshold would give a tiny YT view
-# count the same bonus as a corroborated HN count. Mirrors enrich_community.THRESHOLDS.
-COMMUNITY_THRESHOLDS = {
-    "youtube": (50_000, 2_000),
-    "hackernews": (300, 50),
-    "stackexchange": (25, 3),
-    "reddit": (10, 2),
-}
+# Community strength is normalized PER SOURCE using records.COMMUNITY_THRESHOLDS
+# (YouTube summed views vs. HN/StackExchange/Reddit post counts).
 
 
 def cbonus(m, src=None):
@@ -89,10 +83,12 @@ def disruption(rec):
     else derives from stored top-5 via name-relevance (lossy for pre-detector records)."""
     sup = rec.get("supply")
     q = rec.get("canonical_query", "")
+    vert = rec.get("industry")
     if sup is None:
         return 0, None, None, False
+    sols = [a for a in sup.get("solutions", []) if genre_compatible(vert, q, a)]
     if sup.get("market_size") is not None:  # scored with the new detector
-        ms, lr, sols = sup.get("market_size"), sup.get("leader_rating"), sup.get("solutions", [])
+        ms, lr = sup.get("market_size"), sup.get("leader_rating")
         # The detector's leader is the relevant incumbent whose review count IS market_size
         # (extract.analyze). Recover it by that count — the rule resented_giants.py keys
         # resented.json on — so a leader that was relevant through its description rather
@@ -102,7 +98,7 @@ def disruption(rec):
             apps = [a for a in sols if name_rel(a.get("app"), q) and a.get("rating")]
             lead = max(apps, key=lambda a: a.get("rating_count") or 0, default=None)
         return ms, lr, (lead or {}).get("app"), bool(sup.get("disruption"))
-    apps = [a for a in sup.get("solutions", []) if name_rel(a.get("app"), q) and a.get("rating")]
+    apps = [a for a in sols if name_rel(a.get("app"), q) and a.get("rating")]
     if not apps:
         return 0, None, None, False
     lead = max(apps, key=lambda a: a.get("rating_count") or 0)
@@ -135,7 +131,7 @@ def deep_dive_link(kw):
 
 
 def main(today=None):
-    today = today or datetime.now(timezone.utc).date()
+    today = today or datetime.now(UTC).date()
     cutoff = (today - timedelta(days=NEW_WINDOW_DAYS - 1)).isoformat()
     labels, broad, resented = load_labels(), load_broad(), load_resented()
     out = []
@@ -194,6 +190,7 @@ def main(today=None):
                 "score": round(score, 1),
                 "comm": m,
                 "commSrc": cm.get("source"),
+                "commNorm": normalize_community(m, cm.get("source")),
                 "app": app_intent,
                 "bi": bi,
                 "vol": vol,
@@ -219,6 +216,8 @@ def main(today=None):
                 "relInc": sup.get("relevant_incumbents"),
                 "seen": seen,
                 "new": bool(seen and cutoff <= seen <= today.isoformat()),
+                "recheckBy": r.get("recheck_by"),
+                "expired": is_expired(r, today),
                 "dd": deep_dive_link(canonical_kw),
                 "apps": [
                     {

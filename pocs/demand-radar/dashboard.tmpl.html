@@ -428,6 +428,7 @@ function rowHTML(x,i){
     x.disrupt ? disruptChip(x):"",
     x.resented ? `<span class="chip resent">🔥 ${Math.round(x.resentFrac*100)}% resent · ${(x.resentCats||[]).map(esc).join("/")}</span>`:"",
     x.new ? `<span class="chip good" title="first seen ${esc(x.seen)}">✦ new</span>`:"",
+    x.expired ? `<span class="chip warn" title="recheck by ${esc(x.recheckBy||"")}">⌛ expired</span>`:"",
     x.dd ? `<a class="chip acc" href="${esc(x.dd)}" target="_blank" rel="noopener">📄 deep-dive</a>`:"",
     `<span class="chip vert">${esc(cap(x.vert))}</span>`,
     `<span class="chip ${esc(g.c)}"><span class="gd" style="background:${g.d}"></span>${esc(g.label)}</span>`,
@@ -458,6 +459,7 @@ function rowHTML(x,i){
         ${x.resented?`<div class="gripes"><h4 style="margin:10px 0 7px">🔥 Why users are leaving · ${Math.round(x.resentFrac*100)}% of recent 1–3★ reviews</h4>${(x.gripes||[]).map(gripeHTML).join("")}</div>`:""}
         ${x.wedge&&x.wedge.length?`<div class="gripes"><h4 style="margin:10px 0 7px">🎯 How to win · the wedge</h4>${x.wedge.map(wedgeHTML).join("")}</div>`:""}
         <div class="sigrow"><span>First seen</span><b>${esc(x.seen||"—")}${x.new?" · new this week":""}</b></div>
+        <div class="sigrow"><span>Recheck by</span><b>${esc(x.recheckBy||"—")}${x.expired?" · expired (excluded from promotion queue)":""}</b></div>
         ${x.dd?`<div class="sigrow"><span>Deep-dive brief</span><b><a href="${esc(x.dd)}" target="_blank" rel="noopener">${esc(x.dd.split("/").pop())}</a></b></div>`:""}
         <div class="sigrow"><span>Demand (autocomplete)</span><b>${x.app? "app-intent ✓":"—"} · ${x.bi}</b></div>
         <div class="sigrow"><span>Community (${esc(x.commSrc||"—")})</span><b>${fmt(x.comm)}</b></div>

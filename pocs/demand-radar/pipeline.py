@@ -36,7 +36,7 @@ import argparse
 import os
 import sys
 import traceback
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import broad_pass
 import digest
@@ -44,12 +44,14 @@ import enrich_community
 import export_dashboard
 import extract
 import generate_keywords
+import oss_signals
+import promotion_queue
 import rank_starter_list
 import records
 import resented_giants
 import select_priority
 import weekly
-from errors import StageError
+from errors import StageError, ThrottleError
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "output")
@@ -62,7 +64,7 @@ RESENTED_SLEEP = 4.5
 
 
 def _today():
-    return datetime.now(timezone.utc).date()
+    return datetime.now(UTC).date()
 
 
 def run(label, fn, fatal):
@@ -121,11 +123,38 @@ def weekly_stages(stage, a, today, info, dives):
         fatal=False,
     )
     stage("select priority (slice)", lambda: weekly.pick_priority(per_vertical=a.per_vertical), fatal=True)
-    stage(
-        "supply (iTunes)",
-        lambda: extract.run(keywords_path=weekly.WEEKLY_PATH, workers=2, rate=a.rate, max_n=a.max),
-        fatal=False,
-    )
+    throttled = []
+    deferred = []
+
+    def supply():
+        try:
+            extract.run(keywords_path=weekly.WEEKLY_PATH, workers=2, rate=a.rate, max_n=a.max)
+        except ThrottleError:
+            throttled.append("supply (iTunes)")  # defer downstream iTunes stages
+            raise
+
+    stage("supply (iTunes)", supply, fatal=False)
+    refresh = set()
+    rescored_rows = []
+    if a.recheck_max > 0 and throttled:
+        print(f"  ~~ iTunes throttled in {throttled[0]}: deferring rechecks to a later run", flush=True)
+        deferred.append("recheck expired (iTunes)")
+    elif a.recheck_max > 0:
+        expired = weekly.select_expired_recheck(today, max_n=a.recheck_max)
+        if expired:
+
+            def do_recheck():
+                try:
+                    extract.recheck(expired, workers=2, rate=a.rate, rescored_out=rescored_rows)
+                except ThrottleError:
+                    throttled.append("recheck expired (iTunes)")
+                    raise
+
+            stage("recheck expired (iTunes)", do_recheck, fatal=False)
+            for rec in rescored_rows:
+                lapp = promotion_queue.disruption(rec)[2]
+                if lapp:
+                    refresh.add(lapp.lower())
     stage("stamp first_seen", lambda: records.stamp_first_seen(extract.OUT_PATH, today), fatal=True)
     stage(
         "community enrich (slice)",
@@ -136,15 +165,37 @@ def weekly_stages(stage, a, today, info, dives):
     )
     # resented_giants skips every leader it already scanned, so this covers exactly the
     # markets that became proven since the last scan (plus earlier fetch failures).
-    stage(
-        "resented-giant scan (new proven markets)",
-        lambda: resented_giants.run(max_n=a.resented_max, sleep=RESENTED_SLEEP),
-        fatal=False,
-    )
+    if throttled:
+        print(
+            f"  ~~ iTunes throttled in {throttled[0]}: deferring resented-giant scan to a later run",
+            flush=True,
+        )
+        deferred.append("resented-giant scan (new proven markets)")
+    else:
+
+        def scan_resented():
+            try:
+                resented_giants.run(
+                    max_n=a.resented_max, sleep=RESENTED_SLEEP, **({"refresh": refresh} if refresh else {})
+                )
+            except ThrottleError:
+                throttled.append("resented-giant scan")
+                raise
+
+        stage("resented-giant scan (new proven markets)", scan_resented, fatal=False)
     # deep dives pick from the exported board (new rows, by score), then the common tail
     # re-exports so the board links the briefs just written
     stage("export dashboard data", export_dashboard.main, fatal=True)
-    stage("deep dives", lambda: weekly.deep_dives(n=a.deep_dives, rate=a.rate, written=dives), fatal=False)
+    if throttled:
+        print(
+            f"  ~~ iTunes throttled in {throttled[0]}: deferring deep dives to a later run",
+            flush=True,
+        )
+        deferred.append("deep dives")
+    else:
+        stage("deep dives", lambda: weekly.deep_dives(n=a.deep_dives, rate=a.rate, written=dives), fatal=False)
+    if deferred:
+        info["deferred"] = deferred
 
 
 def main():
@@ -156,9 +207,13 @@ def main():
     ap.add_argument("--engine", default="ddg", choices=list(broad_pass.ENGINES), help="broad autocomplete engine")
     ap.add_argument("--deep-dives", type=int, default=3, help="weekly: briefs for the top N new entries")
     ap.add_argument("--resented-max", type=int, default=40, help="weekly: newly proven leaders scanned per run")
+    ap.add_argument("--recheck-max", type=int, default=20, help="weekly: expired records re-scored per run (0 = off)")
+    ap.add_argument("--include-oss", action="store_true", default=False, help="also collect OSS ecosystem signals")
     a = ap.parse_args()
-    if a.max < 0 or a.per_vertical < 0 or a.rate <= 0 or a.deep_dives < 0 or a.resented_max < 0:
-        ap.error("--max, --per-vertical, --deep-dives and --resented-max must be >= 0, and --rate must be > 0")
+    if a.max < 0 or a.per_vertical < 0 or a.rate <= 0 or a.deep_dives < 0 or a.resented_max < 0 or a.recheck_max < 0:
+        ap.error(
+            "--max, --per-vertical, --deep-dives, --resented-max and --recheck-max must be >= 0, and --rate must be > 0"
+        )
 
     degraded = []  # non-fatal stages that failed — the run ships but must NOT report clean success
 
@@ -192,10 +247,14 @@ def main():
         if a.preset == "full":
             stage("resented-giant scan", resented_giants.run, fatal=False)
 
+    if a.include_oss and a.preset != "export":
+        stage("oss ecosystem signals", oss_signals.run, fatal=False)
+
     stage("export dashboard data", export_dashboard.main, fatal=True)
     # Refresh the ranked starter list too — it's an uploaded deliverable, so exporting the
     # dashboard data without re-ranking would ship a stale starter-list.md.
     stage("rank starter list", rank_starter_list.main, fatal=True)
+    stage("promotion queue", promotion_queue.main, fatal=True)
     if a.preset == "weekly":
         info.update(
             week=weekly.iso_week(today),
