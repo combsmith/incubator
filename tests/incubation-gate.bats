@@ -114,3 +114,209 @@ _make_complete_pkg() {
   run jq -e '.required_artifacts | map(.file) == ["brainstorm.md","market-research.md","brief.md","prd.md"]' "$SPEC"
   [ "$status" -eq 0 ]
 }
+
+@test "package-spec.json: declares parked and graduated terminal statuses" {
+  run jq -e '.terminal_statuses == ["parked","graduated"]' "$SPEC"
+  [ "$status" -eq 0 ]
+}
+
+@test "fm_field: reads quoted, single-quoted, and unquoted scalars and strips trailing comments" {
+  cat > "$WORK/fm.md" <<'EOF'
+---
+artifact: brief
+status: "parked"   # draft | final | parked | graduated
+parked_reason: "Zero evidence (#6); awaiting interviews" # trailing note
+graduated_repo: 'combsmith/spendcomb'
+graduated_at: 2026-12-24 # release date
+empty_val: ""
+---
+# Body
+EOF
+  [ "$(fm_field "$WORK/fm.md" "artifact")" = "brief" ]
+  [ "$(fm_field "$WORK/fm.md" "status")" = "parked" ]
+  [ "$(fm_field "$WORK/fm.md" "parked_reason")" = "Zero evidence (#6); awaiting interviews" ]
+  [ "$(fm_field "$WORK/fm.md" "graduated_repo")" = "combsmith/spendcomb" ]
+  [ "$(fm_field "$WORK/fm.md" "graduated_at")" = "2026-12-24" ]
+  [ -z "$(fm_field "$WORK/fm.md" "empty_val")" ]
+  [ -z "$(fm_field "$WORK/fm.md" "missing_key")" ]
+}
+
+@test "fm_field: empty when file missing or lacks frontmatter" {
+  [ -z "$(fm_field "$WORK/nonexistent.md" "status")" ]
+  printf -- '# No frontmatter\nstatus: final\n' > "$WORK/nofm.md"
+  [ -z "$(fm_field "$WORK/nofm.md" "status")" ]
+}
+
+@test "check_package: valid parked package passes with PARKED banner" {
+  local dir="$WORK/parked-ok"; mkdir -p "$dir"
+  cat > "$dir/brief.md" <<'EOF'
+---
+artifact: brief
+status: parked
+parked_reason: "Zero discovery evidence; awaiting interviews"
+---
+## Problem
+Real problem statement.
+## Target user
+Small orgs.
+## Recommendation
+Park until interviews complete.
+EOF
+  cat > "$dir/market-research.md" <<'EOF'
+---
+artifact: market-research
+status: parked
+---
+## Market signal
+unknown — needs discovery
+EOF
+  run check_package "$dir"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"PARKED ⏸️ (Zero discovery evidence; awaiting interviews)"* ]]
+}
+
+@test "check_package: parked package missing parked_reason fails" {
+  local dir="$WORK/parked-noreason"; mkdir -p "$dir"
+  cat > "$dir/brief.md" <<'EOF'
+---
+artifact: brief
+status: parked
+---
+## Problem
+Real problem statement.
+## Target user
+Small orgs.
+## Recommendation
+Park it.
+EOF
+  run check_package "$dir"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"parked_reason"* ]]
+}
+
+@test "check_package: parked package with leftover placeholder in sibling md fails" {
+  local dir="$WORK/parked-ph"; mkdir -p "$dir"
+  cat > "$dir/brief.md" <<'EOF'
+---
+artifact: brief
+status: parked
+parked_reason: "Waiting on interviews"
+---
+## Problem
+Real problem.
+## Target user
+Users.
+## Recommendation
+Park.
+EOF
+  printf -- 'TODO — needs discovery\n' > "$dir/ost.md"
+  run check_package "$dir"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"ost.md"* && "$output" == *"placeholder"* ]]
+}
+
+@test "check_package: valid graduated package passes with GRADUATED banner" {
+  local dir; dir="$(_make_complete_pkg)"
+  cat > "$dir/brief.md.new" <<'EOF'
+---
+artifact: brief
+status: graduated
+graduated_repo: combsmith/demo
+graduated_at: 2026-12-24
+---
+EOF
+  awk 'NR==1 && $0=="---"{skip=1;next} skip && $0=="---"{skip=0;next} !skip{print}' "$dir/brief.md" >> "$dir/brief.md.new"
+  mv "$dir/brief.md.new" "$dir/brief.md"
+  run check_package "$dir"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"4/4 — GRADUATED 🎓 (combsmith/demo)"* ]]
+}
+
+@test "check_package: graduated package missing graduated_repo fails" {
+  local dir; dir="$(_make_complete_pkg)"
+  cat > "$dir/brief.md.new" <<'EOF'
+---
+artifact: brief
+status: graduated
+graduated_at: 2026-12-24
+---
+EOF
+  awk 'NR==1 && $0=="---"{skip=1;next} skip && $0=="---"{skip=0;next} !skip{print}' "$dir/brief.md" >> "$dir/brief.md.new"
+  mv "$dir/brief.md.new" "$dir/brief.md"
+  run check_package "$dir"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"graduated_repo"* ]]
+}
+
+@test "check_package: graduated package with invalid graduated_at fails" {
+  local dir; dir="$(_make_complete_pkg)"
+  cat > "$dir/brief.md.new" <<'EOF'
+---
+artifact: brief
+status: graduated
+graduated_repo: combsmith/demo
+graduated_at: 2026-13-45
+---
+EOF
+  awk 'NR==1 && $0=="---"{skip=1;next} skip && $0=="---"{skip=0;next} !skip{print}' "$dir/brief.md" >> "$dir/brief.md.new"
+  mv "$dir/brief.md.new" "$dir/brief.md"
+  run check_package "$dir"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"graduated_at"* ]]
+}
+
+@test "provenance guard: rejects uncited market sizing claim in market-research.md" {
+  local dir; dir="$(_make_complete_pkg)"
+  printf -- '\nThe TAM is $4.2B and growing fast.\n' >> "$dir/market-research.md"
+  run check_package "$dir"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"market-research.md"* && "$output" == *"uncited market claim on line "* ]]
+}
+
+@test "provenance guard: rejects uncited percentage-of-users claim in brief.md" {
+  local dir; dir="$(_make_complete_pkg)"
+  printf -- '\nOver 62.5%% of developers abandon local scripts.\n' >> "$dir/brief.md"
+  run check_package "$dir"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"brief.md"* && "$output" == *"uncited market claim on line "* ]]
+}
+
+@test "provenance guard: allows cited claims and ignores fenced code blocks and headings" {
+  local dir; dir="$(_make_complete_pkg)"
+  cat >> "$dir/market-research.md" <<'EOF'
+
+## $10B market heading ignored
+The segment is $4.2 billion (https://example.com/report).
+Roughly 30% of developers need this [ASSUMPTION].
+Around $150M in spend [record: disc-44].
+About 12% of orgs reported pain [deep-dive: mood-tracker].
+Size is $25M per [analyst note](https://example.com/note).
+Market cap is $900K — unknown — needs discovery.
+```text
+Unchecked $99 billion example and 99% of users inside code fence.
+```
+EOF
+  run check_package "$dir"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"COMPLETE ✅"* ]]
+}
+
+@test "fm_field: decodes doubled apostrophe in single-quoted scalar" {
+  printf -- "---\nparked_reason: 'It''s parked'\n---\n" > "$WORK/q.md"
+  [ "$(fm_field "$WORK/q.md" "parked_reason")" = "It's parked" ]
+}
+
+@test "_is_valid_repo: rejects dot-only owner/repo segments" {
+  run _is_valid_repo "../evil"; [ "$status" -ne 0 ]
+  run _is_valid_repo "./demo"; [ "$status" -ne 0 ]
+  run _is_valid_repo "combsmith/.."; [ "$status" -ne 0 ]
+  run _is_valid_repo "combsmith/demo.app"; [ "$status" -eq 0 ]
+}
+
+@test "fm_field ignores indented nested keys and returns the top-level value" {
+  f="$BATS_TEST_TMPDIR/brief.md"
+  printf -- '---\nmetadata:\n  status: draft\nstatus: final\n---\nbody\n' > "$f"
+  source "$BATS_TEST_DIRNAME/../scripts/incubation-gate.sh"
+  run fm_field "$f" status
+  [ "$output" = "final" ]
+}
