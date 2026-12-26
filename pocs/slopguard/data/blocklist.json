@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "license": "MIT",
+  "provenance": "Curated MIT-clean seed list containing synthetic test entries and the publicly documented npm hallucination name noted in docs/ideas-triage-2026-10.md. Contains zero redistributed records from Spracklen et al. (2025) or external private datasets.",
+  "entries": [
+    {
+      "ecosystem": "npm",
+      "name": "react-codeshift",
+      "source": "public-note:cloud-security-alliance-2026",
+      "reason": "Publicly documented hallucinated npm package name propagating across repositories."
+    },
+    {
+      "ecosystem": "pip",
+      "name": "slopguard-seed-phantom-py",
+      "source": "synthetic-seed",
+      "reason": "Synthetic MIT-clean regression marker for blocklist verification."
+    },
+    {
+      "ecosystem": "npm",
+      "name": "slopguard-seed-phantom-js",
+      "source": "synthetic-seed",
+      "reason": "Synthetic MIT-clean regression marker for blocklist verification."
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "slopguard-seed-phantom-rs",
+      "source": "synthetic-seed",
+      "reason": "Synthetic MIT-clean regression marker for blocklist verification."
+    },
+    {
+      "ecosystem": "go",
+      "name": "example.invalid/slopguard/phantom-go",
+      "source": "synthetic-seed",
+      "reason": "Synthetic MIT-clean regression marker for Go module blocklist verification."
+    }
+  ]
+}

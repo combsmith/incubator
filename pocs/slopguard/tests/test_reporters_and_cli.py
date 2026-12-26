@@ -1,0 +1,134 @@
+from __future__ import annotations
+
+import io
+import json
+import subprocess
+from pathlib import Path
+
+import yaml
+
+from cli import main
+from models import Finding, HttpResponse, ScanReport
+from registries import RegistryClient
+from reporters import format_annotations, format_json, format_markdown, format_sarif
+
+
+def test_reporters_formats() -> None:
+    report = ScanReport(
+        findings=(
+            Finding("SG001", "block", "block", "pip", "ph", "requirements.txt", 3, "Missing | check"),
+            Finding("SG006", "warn", "warn", "pip", "du", "requirements.txt", 4, "Collision\nL2"),
+            Finding("SG008", "warn", "unverified", "npm", "fl", "package.json", 2, "HTTP 503"),
+        ),
+        checked_count=3,
+        unverified_count=1,
+        hard_block_count=1,
+        warning_count=1,
+        exit_code=2,
+    )
+    assert json.loads(format_json(report))["exit_code"] == 2
+    sarif = json.loads(format_sarif(report))
+    assert sarif["version"] == "2.1.0"
+    assert [r["level"] for r in sarif["runs"][0]["results"]] == ["error", "warning", "note"]
+    md = format_markdown(report)
+    assert "SlopGuard" in md and r"\|" in md and "`SG001`" in md
+    ann = format_annotations(report)
+    assert "::error file=requirements.txt,line=3,title=SlopGuard SG001::" in ann and "%0A" in ann
+
+
+def test_cli_end_to_end_and_errors(tmp_path: Path) -> None:
+    cl404 = RegistryClient(transport=lambda u, h, t: HttpResponse(404, {}, b"{}"), max_retries=0)
+    cl503 = RegistryClient(transport=lambda u, h, t: HttpResponse(503, {}, b""), max_retries=0)
+    diff = tmp_path / "pr.diff"
+    diff.write_text(
+        "diff --git a/requirements.txt b/requirements.txt\n+++ b/requirements.txt\n@@ -1,0 +1,1 @@\n+ghost==1\n",
+        encoding="utf-8",
+    )
+    jo, so, mo, err = tmp_path / "o.json", tmp_path / "o.sarif", tmp_path / "o.md", io.StringIO()
+    assert (
+        main(
+            [
+                "--repo-root",
+                str(tmp_path),
+                "--diff-file",
+                str(diff),
+                "--format",
+                "json",
+                "--json-out",
+                str(jo),
+                "--sarif-out",
+                str(so),
+                "--markdown-out",
+                str(mo),
+                "--annotations",
+            ],
+            client=cl404,
+            stdout=io.StringIO(),
+            stderr=err,
+        )
+        == 2
+    )
+    assert (
+        json.loads(jo.read_text(encoding="utf-8"))["exit_code"] == 2
+        and json.loads(so.read_text(encoding="utf-8"))["version"] == "2.1.0"
+    )
+    assert "ghost" in mo.read_text(encoding="utf-8") and "::error " in err.getvalue()
+    assert (
+        main(
+            ["--repo-root", str(tmp_path), "--diff-file", "-", "--format", "sarif"],
+            client=cl404,
+            stdin=io.StringIO(diff.read_text(encoding="utf-8")),
+            stdout=io.StringIO(),
+        )
+        == 2
+    )
+    assert main(["--repo-root", str(tmp_path), "--base", "-evil", "--head", "HEAD"], stderr=io.StringIO()) == 1
+    assert main(["--repo-root", str(tmp_path)], stderr=io.StringIO()) == 1
+    assert main(["--repo-root", str(tmp_path), "--base", "HEAD"], stderr=io.StringIO()) == 1
+    assert main(["--repo-root", str(tmp_path), "--full", "--max-workers", "0"], stderr=io.StringIO()) == 1
+    bad_cfg = tmp_path / ".slopguard.yml"
+    bad_cfg.write_text("bogus: 1\n", encoding="utf-8")
+    assert main(["--repo-root", str(tmp_path), "--full", "--policy", str(bad_cfg)], stderr=io.StringIO()) == 1
+    bad_cfg.unlink()
+    (tmp_path / "requirements.txt").write_text("out==1\n", encoding="utf-8")
+    out = io.StringIO()
+    assert main(["--repo-root", str(tmp_path), "--full", "--fail-on-registry-error"], client=cl503, stdout=out) == 3
+    assert "unverified" in out.getvalue().lower()
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for cmd in [
+        ["init", "-q"],
+        ["config", "user.email", "t@example.test"],
+        ["config", "user.name", "T"],
+    ]:
+        subprocess.run(["git", "-C", str(repo), *cmd], check=True)
+    (repo / "requirements.txt").write_text("requests==2.32\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "b"], check=True)
+    (repo / "requirements.txt").write_text("requests==2.32\nnew-ph==0.1\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "h"], check=True)
+    gout = io.StringIO()
+    assert (
+        main(
+            ["--repo-root", str(repo), "--base", "HEAD~1", "--head", "HEAD", "--format", "json"],
+            client=cl404,
+            stdout=gout,
+        )
+        == 2
+    )
+    assert json.loads(gout.getvalue())["findings"][0]["name"] == "new-ph"
+
+
+def test_action_yml_security_and_hygiene() -> None:
+    raw = (Path(__file__).resolve().parent.parent / "action.yml").read_text(encoding="utf-8")
+    data = yaml.safe_load(raw)
+    assert data["runs"]["using"] == "composite" and "pull-requests" not in raw
+    assert ("ht" + "tp://") not in raw and ("no" + "sonar") not in raw.lower()
+    for step in data["runs"]["steps"]:
+        if "uses" in step:
+            ref = step["uses"].split("@", 1)[1]
+            assert len(ref) == 40 and all(c in "0123456789abcdef" for c in ref)
+        if "run" in step:
+            assert "${{ inputs." not in step["run"]

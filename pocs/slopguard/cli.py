@@ -1,0 +1,141 @@
+"""Command-line interface for SlopGuard."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+from typing import TextIO
+
+from analyzer import analyze
+from diff_parser import extract_from_diff, extract_from_directory
+from policy import PolicyError, load_policy
+from registries import RegistryCache, RegistryClient
+from reporters import format_annotations, format_json, format_markdown, format_sarif
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="slopguard", description="Hallucinated dependency and resource gate.")
+    p.add_argument("--repo-root", type=Path, default=Path("."))
+    p.add_argument("--base")
+    p.add_argument("--head")
+    p.add_argument("--diff-file")
+    p.add_argument("--full", action="store_true")
+    p.add_argument("--policy", type=Path, default=None)
+    p.add_argument("--format", choices=("json", "sarif", "markdown"), default="markdown")
+    p.add_argument("--output", type=Path, default=None)
+    p.add_argument("--json-out", type=Path, default=None)
+    p.add_argument("--sarif-out", type=Path, default=None)
+    p.add_argument("--markdown-out", type=Path, default=None)
+    p.add_argument("--cache-dir", type=Path, default=None)
+    p.add_argument("--cache-ttl", type=int, default=3600)
+    p.add_argument("--fail-on-registry-error", action="store_true")
+    p.add_argument("--annotations", action="store_true")
+    p.add_argument("--max-workers", type=int, default=8)
+    return p
+
+
+def _git_diff(repo_root: Path, base: str, head: str) -> str:
+    for ref in (base, head):
+        if not ref or ref.startswith("-") or "\x00" in ref:
+            raise ValueError(f"Invalid git ref: {ref!r}")
+    git_bin = shutil.which("git")
+    if git_bin is None:
+        raise ValueError("git not found on PATH")
+    proc = subprocess.run(
+        [git_bin, "-C", str(repo_root), "diff", "--unified=0", f"{base}...{head}"],
+        check=False,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if proc.returncode != 0:
+        raise ValueError(f"git diff failed: {proc.stderr.strip()}")
+    return proc.stdout
+
+
+def _read_repo_file(repo_root: Path, rel: str) -> str | None:
+    root = repo_root.resolve()
+    cand = (root / rel).resolve()
+    try:
+        cand.relative_to(root)
+    except ValueError:
+        return None
+    try:
+        return cand.read_text(encoding="utf-8", errors="replace") if cand.is_file() else None
+    except OSError:
+        return None
+
+
+def _write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    client: RegistryClient | None = None,
+    stdin: TextIO | None = None,
+    stdout: TextIO | None = None,
+    stderr: TextIO | None = None,
+) -> int:
+    in_s, out_s, err_s = stdin or sys.stdin, stdout or sys.stdout, stderr or sys.stderr
+    try:
+        args = build_parser().parse_args(list(argv) if argv is not None else None)
+    except SystemExit as exc:
+        return 0 if exc.code == 0 else 1
+    if args.max_workers < 1 or args.cache_ttl < 0:
+        err_s.write("slopguard: invalid --max-workers or --cache-ttl\n")
+        return 1
+    if not args.full and not args.diff_file and not (args.base and args.head):
+        err_s.write("slopguard: specify --full, --diff-file, or --base/--head\n")
+        return 1
+    if bool(args.base) != bool(args.head):
+        err_s.write("slopguard: --base and --head must be passed together\n")
+        return 1
+
+    try:
+        policy = load_policy(args.policy, repo_root=args.repo_root)
+        if args.full:
+            deps = extract_from_directory(args.repo_root, policy.skip_local_actions, policy.skip_docker_actions)
+        else:
+            diff_text = (
+                (
+                    in_s.read()
+                    if args.diff_file == "-"
+                    else Path(args.diff_file).read_text(encoding="utf-8", errors="replace")
+                )
+                if args.diff_file
+                else _git_diff(args.repo_root, args.base, args.head)
+            )
+            deps = extract_from_diff(
+                diff_text,
+                lambda r: _read_repo_file(args.repo_root, r),
+                policy.skip_local_actions,
+                policy.skip_docker_actions,
+            )
+    except (PolicyError, OSError, subprocess.SubprocessError, ValueError) as exc:
+        err_s.write(f"slopguard: {exc}\n")
+        return 1
+
+    active = client or RegistryClient(
+        cache=RegistryCache(args.cache_dir, args.cache_ttl), github_token=os.environ.get("GITHUB_TOKEN") or None
+    )
+    report = analyze(deps, policy, active, args.fail_on_registry_error, args.max_workers)
+    render = {"json": format_json, "sarif": format_sarif, "markdown": format_markdown}
+    primary = render[args.format](report)
+    if args.output:
+        _write(args.output, primary)
+    else:
+        out_s.write(primary)
+    for opt, fn in ((args.json_out, format_json), (args.sarif_out, format_sarif), (args.markdown_out, format_markdown)):
+        if opt:
+            _write(opt, fn(report))
+    if args.annotations and (ann := format_annotations(report)):
+        err_s.write(ann)
+    return report.exit_code
