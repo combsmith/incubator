@@ -115,7 +115,9 @@ def _render_market_research(entry, today, deep_dive_text, deep_dive_ref):
             lines.append("")
             lines.append("Representative 1–3★ review excerpts:")
             for g in entry["gripes"][:4]:
-                lines.append(f"- ({g.get('r', '?')}★) **{g.get('t', '')}** — {g.get('b', '')}")
+                clean_title = " ".join(str(g.get("t", "")).split())
+                clean_body = " ".join(str(g.get("b", "")).split())
+                lines.append(f"- ({g.get('r', '?')}★) **{clean_title}** — {clean_body}")
     else:
         kw = entry["keywords"][0]
         lines.append(

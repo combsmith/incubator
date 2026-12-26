@@ -71,7 +71,8 @@ def _fetch_json(path, params, token=None):
 
 def _issue_to_record(topic, item, captured_at):
     reactions = item.get("reactions") or {}
-    upvotes = int(reactions.get("+1") or reactions.get("total_count") or 0)
+    plus_one = reactions.get("+1")
+    upvotes = int(plus_one if plus_one is not None else reactions.get("total_count") or 0)
     title = item.get("title") or ""
     repo_url = item.get("repository_url") or ""
     repo_name = "/".join(repo_url.rstrip("/").split("/")[-2:]) if "/" in repo_url else topic

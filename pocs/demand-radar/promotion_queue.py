@@ -11,6 +11,7 @@ Never opens Discussions, issues, or PRs (FR-4).
 
 import json
 import os
+import shlex
 from datetime import UTC, datetime
 
 from export_dashboard import disruption
@@ -89,22 +90,31 @@ def _is_community_gap(rec):
     return (rec.get("corroboration_count") or 0) >= 2
 
 
+def _disrupt_rank_score(resent_frac, leader_r):
+    if resent_frac > 0.0:
+        return round(min(1.0, max(0.0, resent_frac)), 3)
+    return round(min(1.0, max(0.1, (4.6 - (leader_r if leader_r is not None else 4.2)) / 2.0)), 3)
+
+
 def _add_disrupt(disrupt_map, lapp, ms, lr, rg, rec, labels, vol_status):
     key = lapp.lower()
+    rg = rg or {}
     ev = _kw_evidence(rec, labels, volume_status=vol_status)
     resent_frac = float(rg.get("resent_frac") or 0.0)
+    eff_lr = lr if lr is not None else rg.get("leaderR")
+    rank_score = _disrupt_rank_score(resent_frac, eff_lr)
     if key not in disrupt_map:
         disrupt_map[key] = {
             "kind": "disrupt",
             "target": lapp,
             "market": ms or rg.get("market") or 0,
-            "leaderR": lr if lr is not None else rg.get("leaderR"),
+            "leaderR": eff_lr,
             "resentFrac": resent_frac,
             "cats": [c for c in ("pricing", "ads", "enshittification") if (rg.get("cat_hits") or {}).get(c)],
             "gripes": list(rg.get("gripes") or []),
             "keywords": [ev],
             "volumeStatus": vol_status,
-            "rankScore": round(min(1.0, max(0.0, resent_frac)), 3),
+            "rankScore": rank_score,
         }
         return
     entry = disrupt_map[key]
@@ -113,7 +123,9 @@ def _add_disrupt(disrupt_map, lapp, ms, lr, rg, rec, labels, vol_status):
         entry["market"] = ms
     if resent_frac > entry["resentFrac"]:
         entry["resentFrac"] = resent_frac
-        entry["rankScore"] = round(min(1.0, max(0.0, resent_frac)), 3)
+        entry["rankScore"] = rank_score
+    elif entry["resentFrac"] == 0.0 and rank_score > entry["rankScore"]:
+        entry["rankScore"] = rank_score
     if vol_status == "verified":
         entry["volumeStatus"] = "verified"
     elif vol_status == "volume-unverified" and entry["volumeStatus"] == "n/a":
@@ -150,12 +162,9 @@ def build_queue(records_list, labels, resented, today=None):
         ms, lr, lapp, star_dis = disruption(rec)
         rg = resented.get((lapp or "").lower()) if lapp else None
         res_flag = bool(rg and rg.get("resented"))
-        resent_frac = rg.get("resent_frac") if res_flag else None
-        is_disrupt = (
-            (star_dis or res_flag)
-            and bool(lapp)
-            and isinstance(resent_frac, (int, float))
-            and resent_frac >= RESENT_MIN
+        resent_frac = rg.get("resent_frac") if rg else None
+        is_disrupt = bool(lapp) and (
+            (res_flag and isinstance(resent_frac, (int, float)) and resent_frac >= RESENT_MIN) or star_dis
         )
         if is_disrupt:
             allowed, vol_status = _disrupt_volume_gate(rec, labels)
@@ -171,6 +180,14 @@ def build_queue(records_list, labels, resented, today=None):
 
 def _cell(text):
     return " ".join(str(text if text is not None else "—").split()).replace("|", "\\|")
+
+
+def _code_span(text):
+    ticks = "`"
+    while ticks in text:
+        ticks += "`"
+    pad = " " if text.startswith("`") or text.endswith("`") else ""
+    return f"{ticks}{pad}{text}{pad}{ticks}"
 
 
 def render_markdown(entries, today, excluded_expired):
@@ -201,7 +218,8 @@ def render_markdown(entries, today, excluded_expired):
     ]
     for i, e in enumerate(entries, 1):
         verts = ", ".join(sorted({k["vert"] for k in e["keywords"] if k["vert"]}))
-        cmd = f'`promote.py --target "{e["target"]}"`'
+        quoted_target = shlex.quote(str(e["target"]))
+        cmd = _code_span(f"promote.py --target {_cell(quoted_target)}")
         lines.append(
             f"| {i} | {_cell(e['target'])} | {e['kind']} | {e['rankScore']:.3f} | "
             f"{len(e['keywords'])} | {_cell(verts)} | {e['volumeStatus']} | {cmd} |"
@@ -221,8 +239,9 @@ def render_markdown(entries, today, excluded_expired):
             f"`{k['kw']}` [{k['vert']}, first_seen={k['first_seen'] or 'unknown'}, commNorm={k['commNorm']}]"
             for k in e["keywords"]
         )
+        quoted_target = shlex.quote(str(e["target"]))
         lines.append(f"- Matched keywords ({len(e['keywords'])}): {kws}")
-        lines.append(f'- Promote: `python3 pocs/demand-radar/promote.py --target "{e["target"]}"`')
+        lines.append(f"- Promote: {_code_span(f'python3 pocs/demand-radar/promote.py --target {quoted_target}')}")
         lines.append("")
     return "\n".join(lines)
 

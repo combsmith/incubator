@@ -253,6 +253,155 @@ class TestDecayNormalizationAndLabels:
         assert rows[0]["first_seen"] == "2026-07-01"
         assert rows[0]["recheck_by"] == "2027-01-15"
 
+    def test_upsert_jsonl_last_duplicate_wins_on_inserts(self, tmp_path):
+        path = tmp_path / "records.jsonl"
+        first = {**make_record("dup kw", industry="pets"), "marker": "first"}
+        last = {**make_record("dup kw", industry="pets"), "marker": "last"}
+        records.upsert_jsonl(str(path), [first, last])
+        rows = read_jsonl(path)
+        assert len(rows) == 1
+        assert rows[0]["marker"] == "last"
+
+    def test_merge_preserves_newer_base_supply_and_overlays_community_evidence(self, tmp_path, write_jsonl):
+        base = write_jsonl(
+            tmp_path / "records.jsonl",
+            [
+                {
+                    **make_record("comm kw", industry="gaming-companions", channel="community", verdict="CANDIDATE*"),
+                    "captured_at": "2026-12-26T04:00:00Z",
+                    "recheck_by": "2027-01-25",
+                    "gap": {"gap_type": "nascent"},
+                    "provenance": [{"mechanism": "itunes-search", "collected_at": "2026-12-26T04:00:00Z"}],
+                },
+                {
+                    **make_record("now served", industry="gaming-companions", channel="community", verdict="REJECT"),
+                    "captured_at": "2026-12-26T04:00:00Z",
+                    "recheck_by": "2027-02-09",
+                },
+            ],
+        )
+        old_cm = {"source": "hackernews", "mentions": 120, "collected_at": "2026-07-01T00:00:00Z"}
+        old_prov = {"mechanism": "community-sizing", "source": "hackernews", "collected_at": "2026-07-01T00:00:00Z"}
+        enriched = write_jsonl(
+            tmp_path / "records.enriched.jsonl",
+            [
+                {
+                    **make_record(
+                        "comm kw",
+                        industry="gaming-companions",
+                        channel="community",
+                        verdict="WATCH",
+                        gap="stale",
+                        community=old_cm,
+                    ),
+                    "captured_at": "2026-07-01T00:00:00Z",
+                    "first_seen": "2026-07-01",
+                    "recheck_by": "2026-07-15",
+                    "community_note": "community-weak",
+                    "corroboration_count": 2,
+                    "provenance": [old_prov],
+                },
+                {
+                    **make_record("now served", industry="gaming-companions", channel="community", verdict="CANDIDATE"),
+                    "captured_at": "2026-07-01T00:00:00Z",
+                    "community_note": "community-corroborated",
+                    "corroboration_count": 2,
+                },
+            ],
+        )
+        merged = {r["canonical_query"]: r for r in records.merge(base, enriched)}
+        comm = merged["comm kw"]
+        assert comm["captured_at"] == "2026-12-26T04:00:00Z"
+        assert comm["recheck_by"] == "2027-01-25"
+        assert comm["gap"]["gap_type"] == "nascent"
+        assert comm["first_seen"] == "2026-07-01"
+        assert comm["demand"]["community_metric"] == old_cm
+        assert comm["verdict_heuristic"] == "WATCH"
+        assert comm["community_note"] == "community-weak"
+        assert comm["corroboration_count"] == 2
+        assert [p["mechanism"] for p in comm["provenance"]] == ["itunes-search", "community-sizing"]
+        assert merged["now served"]["verdict_heuristic"] == "REJECT"
+        assert "community_note" not in merged["now served"]
+
+    def test_enrich_recovers_prior_watch_and_reject_from_base_verdict(self, tmp_path, write_jsonl, monkeypatch):
+        inp = write_jsonl(
+            tmp_path / "records.jsonl",
+            [
+                make_record("was watch", industry="unmapped", channel="community", verdict="CANDIDATE*"),
+                make_record("was reject", industry="unmapped", channel="community", verdict="CANDIDATE*"),
+                make_record("base cand", industry="unmapped", channel="community", verdict="CANDIDATE"),
+                make_record("supply reject", industry="unmapped", channel="community", verdict="REJECT"),
+            ],
+        )
+        stale_prov = [{"mechanism": "community-sizing", "source": "hackernews", "collected_at": "2026-07-01T00:00:00Z"}]
+        out = write_jsonl(
+            tmp_path / "enriched.jsonl",
+            [
+                {
+                    **make_record("was watch", industry="unmapped", channel="community", verdict="WATCH"),
+                    "community_note": "community-weak",
+                    "corroboration_count": 2,
+                    "provenance": stale_prov,
+                },
+                {
+                    **make_record("was reject", industry="unmapped", channel="community", verdict="REJECT"),
+                    "community_note": "community-too-thin",
+                    "corroboration_count": 2,
+                    "provenance": stale_prov,
+                },
+                {
+                    **make_record("base cand", industry="unmapped", channel="community", verdict="WATCH"),
+                    "community_note": "community-weak",
+                    "corroboration_count": 2,
+                },
+            ],
+        )
+        monkeypatch.setattr(enrich, "fetch_for", lambda *a: {"source": "hackernews", "mentions": 400, "query": "q"})
+        monkeypatch.delenv("YOUTUBE_API_KEY", raising=False)
+        changed = enrich.run(inp=inp, out=str(out), sleep=0)
+        by_kw = {r["canonical_query"]: r for r in read_jsonl(out)}
+        assert {c[0] for c in changed} == {"was watch", "was reject", "base cand"}
+        for kw in ("was watch", "was reject", "base cand"):
+            assert by_kw[kw]["verdict_heuristic"] == "CANDIDATE"
+            assert by_kw[kw]["community_note"] == "community-corroborated"
+            assert by_kw[kw]["corroboration_count"] == 2
+            cs = [p for p in by_kw[kw]["provenance"] if p["mechanism"] == "community-sizing"]
+            assert len(cs) == 1
+        assert by_kw["supply reject"]["verdict_heuristic"] == "REJECT"
+        assert by_kw["supply reject"]["demand"]["community_metric"] is None
+
+    def test_enrich_failed_fetch_preserves_prior_watch_verdict(self, tmp_path, write_jsonl, monkeypatch):
+        inp = write_jsonl(
+            tmp_path / "records.jsonl",
+            [
+                make_record("ok one", industry="unmapped", channel="community", verdict="CANDIDATE*"),
+                make_record("fail one", industry="unmapped", channel="community", verdict="CANDIDATE*"),
+            ],
+        )
+        out = write_jsonl(
+            tmp_path / "enriched.jsonl",
+            [
+                {
+                    **make_record("fail one", industry="unmapped", channel="community", verdict="WATCH"),
+                    "community_note": "community-weak",
+                    "corroboration_count": 2,
+                }
+            ],
+        )
+
+        def fake_fetch(rec, *_args):
+            if rec["canonical_query"] == "fail one":
+                return {"source": "none", "mentions": None}
+            return {"source": "hackernews", "mentions": 400, "query": "ok"}
+
+        monkeypatch.setattr(enrich, "fetch_for", fake_fetch)
+        monkeypatch.delenv("YOUTUBE_API_KEY", raising=False)
+        changed = enrich.run(inp=inp, out=str(out), sleep=0)
+        by_kw = {r["canonical_query"]: r for r in read_jsonl(out)}
+        assert [c[0] for c in changed] == ["ok one"]
+        assert by_kw["fail one"]["verdict_heuristic"] == "WATCH"
+        assert by_kw["fail one"]["community_note"] == "community-weak"
+
     def test_extract_recheck_upserts_in_place(self, tmp_path, write_jsonl, monkeypatch):
         path = write_jsonl(
             tmp_path / "records.jsonl",
@@ -501,7 +650,61 @@ class TestPromotionQueueAndPromote:
         assert q_entry["volumeStatus"] == "verified"
         md = (here / "output" / "promotion-queue.md").read_text(encoding="utf-8")
         assert "Excluded (expired past `recheck_by`):** 1" in md
-        assert 'promote.py --target "Quizlet"' in md
+        assert "promote.py --target Quizlet" in md
+
+    def test_queue_allows_star_disruption_without_resented_scan_and_quotes_targets(self):
+        live = "2027-02-01"
+        recs = [
+            {
+                **make_record(
+                    "budget tool",
+                    industry="finance-money",
+                    channel="app-store",
+                    market=20000,
+                    leader_rating=3.2,
+                    disruption=True,
+                    solutions=[{"app": "Budget $(printf UNINTENDED)", "rating": 3.2, "rating_count": 20000}],
+                ),
+                "recheck_by": live,
+            },
+            {
+                **make_record(
+                    "pipe tool",
+                    industry="finance-money",
+                    channel="app-store",
+                    market=15000,
+                    leader_rating=3.8,
+                    disruption=True,
+                    solutions=[{"app": "Pipe | `id` App", "rating": 3.8, "rating_count": 15000}],
+                ),
+                "recheck_by": live,
+            },
+        ]
+        entries, excluded = pq.build_queue(recs, {}, {}, today=TODAY)
+        assert excluded == 0
+        by_target = {e["target"]: e for e in entries}
+        star_entry = by_target["Budget $(printf UNINTENDED)"]
+        assert star_entry["kind"] == "disrupt"
+        assert star_entry["resentFrac"] == 0.0
+        assert star_entry["rankScore"] == pytest.approx(0.7, abs=0.001)
+        assert star_entry["cats"] == []
+        assert star_entry["gripes"] == []
+        md = pq.render_markdown(entries, TODAY, excluded)
+        assert "`promote.py --target 'Budget $(printf UNINTENDED)'`" in md
+        assert "`python3 pocs/demand-radar/promote.py --target 'Budget $(printf UNINTENDED)'`" in md
+        assert "``promote.py --target 'Pipe \\| `id` App'``" in md
+        assert "``python3 pocs/demand-radar/promote.py --target 'Pipe | `id` App'``" in md
+
+    def test_promote_collapses_multiline_gripe_text(self, tmp_path, write_jsonl):
+        here = self._fixture_dir(tmp_path, write_jsonl)
+        resented_path = here / "output" / "resented.json"
+        data = json.loads(resented_path.read_text(encoding="utf-8"))
+        data["quizlet"]["gripes"] = [{"r": 1, "t": "Line1\nLine2\tPaywall", "b": "Too\n\nexpensive\r\nnow"}]
+        resented_path.write_text(json.dumps(data), encoding="utf-8")
+        ideas_dir = tmp_path / "ideas"
+        promote.run(target="Quizlet", here=str(here), ideas_dir=str(ideas_dir), today=TODAY)
+        text = (ideas_dir / "quizlet" / "market-research.md").read_text(encoding="utf-8")
+        assert "- (1★) **Line1 Line2 Paywall** — Too expensive now" in text
 
     def test_promote_disrupt_aggregates_all_keywords_and_uses_deep_dive(self, tmp_path, write_jsonl):
         here = self._fixture_dir(tmp_path, write_jsonl)
@@ -594,6 +797,46 @@ class TestOssSignals:
         assert res[1]["verdict_heuristic"] == "DISRUPT"
         assert len(read_jsonl(jsonl)) == 2
         assert "org/stale-giant alternative" in md.read_text(encoding="utf-8")
+
+    def test_oss_issue_preserves_zero_plus_one_reactions(self):
+        zero_up = oss_signals._issue_to_record(
+            "backup",
+            {
+                "id": 202,
+                "title": "Controversial change",
+                "repository_url": "https://api.github.com/repos/org/tool",
+                "html_url": "https://github.com/org/tool/issues/202",
+                "reactions": {"total_count": 42, "+1": 0, "-1": 42},
+                "comments": 3,
+            },
+            "2026-12-26T00:00:00Z",
+        )
+        assert zero_up["demand"]["community_metric"]["mentions"] == 0
+        assert zero_up["supply"]["market_size"] == 0
+        assert zero_up["verdict_heuristic"] == "WATCH"
+
+        missing_plus_one = oss_signals._issue_to_record(
+            "backup",
+            {
+                "id": 203,
+                "title": "Legacy payload",
+                "repository_url": "https://api.github.com/repos/org/tool",
+                "html_url": "https://github.com/org/tool/issues/203",
+                "reactions": {"total_count": 30},
+            },
+            "2026-12-26T00:00:00Z",
+        )
+        assert missing_plus_one["demand"]["community_metric"]["mentions"] == 30
+        assert missing_plus_one["verdict_heuristic"] == "CANDIDATE"
+
+    def test_dashboard_template_surfaces_expired_and_recheck_by(self):
+        with open(f"{extract.HERE}/dashboard.tmpl.html", encoding="utf-8") as f:
+            tmpl = f.read()
+        assert "x.expired" in tmpl
+        assert "x.recheckBy" in tmpl
+        assert "⌛ expired" in tmpl
+        assert "<span>Recheck by</span>" in tmpl
+        assert "excluded from promotion queue" in tmpl
 
     def test_throttles_immediately_on_403_or_429(self, tmp_path, http):
         http.add("api.github.com/search/issues", _http_err(429))

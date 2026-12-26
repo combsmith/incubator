@@ -123,11 +123,38 @@ def _ensure_recheck_by(rec):
     return {**rec, "recheck_by": rb}
 
 
+def _overlay_newer_base(r, e):
+    """Keep fresh supply/decay fields from `r` while carrying over prior community evidence from `e`."""
+    merged = dict(r)
+    fs = r.get("first_seen") or e.get("first_seen")
+    if fs:
+        merged["first_seen"] = fs
+    e_cm = (e.get("demand") or {}).get("community_metric")
+    if e_cm is not None:
+        demand = dict(merged.get("demand") or {})
+        demand["community_metric"] = e_cm
+        merged["demand"] = demand
+    comm_prov = [p for p in (e.get("provenance") or []) if p.get("mechanism") == "community-sizing"]
+    if comm_prov:
+        base_prov = [p for p in (merged.get("provenance") or []) if p.get("mechanism") != "community-sizing"]
+        merged["provenance"] = base_prov + comm_prov
+    if not (r.get("verdict_heuristic") or "").startswith("CANDIDATE") or not e.get("community_note"):
+        return merged
+    merged["community_note"] = e["community_note"]
+    if "corroboration_count" in e:
+        merged["corroboration_count"] = e["corroboration_count"]
+    if e.get("verdict_heuristic"):
+        merged["verdict_heuristic"] = e["verdict_heuristic"]
+    return merged
+
+
 def merge(base, enriched):
     """Every record in `base`, each replaced by its copy in `enriched` when it has one.
 
     The enriched copy is a rewrite from an earlier run, so it may predate the base row's
-    first_seen stamp: the base date is carried over rather than lost."""
+    first_seen stamp or a newer recheck upsert: first_seen is carried over, and when `base`
+    has a strictly newer `captured_at`, fresh supply/decay fields win while prior community
+    evidence is preserved."""
     if not os.path.exists(enriched):
         return _read(base)
     enriched_rows = _read(enriched)
@@ -139,6 +166,8 @@ def merge(base, enriched):
         e = by_key.get(_key(r))
         if e is None:
             out.append(r)
+        elif (r.get("captured_at") or "") > (e.get("captured_at") or ""):
+            out.append(_overlay_newer_base(r, e))
         elif "first_seen" not in e and "first_seen" in r:
             out.append({**e, "first_seen": r["first_seen"]})
         else:
@@ -202,7 +231,7 @@ def upsert_jsonl(path, new_rows):
     for row in new_rows:
         k = _key(row)
         if k not in seen:
-            out.append(row)
+            out.append(dict(replacements[k]))
             seen.add(k)
     write_jsonl_atomic(path, out)
     return len(new_rows)

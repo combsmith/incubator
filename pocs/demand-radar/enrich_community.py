@@ -295,6 +295,29 @@ def _load_records_preserving_prior(inp, out, only):
         return [json.loads(line) for line in f if line.strip()]
 
 
+def _load_base_rows(inp):
+    if not os.path.exists(inp):
+        return {}
+    with open(inp, encoding="utf-8") as f:
+        return {
+            (r.get("industry"), r.get("canonical_query")): r for r in (json.loads(line) for line in f if line.strip())
+        }
+
+
+def _apply_recomputed_verdict(r, base_row, cm):
+    nv, note = recompute(base_row, cm)
+    old_verdict = r.get("verdict_heuristic")
+    if note is not None:
+        r["verdict_heuristic"] = nv
+        r["corroboration_count"] = 2
+        r["community_note"] = note
+    elif cm.get("mentions") is not None and nv != old_verdict:
+        r["verdict_heuristic"] = nv
+        r.pop("corroboration_count", None)
+        r.pop("community_note", None)
+    return old_verdict, r.get("verdict_heuristic")
+
+
 def _stamp_enrichment(record, cm, collected_at):
     enriched = dict(cm)
     enriched["collected_at"] = collected_at
@@ -305,7 +328,7 @@ def _stamp_enrichment(record, cm, collected_at):
         record["demand"] = {}
     record["demand"]["community_metric"] = enriched
     if enriched.get("mentions") is not None and enriched.get("source") != "none":
-        prov = list(record.get("provenance") or [])
+        prov = [p for p in (record.get("provenance") or []) if p.get("mechanism") != "community-sizing"]
         prov.append(
             {
                 "mechanism": "community-sizing",
@@ -334,8 +357,15 @@ def run(inp=IN_PATH, out=OUT_PATH, source="", max_n=300, sleep=0.25, only=None):
     has_youtube_key = bool(os.environ.get("YOUTUBE_API_KEY"))
     if source == "youtube" and not has_youtube_key:
         raise StageError("Error: --source youtube requires YOUTUBE_API_KEY. Aborting instead of falling back.")
+    base_rows = _load_base_rows(inp)
     records = _load_records_preserving_prior(inp, out, only)
-    survivors = [r for r in records if not r.get("verdict_heuristic", "").startswith("REJECT")]
+    survivors = [
+        r
+        for r in records
+        if not (
+            base_rows.get((r.get("industry"), r.get("canonical_query")), r).get("verdict_heuristic") or ""
+        ).startswith("REJECT")
+    ]
     if only is not None:
         survivors = [r for r in survivors if (r.get("industry"), r.get("canonical_query")) in only]
     survivors.sort(key=supply_score, reverse=True)
@@ -366,13 +396,10 @@ def run(inp=IN_PATH, out=OUT_PATH, source="", max_n=300, sleep=0.25, only=None):
     for i, r in enumerate(targets):
         raw_cm = fetch_for(r, source or None, budget_left, rtoken, dead)
         cm = _stamp_enrichment(r, raw_cm, collected_at)
-        nv, note = recompute(r, cm)
-        old_verdict = r.get("verdict_heuristic")
+        base_row = base_rows.get((r.get("industry"), r.get("canonical_query")), r)
+        old_verdict, nv = _apply_recomputed_verdict(r, base_row, cm)
         if nv != old_verdict:
             changed.append((r.get("canonical_query", ""), old_verdict, nv, cm.get("mentions"), cm.get("source")))
-            r["verdict_heuristic"] = nv
-            r["corroboration_count"] = 2
-            r["community_note"] = note
         if (i + 1) % 50 == 0:
             print(f"  {i + 1}/{len(targets)}  budgets={budget_left}", flush=True)
         time.sleep(sleep)
