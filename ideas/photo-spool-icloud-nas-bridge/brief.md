@@ -1,6 +1,8 @@
 ---
 artifact: brief
-status: final
+status: graduated
+graduated_repo: combsmith/cloudalbumsync
+graduated_at: 2026-12-24
 ---
 
 # Decision Brief — PhotoSpool (icloud-nas-bridge)

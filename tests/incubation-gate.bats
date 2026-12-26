@@ -24,6 +24,16 @@ _make_complete_pkg() {
     sed -i.bak 's/<Idea Title>/Demo/g; s/<slug>/demo/g; s/<YYYY-MM-DD>/2026-07-12/g; s/<who>/tester/g; s#<link>#https://example.com#g' "$dir/$file"
     rm -f "$dir/$file.bak"
   done
+  awk '
+    { print }
+    /^\| FR-1 / {
+      print "| FR-2 | Export reports | should |"
+      print "| FR-3 | Audit logs | P1 |"
+    }
+    /^## Success Metrics$/ {
+      print "- Latency p95 < 200ms and >= 99% success rate."
+    }
+  ' "$dir/prd.md" > "$dir/prd.md.tmp" && mv "$dir/prd.md.tmp" "$dir/prd.md"
   echo "$dir"
 }
 
@@ -319,4 +329,238 @@ EOF
   source "$BATS_TEST_DIRNAME/../scripts/incubation-gate.sh"
   run fm_field "$f" status
   [ "$output" = "final" ]
+}
+
+@test "tier-3 PRD gate: rejects fewer than 3 unique FR-<N> IDs" {
+  local dir; dir="$(_make_complete_pkg)"
+  cat > "$dir/prd.md" <<'EOF'
+---
+artifact: prd
+status: final
+---
+## Vision
+Deliver value.
+## Target User
+Developers.
+## Functional Requirements
+- FR-1: First requirement (must)
+- FR-1: Repeated FR-1 again (should)
+- FR-2: Second requirement (could)
+## Success Metrics
+- Latency < 200ms and 99% uptime.
+## Scope & Non-Goals
+Non-goals: hosted UI.
+EOF
+  run check_package "$dir"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"prd.md"* && "$output" == *"FR-"* ]]
+}
+
+@test "tier-3 PRD gate: rejects missing priority markers and ignores non-word substrings" {
+  local dir; dir="$(_make_complete_pkg)"
+  cat > "$dir/prd.md" <<'EOF'
+---
+artifact: prd
+status: final
+---
+## Vision
+Deliver mustard over the shoulder.
+## Target User
+Teams running P10 servers.
+## Functional Requirements
+- FR-1: First requirement
+- FR-2: Second requirement
+- FR-3: Third requirement
+## Success Metrics
+- Adopt >= 3 teams.
+## Scope & Non-Goals
+Out of scope: billing.
+EOF
+  run check_package "$dir"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"prd.md"* && "$output" == *"priority"* ]]
+}
+
+@test "tier-3 PRD gate: rejects unquantified Success Metrics section and bare blockquotes" {
+  local dir; dir="$(_make_complete_pkg)"
+  cat > "$dir/prd.md" <<'EOF'
+---
+artifact: prd
+status: final
+---
+## Vision
+Deliver value with 100% focus outside metrics.
+## Target User
+Developers.
+## Functional Requirements
+- FR-1,FR-2,FR-3 (must)
+## Success Metrics
+> qualitative note only
+- Users report satisfaction.
+## Scope & Non-Goals
+Non-goals: enterprise SSO.
+EOF
+  run check_package "$dir"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"prd.md"* && "$output" == *"Metrics"* ]]
+}
+
+@test "tier-3 PRD gate: rejects missing Non-Goals / Out of Scope" {
+  local dir; dir="$(_make_complete_pkg)"
+  cat > "$dir/prd.md" <<'EOF'
+---
+artifact: prd
+status: final
+---
+## Vision
+Deliver value.
+## Target User
+Developers.
+## Functional Requirements
+- FR-1: One (P0)
+- FR-2: Two (P1)
+- FR-3: Three (P2)
+## Success Metrics
+- Error rate < 1%.
+EOF
+  run check_package "$dir"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"prd.md"* && "$output" == *"Non-Goals"* ]]
+}
+
+@test "tier-3 PRD gate: ignores template HTML comments and fenced code blocks" {
+  local dir; dir="$(_make_complete_pkg)"
+  cat > "$dir/prd.md" <<'EOF'
+---
+artifact: prd
+status: final
+---
+<!-- FR-1, FR-2, FR-3 must Non-Goals -->
+## Vision
+Deliver value.
+## Target User
+Developers.
+## Functional Requirements
+```text
+FR-1 FR-2 FR-3 must
+```
+## Success Metrics
+```text
+100% >= 5
+```
+## Summary
+No real requirements here.
+<!-- Out of Scope -->
+EOF
+  run check_package "$dir"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"prd.md"* && "$output" == *"FR-"* ]]
+}
+
+@test "tier-3 PRD gate: accepts adjacent FR IDs, numbered Success Metrics, and Out of Scope text" {
+  local dir; dir="$(_make_complete_pkg)"
+  cat > "$dir/prd.md" <<'EOF'
+---
+artifact: prd
+status: final
+---
+## Vision
+Deliver value.
+## Target User
+Developers.
+## Functional Requirements
+Covers FR-1,FR-2,FR-3.
+Priority: P2.
+## 8. Success Metrics
+- At least 3 of 5 interviews confirm the pain.
+## Notes
+**Out of Scope:** mobile builds.
+EOF
+  run check_package "$dir"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"COMPLETE ✅"* ]]
+}
+
+@test "tier-3 PRD gate: enforced on graduated packages and skipped on parked packages" {
+  local dir; dir="$(_make_complete_pkg)"
+  cat > "$dir/brief.md.new" <<'EOF'
+---
+artifact: brief
+status: graduated
+graduated_repo: combsmith/demo
+graduated_at: 2026-12-26
+---
+EOF
+  awk 'NR==1 && $0=="---"{skip=1;next} skip && $0=="---"{skip=0;next} !skip{print}' "$dir/brief.md" >> "$dir/brief.md.new"
+  mv "$dir/brief.md.new" "$dir/brief.md"
+  cat > "$dir/prd.md" <<'EOF'
+---
+artifact: prd
+status: final
+---
+## Vision
+V.
+## Target User
+U.
+## Functional Requirements
+- FR-1: Only one (must)
+## Success Metrics
+- 100% pass.
+## Non-Goals
+None.
+EOF
+  run check_package "$dir"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"GRADUATED (INCOMPLETE)"* && "$output" == *"FR-"* ]]
+
+  local pdir="$WORK/parked-tier3"; mkdir -p "$pdir"
+  cat > "$pdir/brief.md" <<'EOF'
+---
+artifact: brief
+status: parked
+parked_reason: "Paused before PRD"
+---
+## Problem
+Pain.
+## Target user
+Users.
+## Recommendation
+Park.
+EOF
+  cat > "$pdir/prd.md" <<'EOF'
+---
+artifact: prd
+status: draft
+---
+## Vision
+Incomplete PRD allowed when parked.
+EOF
+  run check_package "$pdir"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"PARKED ⏸️"* ]]
+}
+
+@test "tier-3 PRD gate: does not treat inline backtick HTML comment tokens as unclosed comments" {
+  local dir; dir="$(_make_complete_pkg)"
+  cat > "$dir/prd.md" <<'EOF'
+---
+artifact: prd
+status: final
+---
+## Vision
+Sanitize untrusted input.
+## Target User
+Maintainers.
+## Functional Requirements
+- FR-1: Strip unclosed (`<!--` to EOF) markers (`must`)
+- FR-2: Normalize Unicode (`should`)
+- FR-3: Audit logs (`could`)
+## Success Metrics
+- Recall >= 95%.
+## Scope & Non-Goals
+Out of scope: runtime sandboxing.
+EOF
+  run check_package "$dir"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"COMPLETE ✅"* ]]
 }
