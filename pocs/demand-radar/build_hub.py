@@ -46,10 +46,7 @@ def _unquote_scalar(val, quote):
 def _strip_inline_comment(val):
     if val.startswith("#"):
         return ""
-    for idx in range(1, len(val)):
-        if val[idx] == "#" and val[idx - 1].isspace():
-            return val[:idx].strip()
-    return val.strip()
+    return re.sub(r"(?<=\s)#.*$", "", val).strip()
 
 
 def _parse_scalar(raw):
