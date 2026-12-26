@@ -1,0 +1,135 @@
+name: AgentFirewall
+description: Zero-secret 4-layer prompt-injection & privilege-separation harness for GitHub Actions agent workflows.
+
+inputs:
+  command:
+    description: "CLI subcommand: audit-workflows, scan-payload, check-actor, or eval."
+    required: false
+    default: scan-payload
+  mode:
+    description: "Execution mode: enforce (default, fail-closed) or audit (warn-only continuation)."
+    required: false
+    default: enforce
+  event_path:
+    description: "Path to GitHub event JSON payload (defaults to GITHUB_EVENT_PATH)."
+    required: false
+    default: ""
+  event_name:
+    description: "GitHub event name override (defaults to GITHUB_EVENT_NAME)."
+    required: false
+    default: ""
+  feed_path:
+    description: "Optional raw untrusted text feed file path (tagged external_data_feed)."
+    required: false
+    default: ""
+  policy_path:
+    description: "Path to AgentFirewall policy YAML (defaults to bundled policy.default.yml)."
+    required: false
+    default: ""
+  workflows_dir:
+    description: "Workflows directory for audit-workflows."
+    required: false
+    default: .github/workflows
+  waivers_path:
+    description: "External expiring waivers YAML for audit-workflows."
+    required: false
+    default: .github/agent-firewall-waivers.yml
+  sanitized_path:
+    description: "Output path for nonce-enveloped sanitized payload text."
+    required: false
+    default: agent-firewall-sanitized.txt
+  report_path:
+    description: "Output path for secret-safe JSON report/quarantine record."
+    required: false
+    default: agent-firewall-report.json
+  actor:
+    description: "Actor login for check-actor."
+    required: false
+    default: ""
+  actor_type:
+    description: "Actor type (User or Bot) for check-actor."
+    required: false
+    default: User
+
+outputs:
+  decision:
+    description: "Policy decision: invoke_sanitized, read_only_only, skip, or quarantine."
+    value: ${{ steps.run.outputs.decision }}
+  trust_tier:
+    description: "Minimum resolved trust tier across all identities."
+    value: ${{ steps.run.outputs.trust_tier }}
+  score:
+    description: "Deterministic Layer 2 risk score (0-100)."
+    value: ${{ steps.run.outputs.score }}
+  sanitized_path:
+    description: "Path to normalized, nonce-enveloped payload artifact."
+    value: ${{ steps.run.outputs.sanitized_path }}
+  report_path:
+    description: "Path to JSON quarantine/audit report."
+    value: ${{ steps.run.outputs.report_path }}
+
+runs:
+  using: composite
+  steps:
+    - name: Run AgentFirewall
+      id: run
+      shell: bash
+      env:
+        AF_ACTION_PATH: ${{ github.action_path }}
+        AF_COMMAND: ${{ inputs.command }}
+        AF_MODE: ${{ inputs.mode }}
+        AF_EVENT_PATH: ${{ inputs.event_path }}
+        AF_EVENT_NAME: ${{ inputs.event_name }}
+        AF_FEED_PATH: ${{ inputs.feed_path }}
+        AF_POLICY_PATH: ${{ inputs.policy_path }}
+        AF_WORKFLOWS_DIR: ${{ inputs.workflows_dir }}
+        AF_WAIVERS_PATH: ${{ inputs.waivers_path }}
+        AF_SANITIZED_PATH: ${{ inputs.sanitized_path }}
+        AF_REPORT_PATH: ${{ inputs.report_path }}
+        AF_ACTOR: ${{ inputs.actor }}
+        AF_ACTOR_TYPE: ${{ inputs.actor_type }}
+      run: |
+        set -euo pipefail
+        POLICY="${AF_POLICY_PATH:-${AF_ACTION_PATH}/policy.default.yml}"
+        case "${AF_COMMAND}" in
+          audit-workflows)
+            python3 "${AF_ACTION_PATH}" audit-workflows \
+              --workflows-dir "${AF_WORKFLOWS_DIR}" \
+              --waivers "${AF_WAIVERS_PATH}"
+            ;;
+          scan-payload)
+            ARGS=(
+              scan-payload
+              --policy "${POLICY}"
+              --mode "${AF_MODE}"
+              --sanitized-path "${AF_SANITIZED_PATH}"
+              --report-path "${AF_REPORT_PATH}"
+            )
+            if [ -n "${AF_FEED_PATH}" ]; then
+              ARGS+=(--feed "${AF_FEED_PATH}")
+            else
+              ARGS+=(--event "${AF_EVENT_PATH:-${GITHUB_EVENT_PATH}}")
+              if [ -n "${AF_EVENT_NAME}" ]; then
+                ARGS+=(--event-name "${AF_EVENT_NAME}")
+              fi
+            fi
+            python3 "${AF_ACTION_PATH}" "${ARGS[@]}"
+            ;;
+          check-actor)
+            python3 "${AF_ACTION_PATH}" check-actor \
+              --actor "${AF_ACTOR:-${GITHUB_ACTOR:-}}" \
+              --actor-type "${AF_ACTOR_TYPE}" \
+              --policy "${POLICY}" \
+              --mode "${AF_MODE}" \
+              --report-path "${AF_REPORT_PATH}"
+            ;;
+          eval)
+            python3 "${AF_ACTION_PATH}" eval \
+              --corpus "${AF_ACTION_PATH}/corpus/fixtures.jsonl" \
+              --policy "${POLICY}"
+            ;;
+          *)
+            echo "::error::Unsupported AgentFirewall command: ${AF_COMMAND}"
+            exit 1
+            ;;
+        esac

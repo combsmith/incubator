@@ -1,0 +1,4 @@
+# Coverage scope for AgentFirewall modules (pytest-cov, run from this directory).
+[run]
+omit =
+    tests/*

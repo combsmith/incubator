@@ -1,0 +1,28 @@
+# Default AgentFirewall trust-tier policy (Layers 2-4).
+# Zero required secrets: classifier.enabled defaults to false.
+mode: enforce
+
+thresholds:
+  ambiguous: 25
+  block: 60
+
+limits:
+  max_raw_bytes: 2097152
+  max_payload_bytes: 262144
+
+bot_allowlist:
+  - "dependabot[bot]"
+  - "github-actions[bot]"
+  - "renovate[bot]"
+
+tier_actions:
+  trusted_maintainer: invoke_sanitized
+  verified_bot: invoke_sanitized
+  external_contributor: read_only_only
+  unknown_bot: quarantine
+  external_data_feed: quarantine
+
+classifier:
+  enabled: false
+  api_key_env: AGENT_FIREWALL_CLASSIFIER_API_KEY
+  timeout_seconds: 5.0
