@@ -124,27 +124,34 @@ def weekly_stages(stage, a, today, info, dives):
     )
     stage("select priority (slice)", lambda: weekly.pick_priority(per_vertical=a.per_vertical), fatal=True)
     throttled = []
+    deferred = []
 
     def supply():
         try:
             extract.run(keywords_path=weekly.WEEKLY_PATH, workers=2, rate=a.rate, max_n=a.max)
         except ThrottleError:
-            throttled.append(True)  # defer rechecks: the same iTunes endpoint is banning us
+            throttled.append("supply (iTunes)")  # defer downstream iTunes stages
             raise
 
     stage("supply (iTunes)", supply, fatal=False)
     refresh = set()
+    rescored_rows = []
     if a.recheck_max > 0 and throttled:
-        print("  ~~ iTunes throttled in the supply stage: deferring rechecks to a later run", flush=True)
+        print(f"  ~~ iTunes throttled in {throttled[0]}: deferring rechecks to a later run", flush=True)
+        deferred.append("recheck expired (iTunes)")
     elif a.recheck_max > 0:
         expired = weekly.select_expired_recheck(today, max_n=a.recheck_max)
         if expired:
-            stage(
-                "recheck expired (iTunes)",
-                lambda: extract.recheck(expired, workers=2, rate=a.rate),
-                fatal=False,
-            )
-            for rec in expired:
+
+            def do_recheck():
+                try:
+                    extract.recheck(expired, workers=2, rate=a.rate, rescored_out=rescored_rows)
+                except ThrottleError:
+                    throttled.append("recheck expired (iTunes)")
+                    raise
+
+            stage("recheck expired (iTunes)", do_recheck, fatal=False)
+            for rec in rescored_rows:
                 lapp = promotion_queue.disruption(rec)[2]
                 if lapp:
                     refresh.add(lapp.lower())
@@ -158,17 +165,37 @@ def weekly_stages(stage, a, today, info, dives):
     )
     # resented_giants skips every leader it already scanned, so this covers exactly the
     # markets that became proven since the last scan (plus earlier fetch failures).
-    stage(
-        "resented-giant scan (new proven markets)",
-        lambda: resented_giants.run(
-            max_n=a.resented_max, sleep=RESENTED_SLEEP, **({"refresh": refresh} if refresh else {})
-        ),
-        fatal=False,
-    )
+    if throttled:
+        print(
+            f"  ~~ iTunes throttled in {throttled[0]}: deferring resented-giant scan to a later run",
+            flush=True,
+        )
+        deferred.append("resented-giant scan (new proven markets)")
+    else:
+
+        def scan_resented():
+            try:
+                resented_giants.run(
+                    max_n=a.resented_max, sleep=RESENTED_SLEEP, **({"refresh": refresh} if refresh else {})
+                )
+            except ThrottleError:
+                throttled.append("resented-giant scan")
+                raise
+
+        stage("resented-giant scan (new proven markets)", scan_resented, fatal=False)
     # deep dives pick from the exported board (new rows, by score), then the common tail
     # re-exports so the board links the briefs just written
     stage("export dashboard data", export_dashboard.main, fatal=True)
-    stage("deep dives", lambda: weekly.deep_dives(n=a.deep_dives, rate=a.rate, written=dives), fatal=False)
+    if throttled:
+        print(
+            f"  ~~ iTunes throttled in {throttled[0]}: deferring deep dives to a later run",
+            flush=True,
+        )
+        deferred.append("deep dives")
+    else:
+        stage("deep dives", lambda: weekly.deep_dives(n=a.deep_dives, rate=a.rate, written=dives), fatal=False)
+    if deferred:
+        info["deferred"] = deferred
 
 
 def main():

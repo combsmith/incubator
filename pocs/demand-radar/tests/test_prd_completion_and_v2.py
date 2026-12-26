@@ -127,6 +127,51 @@ class TestImmediateThrottleBreakers:
         assert len(http.calls) == 1
         assert out.exists()
 
+    def test_resented_giants_refresh_preserves_prior_valid_record_on_transient_errors(
+        self, tmp_path, write_jsonl, monkeypatch
+    ):
+        prior_lookup = {
+            "app": "LookupFail",
+            "id": None,
+            "market": 12000,
+            "vert": "pets",
+            "kw": "k1",
+            "leaderR": 4.7,
+            "resented": True,
+            "resent_frac": 0.55,
+            "cat_hits": {"pricing": 6, "ads": 0, "enshittification": 0, "missing": 0},
+            "gripes": [{"r": 1, "t": "Paywall", "b": "Too pricey", "c": ["pricing"]}],
+        }
+        prior_reviews = {
+            "app": "ReviewFail",
+            "id": 22,
+            "market": 15000,
+            "vert": "pets",
+            "kw": "k2",
+            "leaderR": 4.6,
+            "resented": True,
+            "resent_frac": 0.60,
+            "cat_hits": {"pricing": 4, "ads": 2, "enshittification": 0, "missing": 0},
+            "gripes": [{"r": 1, "t": "Ads", "b": "Full of ads", "c": ["ads"]}],
+        }
+        inp = write_jsonl(
+            tmp_path / "records.jsonl",
+            [
+                make_record("k1", market=12000, solutions=[{"app": "LookupFail", "rating_count": 12000}]),
+                make_record("k2", market=15000, solutions=[{"app": "ReviewFail", "id": 22, "rating_count": 15000}]),
+            ],
+        )
+        out = tmp_path / "resented.json"
+        out.write_text(json.dumps({"lookupfail": prior_lookup, "reviewfail": prior_reviews}), encoding="utf-8")
+        monkeypatch.setattr(rg, "resolve_id", lambda name: (_ for _ in ()).throw(OSError("timeout")))
+        monkeypatch.setattr(rg, "fetch_low_reviews", lambda tid: None)
+        res = rg.run(inp=inp, out_path=str(out), sleep=0, refresh={"lookupfail", "reviewfail"})
+        assert res["lookupfail"] == prior_lookup
+        assert res["reviewfail"] == prior_reviews
+        saved = json.loads(out.read_text(encoding="utf-8"))
+        assert saved["lookupfail"] == prior_lookup
+        assert saved["reviewfail"] == prior_reviews
+
 
 # ───────────────────────── Genre-collision guard & digest delta alerts ─────────────────────────
 
@@ -472,6 +517,127 @@ class TestDecayNormalizationAndLabels:
         pipeline.main()
         assert ("recheck", 1) in calls
 
+    def test_weekly_pipeline_derives_refresh_from_rescored_rows_not_expired(self, monkeypatch, argv):
+        calls = []
+        monkeypatch.setattr(pipeline, "_today", lambda: TODAY)
+        monkeypatch.setattr(pipeline.weekly, "snapshot", lambda: {"rows": [], "resented": {}, "records": 1})
+        monkeypatch.setattr(pipeline.weekly, "count_records", lambda *a: 1)
+        monkeypatch.setattr(pipeline.weekly, "priority_keys", lambda *a: set())
+        monkeypatch.setattr(pipeline.generate_keywords, "run", lambda: calls.append("gen"))
+        monkeypatch.setattr(pipeline.weekly, "select_slice", lambda *a, **k: {"exhausted": True})
+        monkeypatch.setattr(pipeline.broad_pass, "run", lambda **k: calls.append("broad"))
+        monkeypatch.setattr(pipeline.weekly, "pick_priority", lambda **k: calls.append("pick"))
+        monkeypatch.setattr(pipeline.extract, "run", lambda **k: calls.append("extract"))
+        old_rec = make_record(
+            "old kw",
+            industry="pets",
+            market=20000,
+            solutions=[{"app": "OldLeader", "rating_count": 20000}],
+        )
+        new_rec = make_record(
+            "old kw",
+            industry="pets",
+            market=25000,
+            solutions=[{"app": "NewLeader", "rating_count": 25000}],
+        )
+        monkeypatch.setattr(pipeline.weekly, "select_expired_recheck", lambda today, max_n=20: [old_rec])
+
+        def fake_recheck(targets, rescored_out=None, **k):
+            assert rescored_out is not None
+            rescored_out.append(new_rec)
+            calls.append(("recheck", len(targets)))
+
+        monkeypatch.setattr(pipeline.extract, "recheck", fake_recheck)
+        monkeypatch.setattr(pipeline.records, "stamp_first_seen", lambda *a: calls.append("stamp"))
+        monkeypatch.setattr(pipeline.enrich_community, "run", lambda **k: calls.append("enrich"))
+        monkeypatch.setattr(pipeline.resented_giants, "run", lambda **k: calls.append(("resented", k.get("refresh"))))
+        monkeypatch.setattr(pipeline.export_dashboard, "main", lambda: calls.append("export"))
+        monkeypatch.setattr(pipeline.weekly, "deep_dives", lambda **k: calls.append("deepdive"))
+        monkeypatch.setattr(pipeline.rank_starter_list, "main", lambda: calls.append("rank"))
+        monkeypatch.setattr(pipeline.promotion_queue, "main", lambda: calls.append("queue"))
+        monkeypatch.setattr(pipeline.digest, "run", lambda **k: calls.append("digest"))
+        monkeypatch.setattr(pipeline, "build_dashboard", lambda: calls.append("build"))
+        argv("--preset", "weekly", "--recheck-max", "5")
+        pipeline.main()
+        assert ("resented", {"newleader"}) in calls
+
+    def test_extract_recheck_populates_rescored_out(self, tmp_path, write_jsonl, monkeypatch):
+        path = write_jsonl(tmp_path / "records.jsonl", [make_record("mood tracker", industry="mental-wellness")])
+        monkeypatch.setattr(extract, "fetch", lambda *a, **k: ([], True))
+        monkeypatch.setattr(extract, "_next_at", [0.0])
+        rescored = []
+        extract.recheck(
+            [{"industry": "mental-wellness", "canonical_query": "mood tracker"}],
+            out_path=str(path),
+            workers=1,
+            rate=600,
+            rescored_out=rescored,
+        )
+        assert len(rescored) == 1
+        assert rescored[0]["canonical_query"] == "mood tracker"
+
+    @pytest.mark.parametrize("throttle_stage", ["supply", "recheck", "resented"])
+    def test_weekly_pipeline_skips_downstream_itunes_stages_when_throttled(
+        self, monkeypatch, argv, capsys, throttle_stage
+    ):
+        calls = []
+        monkeypatch.setattr(pipeline, "_today", lambda: TODAY)
+        monkeypatch.setattr(pipeline.weekly, "snapshot", lambda: {"rows": [], "resented": {}, "records": 1})
+        monkeypatch.setattr(pipeline.weekly, "count_records", lambda *a: 1)
+        monkeypatch.setattr(pipeline.weekly, "priority_keys", lambda *a: set())
+        monkeypatch.setattr(pipeline.generate_keywords, "run", lambda: calls.append("gen"))
+        monkeypatch.setattr(pipeline.weekly, "select_slice", lambda *a, **k: {"exhausted": True})
+        monkeypatch.setattr(pipeline.broad_pass, "run", lambda **k: calls.append("broad"))
+        monkeypatch.setattr(pipeline.weekly, "pick_priority", lambda **k: calls.append("pick"))
+
+        def fake_extract(**k):
+            calls.append("extract")
+            if throttle_stage == "supply":
+                raise errors.ThrottleError("429 supply")
+
+        def fake_recheck(targets, **k):
+            calls.append("recheck")
+            if throttle_stage == "recheck":
+                raise errors.ThrottleError("429 recheck")
+
+        def fake_resented(**k):
+            calls.append("resented")
+            if throttle_stage == "resented":
+                raise errors.ThrottleError("429 resented")
+
+        monkeypatch.setattr(pipeline.extract, "run", fake_extract)
+        monkeypatch.setattr(
+            pipeline.weekly,
+            "select_expired_recheck",
+            lambda today, max_n=20: [{"industry": "pets", "canonical_query": "old kw"}],
+        )
+        monkeypatch.setattr(pipeline.extract, "recheck", fake_recheck)
+        monkeypatch.setattr(pipeline.records, "stamp_first_seen", lambda *a: calls.append("stamp"))
+        monkeypatch.setattr(pipeline.enrich_community, "run", lambda **k: calls.append("enrich"))
+        monkeypatch.setattr(pipeline.resented_giants, "run", fake_resented)
+        monkeypatch.setattr(pipeline.export_dashboard, "main", lambda: calls.append("export"))
+        monkeypatch.setattr(pipeline.weekly, "deep_dives", lambda **k: calls.append("deepdive"))
+        monkeypatch.setattr(pipeline.rank_starter_list, "main", lambda: calls.append("rank"))
+        monkeypatch.setattr(pipeline.promotion_queue, "main", lambda: calls.append("queue"))
+        monkeypatch.setattr(pipeline.digest, "run", lambda **k: calls.append("digest"))
+        monkeypatch.setattr(pipeline, "build_dashboard", lambda: calls.append("build"))
+        argv("--preset", "weekly", "--recheck-max", "5")
+        with pytest.raises(SystemExit) as exc:
+            pipeline.main()
+        assert exc.value.code == 1
+        assert "deepdive" not in calls
+        if throttle_stage == "supply":
+            assert "recheck" not in calls
+            assert "resented" not in calls
+        elif throttle_stage == "recheck":
+            assert "recheck" in calls
+            assert "resented" not in calls
+        else:
+            assert "recheck" in calls
+            assert "resented" in calls
+        out = capsys.readouterr().out
+        assert "deferring deep dives" in out
+
     def test_normalize_community_anchors_and_calibration_file(self):
         assert records.normalize_community(None, "hackernews") is None
         assert records.normalize_community(True, "hackernews") is None
@@ -530,6 +696,132 @@ class TestDecayNormalizationAndLabels:
         loaded = records.load_current(str(tmp_path))
         assert loaded[0]["demand"]["app_store_volume"] == 48
         assert loaded[0]["recheck_by"] == "2026-12-31"
+
+    def test_load_current_tightens_recheck_by_for_resented_leader(self, tmp_path, write_jsonl):
+        (tmp_path / "output").mkdir(exist_ok=True)
+        (tmp_path / "output" / "resented.json").write_text(
+            json.dumps({"quizlet": {"app": "Quizlet", "resented": True, "resent_frac": 0.5}}),
+            encoding="utf-8",
+        )
+        write_jsonl(
+            tmp_path / "output" / "records.jsonl",
+            [
+                {
+                    **make_record(
+                        "flashcards",
+                        gap="served",
+                        market=100000,
+                        leader_rating=4.7,
+                        disruption=False,
+                        solutions=[{"app": "Quizlet", "rating_count": 100000, "rating": 4.7}],
+                    ),
+                    "captured_at": "2026-12-01T00:00:00Z",
+                    "recheck_by": "2027-01-15",
+                },
+                {
+                    **make_record(
+                        "already tighter",
+                        gap="stale",
+                        market=100000,
+                        leader_rating=4.7,
+                        disruption=False,
+                        solutions=[{"app": "Quizlet", "rating_count": 100000, "rating": 4.7}],
+                    ),
+                    "captured_at": "2026-12-01T00:00:00Z",
+                    "recheck_by": "2026-12-15",
+                },
+                {
+                    **make_record(
+                        "not resented",
+                        gap="served",
+                        market=100000,
+                        leader_rating=4.7,
+                        disruption=False,
+                        solutions=[{"app": "CalmApp", "rating_count": 100000, "rating": 4.7}],
+                    ),
+                    "captured_at": "2026-12-01T00:00:00Z",
+                    "recheck_by": "2027-01-15",
+                },
+            ],
+        )
+        by_kw = {r["canonical_query"]: r for r in records.load_current(str(tmp_path))}
+        assert by_kw["flashcards"]["recheck_by"] == "2026-12-22"
+        assert by_kw["already tighter"]["recheck_by"] == "2026-12-15"
+        assert by_kw["not resented"]["recheck_by"] == "2027-01-15"
+
+    def test_overlay_newer_base_recomputes_community_verdict_without_community_note(self, tmp_path, write_jsonl):
+        base = write_jsonl(
+            tmp_path / "records.jsonl",
+            [
+                {
+                    **make_record(
+                        "zero mentions", industry="gaming-companions", channel="community", verdict="CANDIDATE*"
+                    ),
+                    "captured_at": "2026-12-26T04:00:00Z",
+                    "recheck_by": "2027-01-25",
+                },
+                {
+                    **make_record(
+                        "strong mentions", industry="gaming-companions", channel="community", verdict="CANDIDATE*"
+                    ),
+                    "captured_at": "2026-12-26T04:00:00Z",
+                    "recheck_by": "2027-01-25",
+                },
+                {
+                    **make_record(
+                        "fallback note", industry="gaming-companions", channel="community", verdict="CANDIDATE*"
+                    ),
+                    "captured_at": "2026-12-26T04:00:00Z",
+                    "recheck_by": "2027-01-25",
+                },
+            ],
+        )
+        enriched = write_jsonl(
+            tmp_path / "records.enriched.jsonl",
+            [
+                {
+                    **make_record(
+                        "zero mentions",
+                        industry="gaming-companions",
+                        channel="community",
+                        verdict="WATCH",
+                        community={"source": "hackernews", "mentions": 0},
+                    ),
+                    "captured_at": "2026-07-01T00:00:00Z",
+                },
+                {
+                    **make_record(
+                        "strong mentions",
+                        industry="gaming-companions",
+                        channel="community",
+                        verdict="WATCH",
+                        community={"source": "hackernews", "mentions": 1307},
+                    ),
+                    "captured_at": "2026-07-01T00:00:00Z",
+                },
+                {
+                    **make_record(
+                        "fallback note",
+                        industry="gaming-companions",
+                        channel="community",
+                        verdict="WATCH",
+                        community={"source": "hackernews", "mentions": None},
+                    ),
+                    "captured_at": "2026-07-01T00:00:00Z",
+                    "community_note": "community-weak",
+                    "corroboration_count": 2,
+                },
+            ],
+        )
+        merged = {r["canonical_query"]: r for r in records.merge(base, enriched)}
+        assert merged["zero mentions"]["verdict_heuristic"] == "REJECT"
+        assert merged["zero mentions"]["community_note"] == "community-too-thin"
+        assert merged["zero mentions"]["corroboration_count"] == 2
+        assert merged["strong mentions"]["verdict_heuristic"] == "CANDIDATE"
+        assert merged["strong mentions"]["community_note"] == "community-corroborated"
+        assert merged["strong mentions"]["corroboration_count"] == 2
+        assert merged["fallback note"]["verdict_heuristic"] == "WATCH"
+        assert merged["fallback note"]["community_note"] == "community-weak"
 
 
 # ───────────────────────── FR-2 & FR-3: promotion_queue & promote ─────────────────────────
@@ -703,6 +995,79 @@ class TestPromotionQueueAndPromote:
         assert "``promote.py --target 'Pipe \\| `id` App'``" in md
         assert "``python3 pocs/demand-radar/promote.py --target 'Pipe | `id` App'``" in md
 
+    def test_queue_ignores_non_qualifying_resented_data_and_takes_max_score(self):
+        live = "2027-02-01"
+        recs = [
+            {
+                **make_record(
+                    "aquarium planner",
+                    industry="pets",
+                    channel="app-store",
+                    market=20000,
+                    leader_rating=4.17,
+                    disruption=True,
+                    solutions=[{"app": "Aquarium Planner", "rating": 4.17, "rating_count": 20000}],
+                ),
+                "recheck_by": live,
+            },
+            {
+                **make_record(
+                    "both qualify star higher",
+                    industry="pets",
+                    channel="app-store",
+                    market=30000,
+                    leader_rating=3.0,
+                    disruption=True,
+                    solutions=[{"app": "BothStarHigh", "rating": 3.0, "rating_count": 30000}],
+                ),
+                "recheck_by": live,
+            },
+            {
+                **make_record(
+                    "both qualify resent higher",
+                    industry="pets",
+                    channel="app-store",
+                    market=30000,
+                    leader_rating=4.1,
+                    disruption=True,
+                    solutions=[{"app": "BothResentHigh", "rating": 4.1, "rating_count": 30000}],
+                ),
+                "recheck_by": live,
+            },
+        ]
+        resented = {
+            "aquarium planner": {
+                "app": "Aquarium Planner",
+                "resented": False,
+                "resent_frac": 0.23,
+                "cat_hits": {"pricing": 5},
+                "gripes": [{"r": 1, "t": "Old", "b": "Not resent"}],
+            },
+            "bothstarhigh": {
+                "app": "BothStarHigh",
+                "resented": True,
+                "resent_frac": 0.45,
+                "cat_hits": {"ads": 5},
+                "gripes": [],
+            },
+            "bothresenthigh": {
+                "app": "BothResentHigh",
+                "resented": True,
+                "resent_frac": 0.65,
+                "cat_hits": {"pricing": 8},
+                "gripes": [],
+            },
+        }
+        entries, _ = pq.build_queue(recs, {}, resented, today=TODAY)
+        by_target = {e["target"]: e for e in entries}
+        aq = by_target["Aquarium Planner"]
+        assert aq["resentFrac"] == pytest.approx(0.0)
+        assert aq["cats"] == []
+        assert aq["gripes"] == []
+        assert aq["rankScore"] == pytest.approx(0.215, abs=0.001)
+        assert by_target["BothStarHigh"]["rankScore"] == pytest.approx(0.8, abs=0.001)
+        assert by_target["BothResentHigh"]["rankScore"] == pytest.approx(0.65, abs=0.001)
+
     def test_promote_collapses_multiline_gripe_text(self, tmp_path, write_jsonl):
         here = self._fixture_dir(tmp_path, write_jsonl)
         resented_path = here / "output" / "resented.json"
@@ -858,6 +1223,40 @@ class TestOssSignals:
             )
         assert len(http.calls) == 1
 
+    def test_dedupes_overlapping_topic_issues_and_caps_unauthenticated_rate(self, tmp_path, http, monkeypatch):
+        monkeypatch.setattr(oss_signals, "_next_at", [0.0])
+        monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+        shared_issue = {
+            "id": 999,
+            "title": "Shared enhancement",
+            "repository_url": "https://api.github.com/repos/org/tool",
+            "html_url": "https://github.com/org/tool/issues/999",
+            "reactions": {"+1": 40},
+            "comments": 2,
+        }
+        url_only_issue = {
+            "title": "URL keyed enhancement",
+            "repository_url": "https://api.github.com/repos/org/tool",
+            "html_url": "https://github.com/org/tool/issues/1000",
+            "reactions": {"+1": 15},
+            "comments": 1,
+        }
+        http.add("q=sync", {"items": [shared_issue, url_only_issue]})
+        http.add("q=backup", {"items": [shared_issue, url_only_issue]})
+        http.add("api.github.com/search/repositories", {"items": []})
+        monkeypatch.setattr(oss_signals.time, "sleep", lambda *_: None)
+        res = oss_signals.run(
+            topics=("sync", "backup"),
+            per_topic=5,
+            out_jsonl=str(tmp_path / "o.jsonl"),
+            out_md=str(tmp_path / "o.md"),
+            today=TODAY,
+            token=None,
+            rate=15.0,
+        )
+        assert len(res) == 2
+        assert oss_signals._min_interval[0] == pytest.approx(60.0 / 9.0)
+
     def test_pipeline_include_oss_opt_in(self, monkeypatch, argv):
         calls = []
         monkeypatch.setattr(pipeline.select_priority, "run", lambda **k: calls.append("select"))
@@ -916,7 +1315,8 @@ class TestBuildHub:
         assert "Template" not in html_text
         assert 'href="demand-radar/"' in html_text
         assert "https://www.googletagmanager.com/gtag/js?id=G-RKM2V4WQ9D" in html_text
-        assert "send_page_view" in html_text
+        assert "gtag('config', 'G-RKM2V4WQ9D');" in html_text
+        assert "send_page_view" not in html_text
         assert "https://github.com/combsmith/beta" in html_text
         assert "https://github.com/combsmith/incubator/tree/main/ideas/alpha-app" in html_text
         assert "http://" not in html_text
@@ -925,3 +1325,19 @@ class TestBuildHub:
         assert '>1</span><span class="lbl">Complete / Active Packages</span>' in html_text
         assert '>1</span><span class="lbl">Graduated</span>' in html_text
         assert '>1</span><span class="lbl">Parked</span>' in html_text
+
+    def test_bullet_value_does_not_cross_newlines_and_url_re_excludes_markdown_delims(self):
+        text = (
+            "# Title\n"
+            "- **Source Discussion:**   \n"
+            "- **Last updated:** 2026-12-20\n"
+            "- **Graduated repo:** [beta](https://github.com/combsmith/beta).\n"
+        )
+        assert build_hub._bullet_value(text, "Source Discussion:") == ""
+        assert build_hub._bullet_value(text, "Last updated:") == "2026-12-20"
+        assert (
+            build_hub._first_https(build_hub._bullet_value(text, "Graduated repo"))
+            == "https://github.com/combsmith/beta"
+        )
+        assert build_hub._first_https("See [link](https://example.com/a)") == "https://example.com/a"
+        assert build_hub._first_https("Arr [https://example.com/b]") == "https://example.com/b"

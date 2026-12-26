@@ -460,7 +460,7 @@ def _raise_if_aborted(aborted, counts, throttle_info):
     )
 
 
-def recheck(targets, out_path=OUT_PATH, workers=2, limit=20, rate=18.0, country="us"):
+def recheck(targets, out_path=OUT_PATH, workers=2, limit=20, rate=18.0, country="us", rescored_out=None):
     """Re-score an explicit list of expired records and atomically upsert them into out_path."""
     _min_interval[0] = 60.0 / max(1.0, rate)
     pending = [
@@ -480,6 +480,8 @@ def recheck(targets, out_path=OUT_PATH, workers=2, limit=20, rate=18.0, country=
     counts, aborted, throttle_info = _execute_batch(pending, workers, limit, country, captured_at, rescored.append)
     if rescored:
         upsert_jsonl(out_path, rescored)
+        if rescored_out is not None:
+            rescored_out.extend(rescored)
     _raise_if_aborted(aborted, counts, throttle_info)
     print(f"RECHECK DONE. refreshed {counts['ok']} records ({counts['fail']} failed) -> {out_path}", flush=True)
     return counts

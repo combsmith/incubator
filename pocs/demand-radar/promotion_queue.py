@@ -90,19 +90,21 @@ def _is_community_gap(rec):
     return (rec.get("corroboration_count") or 0) >= 2
 
 
-def _disrupt_rank_score(resent_frac, leader_r):
+def _disrupt_rank_score(resent_frac, leader_r, star_dis=False):
+    star_score = round(min(1.0, max(0.1, (4.6 - (leader_r if leader_r is not None else 4.2)) / 2.0)), 3)
     if resent_frac > 0.0:
-        return round(min(1.0, max(0.0, resent_frac)), 3)
-    return round(min(1.0, max(0.1, (4.6 - (leader_r if leader_r is not None else 4.2)) / 2.0)), 3)
+        resent_score = round(min(1.0, max(0.0, resent_frac)), 3)
+        return max(resent_score, star_score) if star_dis else resent_score
+    return star_score
 
 
-def _add_disrupt(disrupt_map, lapp, ms, lr, rg, rec, labels, vol_status):
+def _add_disrupt(disrupt_map, lapp, ms, lr, rg, rec, labels, vol_status, star_dis=False):
     key = lapp.lower()
     rg = rg or {}
     ev = _kw_evidence(rec, labels, volume_status=vol_status)
     resent_frac = float(rg.get("resent_frac") or 0.0)
     eff_lr = lr if lr is not None else rg.get("leaderR")
-    rank_score = _disrupt_rank_score(resent_frac, eff_lr)
+    rank_score = _disrupt_rank_score(resent_frac, eff_lr, star_dis=star_dis)
     if key not in disrupt_map:
         disrupt_map[key] = {
             "kind": "disrupt",
@@ -123,8 +125,11 @@ def _add_disrupt(disrupt_map, lapp, ms, lr, rg, rec, labels, vol_status):
         entry["market"] = ms
     if resent_frac > entry["resentFrac"]:
         entry["resentFrac"] = resent_frac
-        entry["rankScore"] = rank_score
-    elif entry["resentFrac"] <= 0.0 and rank_score > entry["rankScore"]:
+        if not entry["cats"] and rg.get("cat_hits"):
+            entry["cats"] = [c for c in ("pricing", "ads", "enshittification") if (rg.get("cat_hits") or {}).get(c)]
+        if not entry["gripes"] and rg.get("gripes"):
+            entry["gripes"] = list(rg.get("gripes") or [])
+    if rank_score > entry["rankScore"]:
         entry["rankScore"] = rank_score
     if vol_status == "verified":
         entry["volumeStatus"] = "verified"
@@ -163,13 +168,27 @@ def build_queue(records_list, labels, resented, today=None):
         rg = resented.get((lapp or "").lower()) if lapp else None
         res_flag = bool(rg and rg.get("resented"))
         resent_frac = rg.get("resent_frac") if rg else None
-        is_disrupt = bool(lapp) and (
-            (res_flag and isinstance(resent_frac, (int, float)) and resent_frac >= RESENT_MIN) or star_dis
+        qualifies_resent = bool(
+            res_flag
+            and not isinstance(resent_frac, bool)
+            and isinstance(resent_frac, (int, float))
+            and resent_frac >= RESENT_MIN
         )
+        is_disrupt = bool(lapp) and (qualifies_resent or star_dis)
         if is_disrupt:
             allowed, vol_status = _disrupt_volume_gate(rec, labels)
             if allowed:
-                _add_disrupt(disrupt_map, lapp, ms, lr, rg, rec, labels, vol_status)
+                _add_disrupt(
+                    disrupt_map,
+                    lapp,
+                    ms,
+                    lr,
+                    rg if qualifies_resent else None,
+                    rec,
+                    labels,
+                    vol_status,
+                    star_dis=star_dis,
+                )
             continue
         if _is_community_gap(rec):
             community_entries.append(_community_entry(rec, labels))

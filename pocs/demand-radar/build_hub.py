@@ -18,7 +18,7 @@ DEFAULT_IDEAS = os.path.join(REPO_ROOT, "ideas")
 DEFAULT_DATA = os.path.join(HERE, "output", "dashboard-data.json")
 DEFAULT_QUEUE = os.path.join(HERE, "output", "promotion-queue.md")
 DEFAULT_OUT = os.path.join(REPO_ROOT, "_site", "index.html")
-URL_RE = re.compile(r"https://[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]+")
+URL_RE = re.compile(r"https://[A-Za-z0-9._~:/?#@!$&'*+,;=%-]+")
 
 
 def _parse_frontmatter(text):
@@ -37,14 +37,27 @@ def _parse_frontmatter(text):
 
 
 def _bullet_value(text, label_prefix):
-    pattern = re.compile(rf"^-\s+\*\*{re.escape(label_prefix)}[^*]*\*\*\s*(.+)$", re.MULTILINE | re.IGNORECASE)
-    match = pattern.search(text)
-    return match.group(1).strip() if match else ""
+    want = label_prefix.lower()
+    for raw in text.splitlines():
+        if not raw.startswith("-"):
+            continue
+        rest = raw[1:]
+        if not rest or not rest[0].isspace():
+            continue
+        rest = rest.lstrip()
+        if not rest.startswith("**"):
+            continue
+        close = rest.find("**", 2)
+        if close == -1:
+            continue
+        if rest[2:close].lower().startswith(want):
+            return rest[close + 2 :].strip()
+    return ""
 
 
 def _first_https(text):
     match = URL_RE.search(text or "")
-    return match.group(0).rstrip(").,;") if match else ""
+    return match.group(0).rstrip(".,;") if match else ""
 
 
 def _classify_stage(fm_status, body_status):
@@ -174,7 +187,7 @@ def build(ideas_dir=DEFAULT_IDEAS, data_path=DEFAULT_DATA, queue_path=DEFAULT_QU
   window.dataLayer = window.dataLayer || [];
   function gtag(){{dataLayer.push(arguments);}}
   gtag('js', new Date());
-  gtag('config', 'G-RKM2V4WQ9D', {{ 'send_page_view': false }});
+  gtag('config', 'G-RKM2V4WQ9D');
 </script>
 <style>
   :root {{ color-scheme: light dark; --bg: #0f172a; --card: #1e293b; --fg: #f8fafc; --muted: #94a3b8; --accent: #38bdf8; --border: #334155; }}

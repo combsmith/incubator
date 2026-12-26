@@ -146,7 +146,8 @@ _perms() {
   printf '%s\n' "$stage" | grep -qF '<loc>https://incubator.combsmith.com/</loc>'
   printf '%s\n' "$stage" | grep -qF '<loc>https://incubator.combsmith.com/demand-radar/</loc>'
   grep -qF 'https://www.googletagmanager.com/gtag/js?id=G-RKM2V4WQ9D' "$hub"
-  grep -qF 'send_page_view' "$hub"
+  grep -qF "gtag('config', 'G-RKM2V4WQ9D');" "$hub"
+  if grep -qF 'send_page_view' "$hub"; then false; fi
 }
 
 # ── action pinning ──────────────────────────────────────────────────────────────

@@ -111,16 +111,40 @@ def apply_mobileaction_label(rec, labels):
     return {**rec, "demand": demand}
 
 
-def _ensure_recheck_by(rec):
-    if rec.get("recheck_by"):
-        return rec
+def load_resented_apps(here):
+    """Load lowercased leader app names marked `resented: True` in output/resented.json."""
+    path = os.path.join(here, "output", "resented.json")
+    if not os.path.exists(path):
+        return set()
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return set()
+    if not isinstance(data, dict):
+        return set()
+    return {k.lower() for k, v in data.items() if isinstance(v, dict) and v.get("resented") is True}
+
+
+def _ensure_recheck_by(rec, resented_apps=None):
     captured = rec.get("captured_at") or rec.get("first_seen")
     gap_type = (rec.get("gap") or {}).get("gap_type")
-    disruption = bool((rec.get("supply") or {}).get("disruption"))
-    rb = compute_recheck_by(captured, gap_type, disruption=disruption)
+    is_disrupt = bool((rec.get("supply") or {}).get("disruption"))
+    if not is_disrupt and resented_apps:
+        from export_dashboard import disruption
+
+        lapp = disruption(rec)[2]
+        if lapp and lapp.lower() in resented_apps:
+            is_disrupt = True
+    existing = rec.get("recheck_by")
+    if existing and not is_disrupt:
+        return rec
+    rb = compute_recheck_by(captured, gap_type, disruption=is_disrupt)
     if rb is None:
         return rec
-    return {**rec, "recheck_by": rb}
+    if not existing or (is_disrupt and rb < existing):
+        return {**rec, "recheck_by": rb}
+    return rec
 
 
 def _overlay_newer_base(r, e):
@@ -138,7 +162,23 @@ def _overlay_newer_base(r, e):
     if comm_prov:
         base_prov = [p for p in (merged.get("provenance") or []) if p.get("mechanism") != "community-sizing"]
         merged["provenance"] = base_prov + comm_prov
-    if not (r.get("verdict_heuristic") or "").startswith("CANDIDATE") or not e.get("community_note"):
+    if not (r.get("verdict_heuristic") or "").startswith("CANDIDATE"):
+        return merged
+    mentions = e_cm.get("mentions") if isinstance(e_cm, dict) else None
+    has_numeric_mentions = isinstance(mentions, (int, float)) and not isinstance(mentions, bool)
+    if r.get("discovery_channel") == "community" and has_numeric_mentions:
+        corr, thin = COMMUNITY_THRESHOLDS.get(e_cm.get("source", ""), (300, 50))
+        if mentions >= corr:
+            nv, note = "CANDIDATE", "community-corroborated"
+        elif mentions < thin:
+            nv, note = "REJECT", "community-too-thin"
+        else:
+            nv, note = "WATCH", "community-weak"
+        merged["verdict_heuristic"] = nv
+        merged["community_note"] = note
+        merged["corroboration_count"] = 2
+        return merged
+    if not e.get("community_note"):
         return merged
     merged["community_note"] = e["community_note"]
     if "corroboration_count" in e:
@@ -188,7 +228,8 @@ def load_current(here):
         os.path.join(here, "output", "records.enriched.jsonl"),
     )
     labels = load_labels(here)
-    return [apply_mobileaction_label(_ensure_recheck_by(r), labels) for r in rows]
+    resented_apps = load_resented_apps(here)
+    return [apply_mobileaction_label(_ensure_recheck_by(r, resented_apps), labels) for r in rows]
 
 
 def first_seen(rec):

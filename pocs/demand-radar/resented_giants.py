@@ -218,6 +218,7 @@ def run(inp=IN_PATH, out_path=OUT_PATH, min_market=8000, max_n=0, sleep=2.2, ref
     unfetched = 0
     for i, k in enumerate(todo):
         L = leaders[k]
+        has_prior = k in out and out[k].get("note") != UNFETCHED
         try:
             tid = L["id"] or resolve_id(L["app"])
         except ThrottleError:
@@ -227,7 +228,8 @@ def run(inp=IN_PATH, out_path=OUT_PATH, min_market=8000, max_n=0, sleep=2.2, ref
             if isinstance(e, urllib.error.HTTPError) and e.code in (403, 429):
                 _write_json_atomic(out_path, out)
                 raise ThrottleError(f"iTunes lookup throttled (HTTP {e.code}) for {L['app']!r}") from e
-            out[k] = {**L, "resented": False, "note": UNFETCHED}
+            if not has_prior:
+                out[k] = {**L, "resented": False, "note": UNFETCHED}
             unfetched += 1
             time.sleep(sleep)
             continue
@@ -244,7 +246,8 @@ def run(inp=IN_PATH, out_path=OUT_PATH, min_market=8000, max_n=0, sleep=2.2, ref
         if reviews is None:
             # Marked, not scored: "no sample" is not "not resented". The marker makes the
             # next run retry this leader (after any never-attempted ones).
-            out[k] = {**L, "id": tid, "resented": False, "note": UNFETCHED}
+            if not has_prior:
+                out[k] = {**L, "id": tid, "resented": False, "note": UNFETCHED}
             unfetched += 1
             continue
         sc = scan(reviews)

@@ -194,10 +194,12 @@ def run(
     """Collect OSS feature requests and stale giants from GitHub Search API."""
     today = today or datetime.now(UTC).date()
     token = token if token is not None else os.environ.get("GITHUB_TOKEN") or None
-    _min_interval[0] = 60.0 / max(1.0, rate)
+    eff_rate = min(rate, 9.0) if not token else rate
+    _min_interval[0] = 60.0 / max(1.0, eff_rate)
     captured_at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     cutoff = (today - timedelta(days=stale_days)).isoformat()
     records_list = []
+    seen_issue_ids = set()
 
     for topic in topics:
         data = _fetch_json(
@@ -211,6 +213,11 @@ def run(
             token=token,
         )
         for item in data.get("items") or []:
+            issue_key = item.get("id") or item.get("html_url")
+            if issue_key is not None:
+                if issue_key in seen_issue_ids:
+                    continue
+                seen_issue_ids.add(issue_key)
             records_list.append(_issue_to_record(topic, item, captured_at))
 
     stale_data = _fetch_json(
