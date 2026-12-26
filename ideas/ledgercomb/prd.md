@@ -185,7 +185,7 @@ Repeated fetches and overlapping sources (e.g., SimpleFIN + Plaid cutover) never
 - **Testable consequences:**
   - Exact source-ID matches (`tx_id`) are skipped idempotently.
   - Authoritative pending removals (Plaid `removed[]`) execute before matching.
-  - Pending → posted transitions match explicitly via `pending_ref` when present, or unambiguously via `(account_id, currency, amount_within_tip_tolerance` (default `0`; configurable per account or payee category, e.g., up to `20%` for restaurants/taxis or a fixed hold amount for fuel pre-authorizations)`, date_window=7d, normalized_payee)` when absent; ambiguous multi-candidate matches retain both flagged for review rather than silently dropping real spend. Tipped or hold-adjusted amounts therefore need a configured tolerance for `SM-5` to be met.
+  - Pending → posted transitions match explicitly via `pending_ref` when present, or unambiguously via `(account_id, currency, amount_within_tip_tolerance, date_window=7d, normalized_payee)` (`amount_within_tip_tolerance` defaults to `0` but is configurable per account or payee category, e.g., up to `20%` for restaurants/taxis or a fixed hold amount for fuel pre-authorizations) when absent; ambiguous multi-candidate matches retain both flagged for review rather than silently dropping real spend. Tipped or hold-adjusted amounts therefore need a configured tolerance for `SM-5` to be met.
 
 ---
 
