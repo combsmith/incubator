@@ -74,7 +74,7 @@ Why defer product-repo graduation: External demand is unvalidated (`0` outside c
 
 1. **`.bats` consolidation:** Subsumes/replaces **>= 5** hand-written `.bats` contract-check files (or >= 40 workflow-contract `@test` assertions covering reusable stubs, `#571`, `#90`, and `timeout-minutes`) in `combsmith/incubator`.
 2. **Real defect caught:** Catches **>= 1** real breaking contract mismatch, permission shortfall, channel-ref drift, or `#571`-class setup trap in shadow/PR runs against `combsmith/.github` reusable workflows before propagation via `standards-sync` or moving channel tags.
-3. **Zero false positives:** Produces **0** false-positive errors across all 14 valid caller stubs in `combsmith/incubator` and all 18 reusable workflows in `combsmith/.github` (including `secrets: inherit`, `fromJSON(...)`, and `needs.prep.outputs.*` patterns).
+3. **Zero false positives:** Produces **0** false-positive errors across all 14 valid caller stubs in `combsmith/incubator` and all 20 reusable callees (18 in `combsmith/.github` plus 2 in `combsmith/.github-private`) (including `secrets: inherit`, `fromJSON(...)`, and `needs.prep.outputs.*` patterns).
 4. **Performance & quality floor:** Runs offline on a 25-repo snapshot in `< 2.0s` with zero Docker, `>= 85%` test coverage, clean lint/type checks, and a green side-by-side comparison proving unique catches over `actionlint` + `zizmor`.
 
 ## 8. Open questions
