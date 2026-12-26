@@ -169,7 +169,9 @@ been audited. Following October triage, prove internal value first.
    central reusables (`combsmith/.github` and `.github-private`).
 
 **Graduation trigger** (re-open this brief for public product-repo graduation only when
-**all** hold):
+**all** hold — note that the first criterion depends on follow-on `mode: enforce` rollout
+work across central reusables and sibling repos that is **not** authorized by this
+audit-mode approval in items 1–3 above):
 - Layers 1–3 run in `mode: enforce` across `combsmith/incubator` and `>= 2` sibling
   `combsmith` repos for `>= 90` days with `0` missed seeded critical bypasses, `< 2%`
   benign false-positive rate across `>= 500` real events, and `0` broken agent workflows
