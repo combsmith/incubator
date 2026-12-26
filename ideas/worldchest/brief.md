@@ -1,6 +1,8 @@
 ---
 artifact: brief
 status: final
+product_repo_scaffold: combsmith/worldchest
+evidence_sprint: pending-execution
 ---
 
 # Decision Brief — WorldChest (formerly BlockVault): backup, sync, restore & versioning for Minecraft Bedrock worlds

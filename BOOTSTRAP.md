@@ -1,3 +1,7 @@
+> **Reference note:** Inherited `combsmith/repo-template` bootstrap documentation kept for
+> historical reference. For live `combsmith/incubator` layout, tooling, and CI conventions,
+> see [README.md](./README.md) and [docs/agent-context.md](./docs/agent-context.md).
+
 # Bootstrap a new repo from this template
 
 This template ships the org baseline: the thin-caller workflow stubs (pinned to
