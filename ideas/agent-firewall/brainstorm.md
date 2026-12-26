@@ -25,13 +25,17 @@ repositories, or poisoning supply chains — **without** stalling legitimate age
 under false positives or adding brittle, expensive LLM checks on every event?
 
 In `combsmith/incubator`, this is not hypothetical. Directly observable workflows on `main`
-show five active agent surfaces that consume externally influenceable GitHub events or
-scraped text:
+show **seven** active agent workflows that consume externally influenceable GitHub events
+or scraped text (excluding `initiative-driver.yml`, a pure-bash dispatcher that invokes
+`gh workflow run` with org PATs and runs no LLM in the stub):
 
-- **Mention-triggered routers:** `.github/workflows/persona-mention.yml` (`issue_comment`,
-  `pull_request_review_comment`, `discussion_comment`, `pull_request`) and
-  `.github/workflows/pr-review-mention.yml` (`issue_comment`, `pull_request_review_comment`,
-  `pull_request: [review_requested]`).
+- **Mention- & CI-triggered review routers:** `.github/workflows/persona-mention.yml`
+  (`issue_comment`, `pull_request_review_comment`, `discussion_comment`, `pull_request`),
+  `.github/workflows/pr-review-mention.yml` (`issue_comment`,
+  `pull_request_review_comment`, `pull_request: [review_requested]`), and
+  `.github/workflows/pr-auto-review.yml` (`workflow_run`, `check_suite`,
+  `pull_request_review`, `pull_request`; dispatches review checks with `GH_PAT_WORKFLOWS`
+  despite read-only job permissions).
 - **Discussion-triggered ideation & briefing:** `.github/workflows/feature-ideation.yml`
   (`discussion: [created]` bridged via `redispatch`, though its weekly cron is paused) and
   `.github/workflows/decision-brief.yml` (`discussion: [labeled]`, weekly cron, dispatch).
@@ -102,10 +106,11 @@ into a supply-chain compromise.
 ## Open questions
 
 - **Reusable-workflow visibility:** what trust gates, token scopes, and payload sanitization
-  already exist inside the private reusables (`dev-lead-reusable.yml`,
+  already exist inside the central reusables (`dev-lead-reusable.yml`,
   `feature-ideation-reusable.yml`, `persona-mention-reusable.yml`,
-  `agent-shield-reusable.yml`)? Those files live outside `combsmith/incubator` and must be
-  audited before declaring any overlap or gap final.
+  `pr-review-mention-reusable.yml`, `pr-auto-review-reusable.yml`,
+  `decision-brief-reusable.yml`, `agent-shield-reusable.yml`)? Those files live outside
+  `combsmith/incubator` and must be audited before declaring any overlap or gap final.
 - **Shadow-mode duration:** how many real PR/issue/discussion/App-Store events are needed
   in `mode: audit` across `combsmith/incubator` and sibling repos before flipping
   `mode: enforce`?

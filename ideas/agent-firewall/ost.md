@@ -27,8 +27,8 @@ flowchart TD
     OPP3 --> S6["⬜ Layer 3 trust-tier policy gate + explicit bot allowlist (never trust [bot]/[beta] suffixes)"]
     OPP4 --> S7["⬜ Fail-closed quarantine (enforce default) + shadow mode (audit) + adversarial/benign eval corpus"]
 
-    S1 --> A1["Test: Phase 0 audit of private reusables — do dev-lead/ideation/mention already isolate writes? (OPEN)"]
-    S2 --> A2["Test: Run Layer 1 across all 6 incubator workflows; verify zero unwaived write-scope gaps (OPEN)"]
+    S1 --> A1["Test: Phase 0 audit of central reusables (incl. pr-review-mention & pr-auto-review) — do dev-lead/ideation/mention/auto-review already isolate writes? (OPEN)"]
+    S2 --> A2["Test: Run Layer 1 across all 7 incubator agent workflows (excl. pure-bash initiative-driver.yml); verify zero unwaived write-scope gaps (OPEN)"]
     S3 --> A3["Test: Eval corpus recall on 8 injection families vs FP rate on 200+ historical org events (OPEN)"]
     S4 --> A4["Test: Measure whether ambiguous-band Layer 4 adds recall worth cost/latency/egress (DEFERRED)"]
     S5 --> A5["Test: Replay recent webhook payloads incl. private org members & org bots (PARTLY PROVEN)"]

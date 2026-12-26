@@ -20,12 +20,15 @@ status: final
 
 ## 1. Problem
 
-`combsmith/incubator` already runs multiple AI agents against externally influenceable
-GitHub events and scraped text: mention routers (`persona-mention.yml`,
-`pr-review-mention.yml`), Discussion-triggered workflows (`feature-ideation.yml`,
+`combsmith/incubator` already runs **seven** AI-agent workflows against externally
+influenceable GitHub events and scraped text: mention/review routers (`persona-mention.yml`,
+`pr-review-mention.yml`, and `pr-auto-review.yml` on `workflow_run`/`check_suite` with org
+PAT `GH_PAT_WORKFLOWS`), Discussion-triggered workflows (`feature-ideation.yml`,
 `decision-brief.yml`), a broad-permission PR coding agent (`dev-lead.yml` cascading
 `contents: write`, `pull-requests: write`, `issues: write`), and a weekly `analyst` reading
-App Store review excerpts (`demand-radar-signal.yml`). Today, runtime prompt-injection
+App Store review excerpts (`demand-radar-signal.yml`). (`initiative-driver.yml` is a
+pure-bash central dispatcher using org PATs with no LLM in the stub and sits outside the
+7-workflow agent count.) Today, runtime prompt-injection
 defense and split-trust job boundaries are **enforced by hand, one workflow at a time**:
 `demand-radar-signal.yml` (lines 292–410) separates read-only model execution from a
 clean-checkout `post-signals` job gated by `analyst_check.py`, and `feature-ideation.yml`
@@ -125,8 +128,8 @@ Mapped onto [`ost.md`](./ost.md):
 | # | Assumption | If wrong… | Cheapest test | Result |
 |---|-----------|-----------|---------------|--------|
 | 1 | Layer 2 achieves low false positives (`< 2%` [ASSUMPTION]) on real PR/issue/discussion/review text without missing known injection classes | Maintainers disable `enforce` mode from alert fatigue, reverting to zero protection | Build the zero-PII adversarial + benign evaluation corpus and replay 200+ historical `combsmith/incubator` issues/PRs/reviews/App Store excerpts in `mode: audit` | **OPEN** — corpus not built yet |
-| 2 | Private reusable workflows (`combsmith/.github`, `.github-private`) do not already fully cover Layers 1–3 | We duplicate existing checks instead of composing with `agent-shield` and reusables | Phase 0 read-only audit of `agent-shield-reusable.yml`, `dev-lead-reusable.yml`, `feature-ideation-reusable.yml`, `persona-mention-reusable.yml`, `decision-brief-reusable.yml` | **OPEN** — outside this repo; must run first |
-| 3 | Split-trust job separation (Layer 1) is enforceable without breaking `dev-lead.yml` or mention workflows | Workflows cannot adopt the contract because editing/posting requires inline write access | Map each of the 6 workflows against the Layer 1 contract; define explicit documented exceptions (e.g., trusted-maintainer-only coding job) where full split isn't viable | **PARTLY PROVEN** — proven in `demand-radar-signal.yml`; unverified on `dev-lead.yml` |
+| 2 | Central reusable workflows (`combsmith/.github`, `.github-private`) do not already fully cover Layers 1–3 | We duplicate existing checks instead of composing with `agent-shield` and reusables | Phase 0 read-only audit of `agent-shield-reusable.yml`, `dev-lead-reusable.yml`, `feature-ideation-reusable.yml`, `persona-mention-reusable.yml`, `pr-review-mention-reusable.yml`, `pr-auto-review-reusable.yml`, `decision-brief-reusable.yml` | **OPEN** — outside this repo; must run first |
+| 3 | Split-trust job separation (Layer 1) is enforceable without breaking `dev-lead.yml` or mention workflows | Workflows cannot adopt the contract because editing/posting requires inline write access | Map each of the 7 agent workflows (excl. pure-bash dispatcher `initiative-driver.yml`) against the Layer 1 contract; define explicit documented exceptions via external `.github/agent-firewall-waivers.yml` (e.g., trusted-maintainer-only coding job) where full split isn't viable | **PARTLY PROVEN** — proven in `demand-radar-signal.yml`; unverified on `dev-lead.yml` |
 | 4 | Nonce-tagged boundary envelopes + normalization reduce indirect injection success even without Layer 4 | Payload wrapping gives negligible benefit vs Layer 1 containment alone | Run automated prompt-injection test harness against a read-only sandbox model with vs without Layer 2 normalization & nonce envelope | **OPEN** |
 | 5 | Fail-closed defaults won't cause unacceptable CI outages from scanner bugs or rate-limited GitHub APIs | Maintainers switch to `audit` permanently after one flaky runner outage | Fault-injection test suite (malformed JSON, crash, API 502/timeout) + 2–4 week `mode: audit` soak before enabling `mode: enforce` | **OPEN** |
 | 6 | Collaborator REST API check + bot allowlist accurately identifies trusted actors in private org repos | Legitimate org bots or private members get silently blocked | Replay `feature-ideation.yml`'s pattern against real recent webhook payloads (including Renovate/Dependabot/`github-actions`) | **PARTLY PROVEN** — `feature-ideation.yml` lines 127–137 already use this API pattern in production |
@@ -150,16 +153,20 @@ been audited. Following October triage, prove internal value first.
 
 **What "approved" authorises** (scoped strictly by [`prd.md`](./prd.md), nothing more):
 1. **Phase 0 audit:** inspect `combsmith/.github` and `combsmith/.github-private` reusables
-   (`agent-shield`, `dev-lead`, `feature-ideation`, `persona-mention`, `decision-brief`)
-   to record exact overlap with Layers 1–3 and avoid duplicating existing controls.
+   (`agent-shield-reusable.yml`, `dev-lead-reusable.yml`, `feature-ideation-reusable.yml`,
+   `persona-mention-reusable.yml`, `pr-review-mention-reusable.yml`,
+   `pr-auto-review-reusable.yml`, `decision-brief-reusable.yml`) to record exact overlap
+   with Layers 1–3 and avoid duplicating existing controls.
 2. **POC build (`pocs/agent-firewall/`):** stdlib Python + `PyYAML` implementation of
    Layer 1 (contract validator), Layer 2 (normalizer, nonce wrapper, scanner, fail-closed
    quarantine), Layer 3 (collaborator API + bot allowlist policy gate), and the versioned
    adversarial + benign evaluation corpus. Layer 4 stays behind an opt-in interface, default
    OFF, with zero required secrets for Layers 1–3.
-3. **Shadow rollout (`mode: audit`):** wire CI/audit mode on `combsmith/incubator` (and
-   optionally 1–2 sibling repos) without blocking runs until false positives and misses are
-   measured and tuned.
+3. **Shadow rollout (`mode: audit`):** wire CI/audit mode in a standalone shadow workflow
+   plus `demand-radar-signal.yml` on `combsmith/incubator` (and optionally 1–2 sibling
+   repos) without blocking runs until false positives and misses are measured and tuned;
+   moving thin-caller agents to `mode: enforce` requires follow-on wiring inside the
+   central reusables (`combsmith/.github` and `.github-private`).
 
 **Graduation trigger** (re-open this brief for public product-repo graduation only when
 **all** hold):

@@ -40,7 +40,7 @@ separate categories:
 | **Managed guardrails / frameworks** — Lakera Guard, NVIDIA NeMo Guardrails, Guardrails AI | Active maintenance (unlike archived `llm-guard`); policy/runtime rails for production LLM apps | Designed for chat/app serving stacks, not GitHub Actions event payloads or CI workflow topology; managed APIs introduce external data egress of private repo text, API keys, and recurring fees | Open source (self-host) or commercial SaaS |
 | **Native coding-agent controls** — [`anthropics/claude-code-action`](https://github.com/anthropics/claude-code-action) | Built-in options such as `--allowedTools` and `allowed_non_write_users`; patched bot-actor authorization bypasses in January 2026 (v1.0.94+) | Action docs and security analyses warn baseline setups are not inherently hardened against indirect prompt injection; easy to misconfigure (e.g., `allowed_non_write_users: "*"` or cascading write permissions on callers) | Free action (requires Claude API/OAuth token) |
 | **Research dual-LLM / capability architectures** — CaMeL ([arXiv:2503.18813](https://arxiv.org/abs/2503.18813)) | Strongest principled defense: separates control flow (privileged LLM) from untrusted data flow (quarantined LLM without tools) plus capability provenance | Research framework with custom Python interpreter runtime; not packaged as a drop-in GitHub Actions contract validator or event pre-step | Academic paper / research prototype |
-| **Ad-hoc in-repo pattern** — `demand-radar-signal.yml` (lines 292–410) + `feature-ideation.yml` (lines 127–137) | Proven directly in `combsmith/incubator`: read-only `analyst` → clean-checkout `post-signals` + `analyst_check.py`; collaborator API permission check rejecting `author_association` | Hand-rolled per workflow — nothing enforces the same contract automatically across `dev-lead.yml`, `pr-review-mention.yml`, `persona-mention.yml`, `decision-brief.yml`, or sibling repos | Free (manual discipline; drifts easily) |
+| **Ad-hoc in-repo pattern** — `demand-radar-signal.yml` (lines 292–410) + `feature-ideation.yml` (lines 127–137) | Proven directly in `combsmith/incubator`: read-only `analyst` → clean-checkout `post-signals` + `analyst_check.py`; collaborator API permission check rejecting `author_association` | Hand-rolled per workflow — nothing enforces the same contract automatically across `dev-lead.yml`, `pr-review-mention.yml`, `pr-auto-review.yml`, `persona-mention.yml`, `decision-brief.yml`, or sibling repos | Free (manual discipline; drifts easily) |
 
 ## The gap / wedge
 
@@ -61,7 +61,7 @@ Existing tools leave a concrete seam **specifically in GitHub Actions agentic CI
    architecture** this org already built once in `demand-radar-signal.yml` into a reusable,
    zero-secret, 4-layer hardening harness: (1) architectural contract validation,
    (2) deterministic payload normalization/nonce-wrapping/scanning, (3) collaborator-API
-   and bot-allowlist trust gating, and (4) strictly optional Layer-3 LLM classification
+   and bot-allowlist trust gating, and (4) strictly optional Layer-4 LLM classification
    (off by default).
 
 **Honest scope caveat:** this is a sharp wedge for hardening `combsmith` workflows today.
@@ -76,7 +76,7 @@ and **unverified bot assertions** from Discussion #115:
 
 | Signal | Source & verification tier | What it means |
 |--------|---------------------------|---------------|
-| **6 agent/AI-adjacent workflows in `combsmith/incubator` alone** (`persona-mention.yml`, `pr-review-mention.yml`, `feature-ideation.yml`, `decision-brief.yml`, `dev-lead.yml`, `demand-radar-signal.yml`) | **Directly observed** on `origin/main` @ `11ee870` | Concrete internal attack surface: `persona-mention.yml` subscribes to `discussion_comment`, `issue_comment`, `pull_request_review_comment`, and `pull_request`; `dev-lead.yml` cascades `contents: write`, `pull-requests: write`, `issues: write`; `demand-radar-signal.yml` line 340 passes `allowed_non_write_users: "*"` (safe only because its `analyst` job is read-only and gated downstream by `post-signals`). |
+| **7 agent/AI-adjacent workflows in `combsmith/incubator` alone** (`persona-mention.yml`, `pr-review-mention.yml`, `pr-auto-review.yml`, `feature-ideation.yml`, `decision-brief.yml`, `dev-lead.yml`, `demand-radar-signal.yml`; excl. pure-bash dispatcher `initiative-driver.yml`) | **Directly observed** on `origin/main` @ `11ee870` | Concrete internal attack surface: `persona-mention.yml` subscribes to `discussion_comment`, `issue_comment`, `pull_request_review_comment`, and `pull_request`; `pr-auto-review.yml` triggers on `workflow_run`/`check_suite` with `GH_PAT_WORKFLOWS` despite read-only job permissions; `dev-lead.yml` cascades `contents: write`, `pull-requests: write`, `issues: write`; `demand-radar-signal.yml` line 340 passes `allowed_non_write_users: "*"` (safe only because its `analyst` job is read-only and gated downstream by `post-signals`). |
 | **In-org precedent already works** | **Directly observed:** `demand-radar-signal.yml` (lines 292–410) & `feature-ideation.yml` (lines 127–137) | Shows split-trust execution (`analyst` → clean-checkout `post-signals` + `analyst_check.py`) and collaborator permission checks are practical on GitHub-hosted runners without extra secrets. |
 | **Claude Code Action bot-actor auth bypass + indirect prompt injection (Jan 2026)** | **Incident class corroborated** via web search (researcher RyotaK / Flatt Security; CVSS v4.0 7.8; fixed in `v1.0.94+`, noting `[bot]`/`[beta]` suffix trust flaw & OIDC exposure). Exact `"patched in 4 days"` and `"pushed malicious commits"` phrasing: `[bot-cited in #115; verify primary source]` | Proves naive `[bot]` suffix trust checks + high-privilege tokens on issue/PR triggers are a real, exploited failure mode — directly motivating Layer 3 explicit bot allowlisting and Layer 1 token isolation. |
 | **Clinejection indirect prompt injection → cache poisoning → npm publish (early 2026)** | **Incident class corroborated** via web search (Adnan Khan research; Cline CLI `v2.3.0` compromised via issue title → tool-error spoof → shared cache poisoning → nightly release npm token theft). Exact `"February 2026"`, `"8 hours"`, and `"~4,000 downloads"` figures: `[bot-cited in #115; verify primary source]` | Demonstrates why input regexes alone fail (spoofed tool error) and why **shared cache scope** across untrusted triage and privileged release workflows must be audited in Layer 1. |
@@ -89,7 +89,8 @@ and **unverified bot assertions** from Discussion #115:
 ## Risks & unknowns
 
 - **Private reusable blind spot:** `dev-lead-reusable.yml`, `feature-ideation-reusable.yml`,
-  `persona-mention-reusable.yml`, `decision-brief-reusable.yml`, and
+  `persona-mention-reusable.yml`, `pr-review-mention-reusable.yml`,
+  `pr-auto-review-reusable.yml`, `decision-brief-reusable.yml`, and
   `agent-shield-reusable.yml` live in `combsmith/.github` or `combsmith/.github-private`,
   not in `combsmith/incubator`. We cannot yet verify whether they already enforce parts of
   Layers 1–3 internally, nor how much `agent-shield` overlaps Layer 1.
