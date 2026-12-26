@@ -131,7 +131,7 @@ _perms() {
 @test "the staged site serves the board under /demand-radar/ with the funnel hub root page" {
   stage="$(_step_block refresh "Stage the dashboard for GitHub Pages")"
   printf '%s\n' "$stage" | grep -qE 'cp pocs/demand-radar/dashboard\.html _site/demand-radar/index\.html'
-  printf '%s\n' "$stage" | grep -qF 'python3 pocs/demand-radar/build_hub.py --out _site/index.html'
+  printf '%s\n' "$stage" | grep -qF 'python3 pocs/demand-radar/build_hub.py'
   grep -qF 'href="demand-radar/"' "${BATS_TEST_DIRNAME}/../pocs/demand-radar/build_hub.py"
   upload="$(_step_block refresh "Upload Pages artifact")"
   printf '%s\n' "$upload" | grep -qE '^          path: _site$'

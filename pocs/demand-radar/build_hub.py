@@ -7,7 +7,6 @@ responsive, self-contained HTML page with the CombSmith GA4 loader and a promine
 to `demand-radar/`.
 """
 
-import argparse
 import html
 import json
 import os
@@ -59,12 +58,24 @@ def _classify_stage(fm_status, body_status):
     return "draft"
 
 
+def _extract_title(text, fallback):
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line.startswith("# "):
+            heading = line[2:].strip()
+            for prefix in ("Decision Brief — ", "Decision Brief - "):
+                if heading.startswith(prefix):
+                    heading = heading[len(prefix) :].strip()
+                    break
+            return heading or fallback
+    return fallback
+
+
 def _parse_brief(slug_name, brief_path):
     with open(brief_path, encoding="utf-8") as f:
         text = f.read()
     fm = _parse_frontmatter(text)
-    title_match = re.search(r"^#\s+(?:Decision Brief\s+[—-]\s+)?(.+)$", text, re.MULTILINE)
-    title = title_match.group(1).strip() if title_match else slug_name
+    title = _extract_title(text, slug_name)
     body_status = _bullet_value(text, "Status:").strip("`")
     disc_url = _first_https(_bullet_value(text, "Source Discussion:"))
     repo_line = _bullet_value(text, "Graduated repo") or _bullet_value(text, "Source repo")
@@ -226,10 +237,9 @@ def build(ideas_dir=DEFAULT_IDEAS, data_path=DEFAULT_DATA, queue_path=DEFAULT_QU
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Build the CombSmith Incubator funnel hub HTML.")
-    ap.add_argument("--out", default=DEFAULT_OUT)
-    args = ap.parse_args()
-    build(out_path=args.out)
+    # Output path is intentionally fixed (never read from argv) to match the other
+    # DemandRadar stages and avoid path-injection sinks.
+    build(out_path=DEFAULT_OUT)
 
 
 if __name__ == "__main__":

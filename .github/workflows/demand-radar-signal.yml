@@ -224,7 +224,7 @@ jobs:
             cp pocs/demand-radar/output/promotion-queue.md _site/demand-radar/output/
           fi
           find pocs/demand-radar/output/deepdive -maxdepth 1 -name '*.md' -exec cp {} _site/demand-radar/output/deepdive/ \;
-          python3 pocs/demand-radar/build_hub.py --out _site/index.html
+          python3 pocs/demand-radar/build_hub.py
           printf '%s\n' \
             'User-agent: *' \
             'Allow: /' \
