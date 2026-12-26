@@ -9,6 +9,7 @@ GitHub: never calls any GitHub API and never opens Discussions, issues, or PRs.
 import argparse
 import os
 import re
+import shutil
 from datetime import UTC, datetime
 
 from errors import StageError, run_cli
@@ -609,19 +610,22 @@ def run(target=None, keyword=None, slug_override=None, here=HERE, ideas_dir=IDEA
     derived = slug_override if slug_override is not None else make_slug(entry["target"])[:MAX_SLUG_LEN].strip("-")
     dest_dir = resolve_dest(ideas_dir, derived)
     deep_dive_text, deep_dive_ref = _load_deep_dive(here, entry)
-    os.makedirs(dest_dir, exist_ok=False)
     out_path = os.path.join(dest_dir, "market-research.md")
     if full_package:
         files = _render_package_files(entry, derived, today, deep_dive_text, deep_dive_ref)
+        summary = f"wrote {dest_dir} ({len(files)} files, {len(entry['keywords'])} keyword record(s))"
+    else:
+        files = {"market-research.md": _render_market_research(entry, today, deep_dive_text, deep_dive_ref)}
+        summary = f"wrote {out_path} ({len(entry['keywords'])} keyword record(s))"
+    os.makedirs(dest_dir, exist_ok=False)
+    try:
         for name, content in files.items():
             with open(os.path.join(dest_dir, name), "w", encoding="utf-8") as f:
                 f.write(content)
-        print(f"wrote {dest_dir} ({len(files)} files, {len(entry['keywords'])} keyword record(s))")
-    else:
-        md = _render_market_research(entry, today, deep_dive_text, deep_dive_ref)
-        with open(out_path, "w", encoding="utf-8") as f:
-            f.write(md)
-        print(f"wrote {out_path} ({len(entry['keywords'])} keyword record(s))")
+    except Exception:
+        shutil.rmtree(dest_dir, ignore_errors=True)
+        raise
+    print(summary)
     return out_path
 
 

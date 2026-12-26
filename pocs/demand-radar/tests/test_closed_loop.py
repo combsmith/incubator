@@ -1,5 +1,6 @@
 """Tests for closed-loop package scaffolding (promote.py --full-package) and hub lifecycle funnel (build_hub.py)."""
 
+import builtins
 import json
 import os
 import re
@@ -116,12 +117,18 @@ def _flip_to_final(pkg_dir):
 
 
 def _run_gate(pkg_dir):
-    return subprocess.run(
+    assert shutil.which("jq") is not None, "jq is required to run scripts/incubation-gate.sh"
+    res = subprocess.run(
         ["bash", GATE_SCRIPT, str(pkg_dir)],
         capture_output=True,
         text=True,
         check=False,
     )
+    assert res.returncode == 0, f"incubation-gate failed:\n{res.stdout}\n{res.stderr}"
+    assert "4/4 — COMPLETE" in res.stdout
+    for artifact in ("brainstorm.md", "market-research.md", "brief.md", "prd.md"):
+        assert f"- [x] `{artifact}`" in res.stdout
+    return res
 
 
 class TestPromoteFullPackage:
@@ -253,6 +260,36 @@ class TestPromoteFullPackage:
                 today=TODAY,
                 full_package=True,
             )
+
+    def test_full_package_cleans_up_dest_dir_on_write_or_render_failure(self, tmp_path, write_jsonl, monkeypatch):
+        here = _fixture_dir(tmp_path / "src", write_jsonl)
+        ideas_dir = tmp_path / "ideas"
+        dest_dir = ideas_dir / "quizlet"
+
+        def fail_render(*_args, **_kwargs):
+            raise RuntimeError("render boom")
+
+        monkeypatch.setattr(promote, "_render_package_files", fail_render)
+        with pytest.raises(RuntimeError, match="render boom"):
+            promote.run(target="Quizlet", here=str(here), ideas_dir=str(ideas_dir), today=TODAY, full_package=True)
+        assert not dest_dir.exists()
+
+        monkeypatch.undo()
+        real_open = builtins.open
+        writes = 0
+
+        def fail_second_write(path, mode="r", *args, **kwargs):
+            nonlocal writes
+            if "w" in mode and str(path).startswith(os.path.realpath(str(dest_dir))):
+                writes += 1
+                if writes == 2:
+                    raise OSError("disk full")
+            return real_open(path, mode, *args, **kwargs)
+
+        monkeypatch.setattr(builtins, "open", fail_second_write)
+        with pytest.raises(OSError, match="disk full"):
+            promote.run(target="Quizlet", here=str(here), ideas_dir=str(ideas_dir), today=TODAY, full_package=True)
+        assert not dest_dir.exists()
 
 
 class TestBuildHubLifecycleFunnel:
