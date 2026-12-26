@@ -9,8 +9,8 @@ on:
 permissions: {}
 
 concurrency:
-  group: idea-triage-refresh-${{ github.ref }}-${{ github.sha }}
-  cancel-in-progress: true
+  group: idea-triage-refresh
+  cancel-in-progress: false
 
 jobs:
   refresh-queue:
@@ -20,6 +20,7 @@ jobs:
     permissions:
       contents: read
       discussions: write
+      pull-requests: read
     steps:
       - name: Checkout repository
         id: checkout

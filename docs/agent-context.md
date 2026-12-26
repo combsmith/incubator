@@ -28,14 +28,14 @@ repositories via `scripts/graduate-idea.sh` rather than growing up here.
 - **Docs & specs:** Markdown (`README.md`, `ROADMAP.md`, `ideas/PACKAGE.md`, `ideas/<slug>/*.md`)
   and JSON contract (`ideas/package-spec.json`).
 - **Testing:** `bats` (`tests/*.bats`) for workflow/compliance regression guards and
-  lifecycle scripts; `pytest` for `pocs/demand-radar/tests/`.
+  lifecycle scripts; `pytest` for `pocs/*/tests/`.
 
 ## Project Structure
 
 ```
 .github/
-  dependabot.yml            # pip (/pocs/demand-radar, limit 0) + github-actions (/, limit 10)
-  workflows/                # org-standard stubs + incubation-gate.yml + decision-brief.yml + demand-radar-signal.yml
+  dependabot.yml            # pip (/pocs/demand-radar, /pocs, limit 0) + github-actions (/, limit 10)
+  workflows/                # org-standard stubs + incubation-gate.yml + idea-triage-refresh.yml + decision-brief.yml + demand-radar-signal.yml
   CODEOWNERS
   copilot-instructions.md   # pointer stub -> AGENTS.md
 ideas/

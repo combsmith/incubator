@@ -56,8 +56,8 @@ assert doc.get("permissions") == {}, f"top-level permissions must be empty: {doc
 
 conc = doc.get("concurrency")
 assert conc == {
-    "group": "idea-triage-refresh-${{ github.ref }}-${{ github.sha }}",
-    "cancel-in-progress": True,
+    "group": "idea-triage-refresh",
+    "cancel-in-progress": False,
 }, f"unexpected concurrency block: {conc!r}"
 
 jobs = doc.get("jobs")
@@ -65,7 +65,11 @@ assert list(jobs.keys()) == ["refresh-queue"], f"expected single job refresh-que
 job = jobs["refresh-queue"]
 assert job.get("runs-on") == "ubuntu-latest"
 assert job.get("timeout-minutes") == 10
-assert job.get("permissions") == {"contents": "read", "discussions": "write"}
+assert job.get("permissions") == {
+    "contents": "read",
+    "discussions": "write",
+    "pull-requests": "read",
+}
 PY
 }
 

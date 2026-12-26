@@ -564,3 +564,173 @@ EOF
   [ "$status" -eq 0 ]
   [[ "$output" == *"COMPLETE ✅"* ]]
 }
+
+@test "incubation-gate.sh: fails closed when jq is missing from PATH" {
+  local dir; dir="$(_make_complete_pkg)"
+  local nojq="$WORK/no-jq"
+  mkdir -p "$nojq"
+  local tool target
+  for tool in basename dirname awk grep find sort; do
+    target="$(command -v "$tool")"
+    ln -s "$target" "$nojq/$tool"
+  done
+  run env PATH="$nojq" /bin/bash "$REPO_ROOT/scripts/incubation-gate.sh" "$dir"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"jq is required"* ]]
+}
+
+@test "tier-3 PRD gate: strips YAML frontmatter so frontmatter keys cannot satisfy checks" {
+  local dir; dir="$(_make_complete_pkg)"
+  cat > "$dir/prd.md" <<'EOF'
+---
+artifact: prd
+status: final
+notes: "FR-1 FR-2 FR-3 must non-goals"
+---
+## Vision
+Deliver value.
+## Target User
+Developers.
+## Functional Requirements
+No IDs or priorities in body.
+## Success Metrics
+- 100% pass.
+EOF
+  run check_package "$dir"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"FR-"* && "$output" == *"priority"* && "$output" == *"Non-Goals"* ]]
+}
+
+@test "tier-3 PRD gate: handles multi-backtick inline spans containing HTML comment markers" {
+  local dir; dir="$(_make_complete_pkg)"
+  cat > "$dir/prd.md" <<'EOF'
+---
+artifact: prd
+status: final
+---
+## Vision
+Document ``<!--`` safely.
+## Target User
+Maintainers.
+## Functional Requirements
+- FR-1: Parse ``<!--`` delimiters (must)
+- FR-2: Validate nested `` `<!--` `` spans (should)
+- FR-3: Audit results (could)
+## Success Metrics
+- Recall >= 99%.
+## Scope & Non-Goals
+Out of scope: runtime sandboxing.
+EOF
+  run check_package "$dir"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"COMPLETE ✅"* ]]
+}
+
+@test "tier-3 PRD gate: respects fence length and ignores backtick lines with trailing backticks" {
+  local dir; dir="$(_make_complete_pkg)"
+  cat > "$dir/prd.md" <<'EOF'
+---
+artifact: prd
+status: final
+---
+## Vision
+Test fence tracking.
+## Target User
+Maintainers.
+## Functional Requirements
+````markdown
+```text
+FR-1 FR-2 FR-3 must
+```
+````
+```inline``` FR-1 (must)
+- FR-2: Real second requirement
+- FR-3: Real third requirement
+## Success Metrics
+- Pass rate >= 95%.
+## Scope & Non-Goals
+Out of scope: mobile app.
+EOF
+  run check_package "$dir"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"COMPLETE ✅"* ]]
+
+  # Ensure FR IDs trapped inside a 4-backtick block containing inner ``` are NOT counted
+  cat > "$dir/prd.md" <<'EOF'
+---
+artifact: prd
+status: final
+---
+## Vision
+Test nested fence isolation.
+## Target User
+Maintainers.
+## Functional Requirements
+````markdown
+```text
+inside inner fence
+```
+- FR-1: Trapped (must)
+- FR-2: Trapped (should)
+- FR-3: Trapped (could)
+````
+## Success Metrics
+- Pass rate >= 95%.
+## Scope & Non-Goals
+Out of scope: mobile app.
+EOF
+  run check_package "$dir"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"FR-"* ]]
+}
+
+@test "tier-3 PRD gate: preserves outer metrics_lvl across Metrics subheadings and requires digits" {
+  local dir; dir="$(_make_complete_pkg)"
+  cat > "$dir/prd.md" <<'EOF'
+---
+artifact: prd
+status: final
+---
+## Vision
+Test subheading tracking.
+## Target User
+Maintainers.
+## Functional Requirements
+- FR-1: One (must)
+- FR-2: Two (should)
+- FR-3: Three (could)
+## Success Metrics
+### Primary Metrics
+Qualitative overview only.
+### Guardrails
+- Zero regressions: 0 failures.
+## Scope & Non-Goals
+Out of scope: SaaS hosting.
+EOF
+  run check_package "$dir"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"COMPLETE ✅"* ]]
+
+  # Qualitative arrow/url prose without digits must fail
+  cat > "$dir/prd.md" <<'EOF'
+---
+artifact: prd
+status: final
+---
+## Vision
+Test qualitative metrics rejection.
+## Target User
+Maintainers.
+## Functional Requirements
+- FR-1: One (must)
+- FR-2: Two (should)
+- FR-3: Three (could)
+## Success Metrics
+- Faster triage -> happier team (see <url>).
+## Scope & Non-Goals
+Out of scope: SaaS hosting.
+EOF
+  run check_package "$dir"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Metrics"* ]]
+}

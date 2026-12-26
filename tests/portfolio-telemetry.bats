@@ -133,14 +133,15 @@ EOF
   ' <<< "$json"
   [ "$status" -eq 0 ]
 
-  # Verify conversions (computed over capture discussions to stay bounded <= 100%)
+  # Verify conversions (computed over capture discussions, except approved_to_active_poc_pct uses approved_total + graduated_total)
   # capture=5, reached_ripe={227,44,96}=3 -> 60.0%
   # reached_approved={227,44}=2 -> ripe_to_approved_package = 2/3 = 66.7%
+  # active_poc=1, approved_total=1, graduated_total=2 -> 1/3 = 33.3%
   # discussion graduated=1, local+disc graduated=2
   run jq -e '
     .conversion_rates.capture_to_ripe_pct == 60 and
     .conversion_rates.ripe_to_approved_package_pct == 66.7 and
-    .conversion_rates.approved_to_active_poc_pct == 50 and
+    .conversion_rates.approved_to_active_poc_pct == 33.3 and
     .conversion_rates.approved_to_graduated_pct == 50 and
     .conversion_rates.capture_to_parked_pct == 20 and
     .conversion_rates.capture_to_graduated_pct == 20
@@ -247,4 +248,48 @@ EOF
   [ "$status" -ne 0 ]
   run bash "$SCRIPT" --input "$WORK/missing.json"
   [ "$status" -ne 0 ]
+}
+
+@test "portfolio-telemetry.sh: excludes draft/parked 4-file packages, ignores hidden/__pycache__ dirs, parses +00:00 offsets, and escapes markdown" {
+  _seed_fixture
+  # Add 4-file draft package and 4-file parked package (neither counts toward complete_4of4_packages)
+  mkdir -p "$IDEAS/draft-four" "$IDEAS/parked-four"
+  printf -- '---\nstatus: draft\n---\n' > "$IDEAS/draft-four/brief.md"
+  touch "$IDEAS/draft-four/brainstorm.md" "$IDEAS/draft-four/market-research.md" "$IDEAS/draft-four/prd.md"
+  printf -- '---\nstatus: parked\nparked_reason: "paused"\n---\n' > "$IDEAS/parked-four/brief.md"
+  touch "$IDEAS/parked-four/brainstorm.md" "$IDEAS/parked-four/market-research.md" "$IDEAS/parked-four/prd.md"
+
+  # Hidden and __pycache__ directories must be ignored in both ideas/ and pocs/
+  mkdir -p "$IDEAS/.hidden" "$IDEAS/__pycache__" "$POCS/.pytest_cache" "$POCS/__pycache__" "$POCS/.venv"
+
+  # Add a Discussion with +00:00 offset (2026-12-20T00:00:00+00:00 -> 6 days old as of 2026-12-26)
+  cat > "$WORK/offsets.json" <<'EOF'
+[
+  {
+    "number": 300,
+    "title": "💡 OffsetIdea",
+    "createdAt": "2026-12-20T00:00:00+00:00",
+    "category": { "name": "Ideas" },
+    "labels": { "nodes": [] }
+  }
+]
+EOF
+
+  run bash "$SCRIPT" --input "$WORK/offsets.json" --ideas-dir "$IDEAS" --pocs-dir "$POCS" --as-of 2026-12-26 --format json
+  [ "$status" -eq 0 ]
+  run jq -e '
+    .stages.complete_4of4_packages == 3 and
+    .stages.active_poc == 1 and
+    .active_pocs == ["demand-radar"] and
+    (.local_packages_total == 6) and
+    .age_summary.open_ideas_discussions.min_days == 6 and
+    .age_summary.open_ideas_discussions.max_days == 6
+  ' <<< "$output"
+  [ "$status" -eq 0 ]
+
+  # Special chars in POC dir name must be escaped in Markdown table cell
+  mkdir -p "$POCS/foo|bar\`baz"
+  run bash "$SCRIPT" --input "$WORK/offsets.json" --ideas-dir "$IDEAS" --pocs-dir "$POCS" --as-of 2026-12-26 --format markdown
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"pocs/foo\\|bar'baz/"* ]]
 }

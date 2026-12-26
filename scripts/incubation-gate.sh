@@ -139,11 +139,44 @@ check_prd_quality() {
   err="$(awk '
     {
       sub(/\r$/, "")
-      if (match($0, /^[[:space:]]?[[:space:]]?[[:space:]]?(```|~~~)/)) {
-        infence = !infence
+      if (NR == 1 && $0 == "---") {
+        infm = 1
         next
       }
-      if (infence) next
+      if (infm) {
+        if ($0 == "---") infm = 0
+        next
+      }
+      if (!incomment && infence) {
+        if (match($0, /^[[:space:]]?[[:space:]]?[[:space:]]?[`]+/) || match($0, /^[[:space:]]?[[:space:]]?[[:space:]]?[~]+/)) {
+          run = substr($0, RSTART, RLENGTH)
+          sub(/^[[:space:]]+/, "", run)
+          ch = substr(run, 1, 1)
+          rlen = length(run)
+          tail = substr($0, RSTART + RLENGTH)
+          if (ch == fence_char && rlen >= fence_len && tail ~ /^[[:space:]]*$/) {
+            infence = 0
+            fence_char = ""
+            fence_len = 0
+          }
+        }
+        next
+      }
+      if (!incomment && !infence) {
+        if (match($0, /^[[:space:]]?[[:space:]]?[[:space:]]?[`]+/) || match($0, /^[[:space:]]?[[:space:]]?[[:space:]]?[~]+/)) {
+          run = substr($0, RSTART, RLENGTH)
+          sub(/^[[:space:]]+/, "", run)
+          ch = substr(run, 1, 1)
+          rlen = length(run)
+          tail = substr($0, RSTART + RLENGTH)
+          if (rlen >= 3 && (ch == "~" || index(tail, "`") == 0)) {
+            infence = 1
+            fence_char = ch
+            fence_len = rlen
+            next
+          }
+        }
+      }
       line = $0
       out = ""
       while (length(line) > 0) {
@@ -156,13 +189,26 @@ check_prd_quality() {
           startp = index(line, "<!--")
           btp = index(line, "`")
           if (btp > 0 && (startp == 0 || btp < startp)) {
-            rest = substr(line, btp + 1)
-            endbt = index(rest, "`")
-            if (endbt > 0) {
-              out = out substr(line, 1, btp + endbt)
-              line = substr(rest, endbt + 1)
-            } else {
-              out = out substr(line, 1, btp)
+            blen = 0
+            while (substr(line, btp + blen, 1) == "`") blen++
+            rest = substr(line, btp + blen)
+            found_close = 0
+            search = rest
+            prefix = ""
+            while ((cpos = index(search, "`")) > 0) {
+              clen = 0
+              while (substr(search, cpos + clen, 1) == "`") clen++
+              if (clen == blen) {
+                out = out substr(line, 1, btp - 1) substr(line, btp, blen) prefix substr(search, 1, cpos + clen - 1)
+                line = substr(search, cpos + clen)
+                found_close = 1
+                break
+              }
+              prefix = prefix substr(search, 1, cpos + clen - 1)
+              search = substr(search, cpos + clen)
+            }
+            if (!found_close) {
+              out = out substr(line, 1, btp + blen - 1)
               line = rest
             }
           } else if (startp == 0) {
@@ -211,11 +257,12 @@ check_prd_quality() {
       if (match($0, /^#{1,6}[[:space:]]/)) {
         match($0, /^#+/)
         hlvl = RLENGTH
-        if (low ~ /^#{1,6}[[:space:]].*(^|[^a-z0-9_])metrics([^a-z0-9_]|$)/) {
+        if (in_metrics && hlvl <= metrics_lvl) {
+          in_metrics = 0
+        }
+        if (!in_metrics && low ~ /^#{1,6}[[:space:]].*(^|[^a-z0-9_])metrics([^a-z0-9_]|$)/) {
           in_metrics = 1
           metrics_lvl = hlvl
-        } else if (in_metrics && hlvl <= metrics_lvl) {
-          in_metrics = 0
         }
         next
       }
@@ -223,7 +270,7 @@ check_prd_quality() {
         m = $0
         sub(/^[[:space:]]*>+[[:space:]]*/, "", m)
         sub(/^[[:space:]]+/, "", m)
-        if (length(m) > 0 && (m ~ /[0-9]|%|>=|<=|[^[:space:]]+[[:space:]]*[<>][[:space:]]*[^[:space:]]+/ || index(m, "≥") > 0 || index(m, "≤") > 0)) {
+        if (length(m) > 0 && m ~ /[0-9]/) {
           has_metric = 1
         }
       }
@@ -416,6 +463,7 @@ _check_graduated_package() {
 # check_package <idea-dir> — print the per-artifact checklist for one package;
 # return 0 when every required artifact (or terminal state contract) passes, 1 otherwise.
 check_package() {
+  command -v jq >/dev/null 2>&1 || { echo "Error: jq is required" >&2; return 1; }
   local dir="$1"
   [[ -d "$dir" ]] || dir="$REPO_ROOT/$dir"
   local slug brief_status n i file res pass=0
@@ -452,6 +500,7 @@ check_package() {
 }
 
 main() {
+  command -v jq >/dev/null 2>&1 || { echo "Error: jq is required" >&2; return 1; }
   local -a dirs=()
   if [[ "${1:-}" = "--all" ]]; then
     while IFS= read -r d; do dirs+=("$d"); done < <(

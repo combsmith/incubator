@@ -116,20 +116,24 @@ jobs:
             sonar_tests="${sonar_tests:+${sonar_tests},}${poc_dir}/tests"
             sonar_cov="${sonar_cov:+${sonar_cov},}${poc_dir}/coverage.xml"
           done
-          if [ -n "$sonar_tests" ]; then
-            SONAR_TESTS="$sonar_tests" SONAR_COV="$sonar_cov" python3 - <<'PY'
+          SONAR_TESTS="$sonar_tests" SONAR_COV="$sonar_cov" python3 - <<'PY'
           import os, pathlib, re
           p = pathlib.Path("sonar-project.properties")
           text = p.read_text(encoding="utf-8")
-          text = re.sub(r"(?m)^sonar\.tests=.*$", f"sonar.tests={os.environ['SONAR_TESTS']}", text)
-          text = re.sub(
-              r"(?m)^sonar\.python\.coverage\.reportPaths=.*$",
-              f"sonar.python.coverage.reportPaths={os.environ['SONAR_COV']}",
-              text,
-          )
+          sonar_tests = os.environ["SONAR_TESTS"]
+          sonar_cov = os.environ["SONAR_COV"]
+          if sonar_tests:
+              text = re.sub(r"(?m)^sonar\.tests=.*$", f"sonar.tests={sonar_tests}", text)
+              text = re.sub(
+                  r"(?m)^sonar\.python\.coverage\.reportPaths=.*$",
+                  f"sonar.python.coverage.reportPaths={sonar_cov}",
+                  text,
+              )
+          else:
+              text = re.sub(r"(?m)^sonar\.tests=.*\n?", "", text)
+              text = re.sub(r"(?m)^sonar\.python\.coverage\.reportPaths=.*\n?", "", text)
           p.write_text(text, encoding="utf-8")
           PY
-          fi
       - name: SonarCloud Scan
         id: sonar
         if: env.SONAR_TOKEN != ''

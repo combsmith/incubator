@@ -62,7 +62,7 @@ _build_packages_json() {
         source_discussion: (if $src_disc == "" then null else ($src_disc | tonumber) end),
         artifact_count: $artifact_count
       }]' <<< "$rows")"
-  done < <(find "$ideas_dir" -mindepth 1 -maxdepth 1 -type d ! -name '_TEMPLATE' | sort)
+  done < <(find "$ideas_dir" -mindepth 1 -maxdepth 1 -type d ! -name '_TEMPLATE' ! -name '.*' ! -name '__pycache__' | sort)
 
   printf '%s\n' "$rows"
 }
@@ -78,7 +78,7 @@ _build_pocs_json() {
     [[ -n "$d" ]] || continue
     slug="$(basename "$d")"
     rows="$(jq -c --arg slug "$slug" '. + [$slug]' <<< "$rows")"
-  done < <(find "$pocs_dir" -mindepth 1 -maxdepth 1 -type d ! -name '_TEMPLATE' | sort)
+  done < <(find "$pocs_dir" -mindepth 1 -maxdepth 1 -type d ! -name '_TEMPLATE' ! -name '.*' ! -name '__pycache__' | sort)
 
   printf '%s\n' "$rows"
 }
@@ -127,9 +127,21 @@ _compute_telemetry_json() {
       if . == null or . == "" then null
       else
         (tostring
-          | sub("\\.[0-9]+Z$"; "Z")
-          | if endswith("Z") then . else . + "T00:00:00Z" end)
-        | try fromdateiso8601 catch null
+          | sub("\\.[0-9]+"; "")
+          | sub("[+-]00:00$"; "Z")
+          | if test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$") then . + "T00:00:00Z" else . end) as $s
+        | if ($s | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")) then
+            ($s | try fromdateiso8601 catch null)
+          elif ($s | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[+-][0-9]{2}:[0-9]{2}$")) then
+            ($s[0:19] + "Z" | try fromdateiso8601 catch null) as $base
+            | ($s[19:20]) as $sign
+            | (($s[20:22] | tonumber) * 3600 + ($s[23:25] | tonumber) * 60) as $off
+            | if $base == null then null
+              elif $sign == "+" then $base - $off
+              else $base + $off
+              end
+          else null
+          end
       end;
 
     def age_days($ts; $ref_epoch):
@@ -213,7 +225,7 @@ _compute_telemetry_json() {
     | ($disc_parked + ($unmatched_pkgs | map(select(.brief_status == "parked")) | length)) as $parked_total
     | ($disc_ripe + $disc_approved + $disc_graduated) as $reached_ripe
     | ($disc_approved + $disc_graduated) as $reached_approved
-    | ($pkgs | map(select(.artifact_count == 4)) | length) as $complete_4of4
+    | ($pkgs | map(select(.artifact_count == 4 and (.brief_status == "final" or .brief_status == "graduated"))) | length) as $complete_4of4
     | ($pkgs | map(select(.brief_status == "graduated") | age_days(.graduated_at; $ref_epoch))) as $grad_ages
     | {
         repo: $repo,
@@ -235,7 +247,7 @@ _compute_telemetry_json() {
         conversion_rates: {
           capture_to_ripe_pct: pct($reached_ripe; $capture),
           ripe_to_approved_package_pct: pct($reached_approved; $reached_ripe),
-          approved_to_active_poc_pct: pct(($pocs | length); $reached_approved),
+          approved_to_active_poc_pct: pct(($pocs | length); ($approved_total + $graduated_total)),
           approved_to_graduated_pct: pct($disc_graduated; $reached_approved),
           capture_to_parked_pct: pct($disc_parked; $capture),
           capture_to_graduated_pct: pct($disc_graduated; $capture)
@@ -267,6 +279,9 @@ _render_markdown() {
     def fmt_num($v):
       if $v == null then "—" else ($v | tostring) end;
 
+    def clean_code:
+      tostring | gsub("[\\r\\n]+"; " ") | gsub("`"; "'"'"'") | gsub("\\|"; "\\|");
+
     [
       "# Portfolio Lifecycle Telemetry",
       "",
@@ -279,7 +294,7 @@ _render_markdown() {
       "| Capture | \(.stages.capture) | Open `Ideas` category Discussions |",
       "| Ripe | \(.stages.ripe) | Triaged `idea:ripe` / `needs-brief`, awaiting package |",
       "| Approved / 4/4 Package | \(.stages.approved_package) | `idea:approved` or active local package |",
-      "| Active POC | \(.stages.active_poc) | \(if (.active_pocs | length) == 0 then "—" else (.active_pocs | map("`pocs/\(.)/`") | join(", ")) end) |",
+      "| Active POC | \(.stages.active_poc) | \(if (.active_pocs | length) == 0 then "—" else (.active_pocs | map("`pocs/\(clean_code)/`") | join(", ")) end) |",
       "| Graduated | \(.stages.graduated) | Deduplicated across Discussions and `ideas/*` |",
       "| Parked | \(.stages.parked) | Deduplicated across Discussions and `ideas/*` |",
       "| Duplicates | \(.stages.duplicates) | Consolidated Discussions (`idea:duplicate`) |",
@@ -291,7 +306,7 @@ _render_markdown() {
       "|------------|-----:|-------|",
       "| Capture → Ripe+ | \(fmt_pct(.conversion_rates.capture_to_ripe_pct)) | `(ripe + approved + graduated) / capture` |",
       "| Ripe+ → Approved / Package+ | \(fmt_pct(.conversion_rates.ripe_to_approved_package_pct)) | `(approved + graduated) / (ripe + approved + graduated)` |",
-      "| Approved+ → Active POC | \(fmt_pct(.conversion_rates.approved_to_active_poc_pct)) | `active_poc / (approved + graduated)` |",
+      "| Approved+ → Active POC | \(fmt_pct(.conversion_rates.approved_to_active_poc_pct)) | `active_poc / (approved_total + graduated_total)` |",
       "| Approved+ → Graduated | \(fmt_pct(.conversion_rates.approved_to_graduated_pct)) | `graduated / (approved + graduated)` (Discussions) |",
       "| Capture → Parked | \(fmt_pct(.conversion_rates.capture_to_parked_pct)) | `parked / capture` (Discussions) |",
       "| Capture → Graduated | \(fmt_pct(.conversion_rates.capture_to_graduated_pct)) | `graduated / capture` (Discussions) |",

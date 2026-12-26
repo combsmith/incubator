@@ -18,7 +18,9 @@ ideas/<slug>/
 - **Gate & Provenance** — all four required artifacts must carry `status: final`, required
   headers, and zero placeholders; quantitative market-sizing claims in `market-research.md`
   and `brief.md` must carry a citation or explicit assumption/discovery marker (Tier-2
-  provenance guard).
+  provenance guard); and `prd.md` in `final` / `graduated` packages must pass the Tier-3
+  BMAD PRD gate (≥3 unique `FR-<N>` IDs, priority markers, numeric target in a `Metrics` /
+  `Success Metrics` section, and `Non-Goals` / `Out of Scope`).
 - **Terminal states** — do not delete history:
   - **`parked`** — `brief.md` sets `status: parked` and a non-empty `parked_reason`, with
     zero leftover template placeholders in `ideas/<slug>/*.md`.
@@ -26,5 +28,7 @@ ideas/<slug>/
     `scripts/graduate-idea.sh ideas/<slug> <owner/repo> [--export-dir <dir>]`, which
     records `status: graduated`, `graduated_repo`, and `graduated_at` on `brief.md` and
     optionally exports planning artifacts to `_bmad-output/planning-artifacts/`.
-- **Triage** — `scripts/idea-triage.sh` reconciles open **Ideas** Discussions against
-  `ideas/*` packages to produce the **"🧭 Idea Promotion Queue"**.
+- **Triage & Telemetry** — `scripts/idea-triage.sh` reconciles open **Ideas** Discussions
+  against `ideas/*` packages to produce the **"🧭 Idea Promotion Queue"**, and
+  `scripts/portfolio-telemetry.sh` reports funnel stage counts, conversion rates, and age
+  summaries in Markdown or JSON.
