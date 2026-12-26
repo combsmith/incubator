@@ -174,6 +174,7 @@ jobs:
           path: |
             pocs/demand-radar/output/dashboard-data.json
             pocs/demand-radar/output/starter-list.md
+            pocs/demand-radar/output/promotion-queue.md
             pocs/demand-radar/output/weekly-digest.md
             pocs/demand-radar/output/deepdive/
             pocs/demand-radar/dashboard.html
@@ -219,26 +220,11 @@ jobs:
           if [ -f pocs/demand-radar/output/weekly-digest.md ]; then
             cp pocs/demand-radar/output/weekly-digest.md _site/demand-radar/output/
           fi
+          if [ -f pocs/demand-radar/output/promotion-queue.md ]; then
+            cp pocs/demand-radar/output/promotion-queue.md _site/demand-radar/output/
+          fi
           find pocs/demand-radar/output/deepdive -maxdepth 1 -name '*.md' -exec cp {} _site/demand-radar/output/deepdive/ \;
-          printf '%s\n' \
-            '<!doctype html>' \
-            '<html lang="en">' \
-            '<head>' \
-            '<meta charset="utf-8">' \
-            '<meta http-equiv="refresh" content="0; url=demand-radar/">' \
-            '<link rel="canonical" href="https://incubator.combsmith.com/demand-radar/">' \
-            '<title>DemandRadar</title>' \
-            '<script async src="https://www.googletagmanager.com/gtag/js?id=G-RKM2V4WQ9D"></script>' \
-            '<script>' \
-            '  window.dataLayer = window.dataLayer || [];' \
-            '  function gtag(){dataLayer.push(arguments);}' \
-            "  gtag('js', new Date());" \
-            "  gtag('config', 'G-RKM2V4WQ9D', { 'send_page_view': false });" \
-            '</script>' \
-            '</head>' \
-            '<body><a href="demand-radar/">DemandRadar dashboard</a></body>' \
-            '</html>' \
-            > _site/index.html
+          python3 pocs/demand-radar/build_hub.py
           printf '%s\n' \
             'User-agent: *' \
             'Allow: /' \
@@ -253,6 +239,9 @@ jobs:
           printf '%s\n' \
             '<?xml version="1.0" encoding="UTF-8"?>' \
             "<urlset xmlns=\"${sitemap_ns}\">" \
+            '  <url>' \
+            '    <loc>https://incubator.combsmith.com/</loc>' \
+            '  </url>' \
             '  <url>' \
             '    <loc>https://incubator.combsmith.com/demand-radar/</loc>' \
             '  </url>' \
