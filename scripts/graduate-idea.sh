@@ -24,35 +24,35 @@ update_brief_frontmatter() {
   local tmp
   tmp="$(mktemp "${brief}.XXXXXX")"
   awk -v repo="$repo" -v gdate="$gdate" '
-    { sub(/\r$/, "") }
+    { c = $0; sub(/\r$/, "", c) }
     function emit_missing() {
       if (!seen_status) print "status: graduated"
       if (!seen_repo) print "graduated_repo: " repo
       if (!seen_date) print "graduated_at: " gdate
     }
-    NR==1 && $0=="---" {
+    NR==1 && c=="---" {
       infm=1
       hasfm=1
       print
       next
     }
-    infm && $0=="---" {
+    infm && c=="---" {
       emit_missing()
       infm=0
       print
       next
     }
-    infm && /^status[[:space:]]*:/ {
+    infm && c ~ /^status[[:space:]]*:/ {
       print "status: graduated"
       seen_status=1
       next
     }
-    infm && /^graduated_repo[[:space:]]*:/ {
+    infm && c ~ /^graduated_repo[[:space:]]*:/ {
       print "graduated_repo: " repo
       seen_repo=1
       next
     }
-    infm && /^graduated_at[[:space:]]*:/ {
+    infm && c ~ /^graduated_at[[:space:]]*:/ {
       print "graduated_at: " gdate
       seen_date=1
       next

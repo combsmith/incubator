@@ -148,3 +148,13 @@ EOF
   [ "$status" -ne 0 ]
   grep -qFx 'graduated_at: bad' "$dir/brief.md"
 }
+
+@test "graduate-idea.sh: preserves CRLF line endings in the body and nested status keys" {
+  local dir; dir="$(_make_complete_pkg)"
+  printf -- '---\r\nartifact: brief\r\nmeta:\r\n  status: nested\r\nstatus: final\r\n---\r\n\r\n# Demo\r\n\r\n## Problem\r\nReal pain.\r\n\r\n## Target user\r\nDevs.\r\n\r\n## Recommendation\r\nbody line\r\n' > "$dir/brief.md"
+  run bash "$GRAD_SCRIPT" "$dir" "combsmith/demo" --date 2026-07-12
+  [ "$status" -eq 0 ]
+  grep -q '^  status: nested' "$dir/brief.md"
+  [ "$(grep -c '^status: graduated' "$dir/brief.md")" -eq 1 ]
+  grep -q $'^body line\r$' "$dir/brief.md"
+}
