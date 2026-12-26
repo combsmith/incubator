@@ -31,7 +31,7 @@ fm_field() {
     { sub(/\r$/, "") }
     NR==1 && $0=="---" { infm=1; next }
     infm && $0=="---" { exit }
-    infm && match($0, "^[[:space:]]*" key "[[:space:]]*:") {
+    infm && match($0, "^" key "[[:space:]]*:") {
       val = substr($0, RSTART + RLENGTH)
       sub(/^[[:space:]]+/, "", val)
       first = substr(val, 1, 1)

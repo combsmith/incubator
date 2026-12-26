@@ -42,17 +42,17 @@ update_brief_frontmatter() {
       print
       next
     }
-    infm && /^[[:space:]]*status[[:space:]]*:/ {
+    infm && /^status[[:space:]]*:/ {
       print "status: graduated"
       seen_status=1
       next
     }
-    infm && /^[[:space:]]*graduated_repo[[:space:]]*:/ {
+    infm && /^graduated_repo[[:space:]]*:/ {
       print "graduated_repo: " repo
       seen_repo=1
       next
     }
-    infm && /^[[:space:]]*graduated_at[[:space:]]*:/ {
+    infm && /^graduated_at[[:space:]]*:/ {
       print "graduated_at: " gdate
       seen_date=1
       next

@@ -312,3 +312,11 @@ EOF
   run _is_valid_repo "combsmith/.."; [ "$status" -ne 0 ]
   run _is_valid_repo "combsmith/demo.app"; [ "$status" -eq 0 ]
 }
+
+@test "fm_field ignores indented nested keys and returns the top-level value" {
+  f="$BATS_TEST_TMPDIR/brief.md"
+  printf -- '---\nmetadata:\n  status: draft\nstatus: final\n---\nbody\n' > "$f"
+  source "$BATS_TEST_DIRNAME/../scripts/incubation-gate.sh"
+  run fm_field "$f" status
+  [ "$output" = "final" ]
+}
