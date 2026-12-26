@@ -157,7 +157,7 @@ _render_queue() {
 
     def pr_slug_norm:
       ((.headRefName // "")
-        | sub("^incubate/"; "")
+        | sub("^(incubate|onboard)/"; "")
         | ascii_downcase
         | gsub("[^a-z0-9]"; ""));
 
@@ -165,7 +165,7 @@ _render_queue() {
       (($pkgs | map(select(.source_discussion != null and .source_discussion == $d.number)) | first)
         // ($pkgs | map(select(.slug_norm != "" and .slug_norm == lead_norm($d.title))) | first));
 
-    ($prs | map(select((.headRefName // "") | startswith("incubate/")))) as $open_prs
+    ($prs | map(select((.headRefName // "") | test("^(incubate|onboard)/")))) as $open_prs
     |
     def match_pr($d):
       (($open_prs | map(select((pr_disc_nums | index($d.number)) != null)) | sort_by(.number) | last)

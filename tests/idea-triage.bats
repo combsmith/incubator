@@ -191,6 +191,7 @@ EOF
   {"number": 156, "title": "💡 DepPhantom — duplicate ref", "url": "https://github.com/combsmith/incubator/discussions/156", "category": {"name": "Ideas"}, "labels": ["idea:ripe"]},
   {"number": 227, "title": "💡 PhotoSpool (icloud-nas-bridge) — backup", "url": "https://github.com/combsmith/incubator/discussions/227", "category": {"name": "Ideas"}, "labels": ["idea:approved", "idea:graduated"]},
   {"number": 239, "title": "💡 LedgerComb — extractor", "url": "https://github.com/combsmith/incubator/discussions/239", "category": {"name": "Ideas"}, "labels": []},
+  {"number": 299, "title": "💡 OnboardSample — onboard branch", "url": "https://github.com/combsmith/incubator/discussions/299", "category": {"name": "Ideas"}, "labels": ["idea:ripe"]},
   {"number": 300, "title": "💡 NonIncubatePR — stays ripe", "url": "https://github.com/combsmith/incubator/discussions/300", "category": {"name": "Ideas"}, "labels": ["idea:ripe"]}
 ]
 EOF
@@ -202,6 +203,7 @@ EOF
   {"number": 241, "headRefName": "incubate/workflow-lab", "title": "feat(workflow-lab): complete 4/4 (Discussion #98)", "url": "https://github.com/combsmith/incubator/pull/241"},
   {"number": 240, "headRefName": "incubate/ledgercomb", "title": "feat(ledgercomb): complete 4/4 package", "url": "https://github.com/combsmith/incubator/pull/240"},
   {"number": 228, "headRefName": "incubate/photo-spool-icloud-nas-bridge", "title": "brief(photo-spool): draft (discussion #227)", "url": "https://github.com/combsmith/incubator/pull/228"},
+  {"number": 249, "headRefName": "onboard/onboard-sample", "title": "onboard(incubator): add OnboardSample", "url": "https://github.com/combsmith/incubator/pull/249"},
   {"number": 250, "headRefName": "incubate/worldchest", "title": "chore(worldchest): update (#5)", "url": "https://github.com/combsmith/incubator/pull/250"}
 ]
 EOF
@@ -215,7 +217,8 @@ EOF
   untriaged="$(awk '/^## Untriaged/{p=1;next} /^## /{p=0} p' "$WORK/q_prs.md")"
 
   [[ "$ripe" == *"#300"* ]]
-  [[ "$ripe" != *"#96"* && "$ripe" != *"#98"* && "$ripe" != *"#115"* && "$ripe" != *"#156"* ]]
+  [[ "$ripe" != *"#96"* && "$ripe" != *"#98"* && "$ripe" != *"#115"* && "$ripe" != *"#156"* && "$ripe" != *"#299"* ]]
+  [[ "$approved" == *"#299"* && "$approved" == *"[Open PR #249](https://github.com/combsmith/incubator/pull/249)"* ]]
   [[ "$untriaged" != *"#239"* ]]
 
   [[ "$approved" == *"#96"* && "$approved" == *"[Open PR #242](https://github.com/combsmith/incubator/pull/242)"* ]]
