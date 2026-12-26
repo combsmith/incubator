@@ -124,7 +124,7 @@ def _add_disrupt(disrupt_map, lapp, ms, lr, rg, rec, labels, vol_status):
     if resent_frac > entry["resentFrac"]:
         entry["resentFrac"] = resent_frac
         entry["rankScore"] = rank_score
-    elif entry["resentFrac"] == 0.0 and rank_score > entry["rankScore"]:
+    elif entry["resentFrac"] <= 0.0 and rank_score > entry["rankScore"]:
         entry["rankScore"] = rank_score
     if vol_status == "verified":
         entry["volumeStatus"] = "verified"
