@@ -100,9 +100,9 @@ _fetch_discussions() {
 
   while [[ "$has_next" = "true" ]]; do
     if [[ -n "$cursor" ]]; then
-      resp="$(gh api graphql -f query="$query" -f owner="$owner" -f name="$name" -f cursor="$cursor")"
+      resp="$(gh api graphql -f query="$query" -f owner="$owner" -f name="$name" -f cursor="$cursor")" || return 1
     else
-      resp="$(gh api graphql -f query="$query" -f owner="$owner" -f name="$name")"
+      resp="$(gh api graphql -f query="$query" -f owner="$owner" -f name="$name")" || return 1
     fi
     all="$(jq -sc '.[0] + (.[1].data.repository.discussions.nodes // [])' <<< "$all"$'\n'"$resp")"
     has_next="$(jq -r '.data.repository.discussions.pageInfo.hasNextPage // false' <<< "$resp")"
@@ -243,11 +243,18 @@ _upsert_discussion() {
   fi
   _validate_upsert_category "$cat_name" || return 1
 
-  # shellcheck disable=SC2016
-  existing_id="$(gh api graphql \
-    -f query='query($owner:String!,$name:String!,$catId:ID!){repository(owner:$owner,name:$name){discussions(first:50,categoryId:$catId){nodes{id title}}}}' \
-    -f owner="$owner" -f name="$name" -f catId="$cat_id" \
-    | jq -r --arg t "$QUEUE_TITLE" '.data.repository.discussions.nodes[] | select(.title == $t) | .id' | head -1)"
+  local ecursor="" ehas="true" eresp
+  existing_id=""
+  while [[ "$ehas" = "true" && -z "$existing_id" ]]; do
+    # shellcheck disable=SC2016
+    eresp="$(gh api graphql \
+      -f query='query($owner:String!,$name:String!,$catId:ID!,$cursor:String){repository(owner:$owner,name:$name){discussions(first:100,categoryId:$catId,after:$cursor){pageInfo{hasNextPage endCursor}nodes{id title}}}}' \
+      -f owner="$owner" -f name="$name" -f catId="$cat_id" ${ecursor:+-f cursor="$ecursor"})" || return 1
+    existing_id="$(jq -r --arg t "$QUEUE_TITLE" '.data.repository.discussions.nodes[] | select(.title == $t) | .id' <<< "$eresp" | head -1)"
+    ehas="$(jq -r '.data.repository.discussions.pageInfo.hasNextPage // false' <<< "$eresp")"
+    ecursor="$(jq -r '.data.repository.discussions.pageInfo.endCursor // ""' <<< "$eresp")"
+    [[ -n "$ecursor" ]] || ehas="false"
+  done
 
   if [[ -n "$existing_id" ]]; then
     # shellcheck disable=SC2016
@@ -315,7 +322,7 @@ main() {
     [[ -f "$input_file" ]] || { echo "Error: input file not found: $input_file" >&2; return 1; }
     disc_json="$(cat "$input_file")"
   else
-    disc_json="$(_fetch_discussions "$repo")"
+    disc_json="$(_fetch_discussions "$repo")" || { echo "Error: failed to fetch discussions" >&2; return 1; }
   fi
 
   pkgs_json="$(_build_packages_json "$ideas_dir")"

@@ -31,8 +31,8 @@ fm_field() {
     { sub(/\r$/, "") }
     NR==1 && $0=="---" { infm=1; next }
     infm && $0=="---" { exit }
-    infm && index($0, key ":") == 1 {
-      val = substr($0, length(key) + 2)
+    infm && match($0, "^[[:space:]]*" key "[[:space:]]*:") {
+      val = substr($0, RSTART + RLENGTH)
       sub(/^[[:space:]]+/, "", val)
       first = substr(val, 1, 1)
       if (first == "\"" || first == "'"'"'" || first == "`") {
@@ -93,12 +93,12 @@ find_uncited_claim() {
   local match
   match="$(awk '
     { sub(/\r$/, "") }
-    /^[[:space:]]{0,3}(```|~~~)/ { infence = !infence; next }
+    /^[[:space:]]?[[:space:]]?[[:space:]]?(```|~~~)/ { infence = !infence; next }
     infence { next }
-    /^[[:space:]]*#{1,6}[[:space:]]/ { next }
+    /^[[:space:]]*##?#?#?#?#?[[:space:]]/ { next }
     {
       low = tolower($0)
-      if (low ~ /(\$[0-9]+(\.[0-9]+)?[[:space:]]*(b|m|k|billion|million|trillion)([^a-z0-9]|$)|[0-9]+(\.[0-9]+)?%[[:space:]]+of[[:space:]]+(users|developers|orgs|organizations|companies|subscribers|parents|players|teams|repos|repositories)([^a-z0-9]|$))/) {
+      if (low ~ /(\$[0-9][0-9,]*(\.[0-9]+)?[[:space:]]*(billion|million|trillion|bn|b|m|k)([^a-z0-9]|$)|[0-9]+(\.[0-9]+)?%[[:space:]]+of[[:space:]]+(users|developers|orgs|organizations|companies|subscribers|parents|players|teams|repos|repositories)([^a-z0-9]|$))/) {
         if (index(low, "https://") == 0 &&
             index(low, "[assumption") == 0 &&
             index(low, "[record:") == 0 &&
