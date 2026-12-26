@@ -16,12 +16,12 @@ flowchart TD
     O --> OPP2["Opportunity 2: Setup-time expression and YAML traps (#571 inputs.* in multi-event with:, #90 unquoted ': ') fail with zero jobs and no step logs"]
     O --> OPP3["Opportunity 3: Single-repo linters (actionlint, zizmor) and post-hoc compliance audits leave teams hand-writing 20 .bats files (3,147 lines)"]
 
-    OPP1 --> S1["Solution: Offline cross-repo contract matcher (workflow-call inputs, outputs, secrets, permission union, paired central_ref pin)"]
+    OPP1 --> S1["Solution: Offline cross-repo contract matcher (workflow-call inputs, outputs, secrets, permission union, paired central_ref / agent_ref pin)"]
     OPP1 --> S2["Solution: Base-to-head contract diff and downstream blast-radius report with semver bump classification (major, minor, patch)"]
     OPP2 --> S3["Solution: Static expression-context and YAML scalar validator (#571, #90, timeout-minutes, shell-interpolated expressions)"]
     OPP3 --> S4["Solution: SARIF, JSON, and Markdown PR reporter plus declarative .workflow-lab.yml org policy pack"]
 
-    S1 --> A1["Assumption test: Run read-only on 20 reusables (18 in combsmith/.github, 2 in combsmith/.github-private) plus 14 incubator stubs with 0 false positives"]
+    S1 --> A1["Assumption test: Run read-only on 22 central reusables (18 in combsmith/.github, 4 in combsmith/.github-private) plus 14 incubator stubs (12 calling .github, 2 calling .github-private) with 0 false positives"]
     S2 --> A2["Assumption test: Seed breaking input rename, narrowed permission, and channel-ref drift; verify 100% blast-radius recall in < 2.0s"]
     S3 --> A3["Assumption test: Side-by-side run vs. actionlint and zizmor on seeded #571 and #90 bugs proves unique pre-merge catches"]
     S4 --> A4["Assumption test: Replace >= 5 incubator .bats contract files (>= 40 assertions) while keeping CI green"]
