@@ -36,18 +36,32 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--fail-on-registry-error", action="store_true")
     p.add_argument("--annotations", action="store_true")
     p.add_argument("--max-workers", type=int, default=8)
+    p.set_defaults(func=_run_cli)
     return p
+
+
+def _valid_git_ref(ref: str) -> bool:
+    return bool(ref) and not ref.startswith("-") and ".." not in ref and all(c.isalnum() or c in "._/~^-" for c in ref)
+
+
+def _validated_git_root(repo_root: Path) -> Path:
+    root = repo_root.resolve()
+    if not (root / ".git").exists():
+        raise ValueError(f"Not a git repository: {repo_root}")
+    return root
 
 
 def _git_diff(repo_root: Path, base: str, head: str) -> str:
     for ref in (base, head):
-        if not ref or ref.startswith("-") or "\x00" in ref:
+        if not _valid_git_ref(ref):
             raise ValueError(f"Invalid git ref: {ref!r}")
+    root = _validated_git_root(repo_root)
     git_bin = shutil.which("git")
     if git_bin is None:
         raise ValueError("git not found on PATH")
     proc = subprocess.run(
-        [git_bin, "-C", str(repo_root), "diff", "--unified=0", f"{base}...{head}"],
+        [git_bin, "diff", "--unified=0", f"{base}...{head}", "--"],
+        cwd=str(root),
         check=False,
         capture_output=True,
         text=True,
@@ -60,15 +74,20 @@ def _git_diff(repo_root: Path, base: str, head: str) -> str:
 
 
 def _git_show(repo_root: Path, ref: str, rel: str) -> str | None:
-    if not ref or ref.startswith("-") or "\x00" in ref or "\x00" in rel or rel.startswith("/"):
+    if not _valid_git_ref(ref) or "\x00" in rel or rel.startswith("/"):
         return None
     if any(part == ".." for part in rel.replace("\\", "/").split("/")):
+        return None
+    try:
+        root = _validated_git_root(repo_root)
+    except ValueError:
         return None
     git_bin = shutil.which("git")
     if git_bin is None:
         return None
     proc = subprocess.run(
-        [git_bin, "-C", str(repo_root), "show", f"{ref}:{rel}"],
+        [git_bin, "show", f"{ref}:{rel}"],
+        cwd=str(root),
         check=False,
         capture_output=True,
         text=True,
@@ -96,18 +115,14 @@ def _write(path: Path, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
-def main(
-    argv: Sequence[str] | None = None,
+def _run_cli(
+    args: argparse.Namespace,
+    *,
     client: RegistryClient | None = None,
-    stdin: TextIO | None = None,
-    stdout: TextIO | None = None,
-    stderr: TextIO | None = None,
+    in_s: TextIO,
+    out_s: TextIO,
+    err_s: TextIO,
 ) -> int:
-    in_s, out_s, err_s = stdin or sys.stdin, stdout or sys.stdout, stderr or sys.stderr
-    try:
-        args = build_parser().parse_args(list(argv) if argv is not None else None)
-    except SystemExit as exc:
-        return 0 if exc.code == 0 else 1
     if args.max_workers < 1 or args.cache_ttl < 0:
         err_s.write("slopguard: invalid --max-workers or --cache-ttl\n")
         return 1
@@ -154,13 +169,36 @@ def main(
     report = analyze(deps, policy, active, args.fail_on_registry_error, args.max_workers, repo_root=args.repo_root)
     render = {"json": format_json, "sarif": format_sarif, "markdown": format_markdown}
     primary = render[args.format](report)
-    if args.output:
-        _write(args.output, primary)
-    else:
-        out_s.write(primary)
-    for opt, fn in ((args.json_out, format_json), (args.sarif_out, format_sarif), (args.markdown_out, format_markdown)):
-        if opt:
-            _write(opt, fn(report))
+    try:
+        if args.output:
+            _write(args.output, primary)
+        else:
+            out_s.write(primary)
+        for opt, fn in (
+            (args.json_out, format_json),
+            (args.sarif_out, format_sarif),
+            (args.markdown_out, format_markdown),
+        ):
+            if opt:
+                _write(opt, fn(report))
+    except OSError as exc:
+        err_s.write(f"slopguard: failed to write output: {exc}\n")
+        return 1
     if args.annotations and (ann := format_annotations(report)):
         err_s.write(ann)
     return report.exit_code
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    client: RegistryClient | None = None,
+    stdin: TextIO | None = None,
+    stdout: TextIO | None = None,
+    stderr: TextIO | None = None,
+) -> int:
+    in_s, out_s, err_s = stdin or sys.stdin, stdout or sys.stdout, stderr or sys.stderr
+    try:
+        args = build_parser().parse_args(list(argv) if argv is not None else None)
+    except SystemExit as exc:
+        return 0 if exc.code == 0 else 1
+    return int(args.func(args, client=client, in_s=in_s, out_s=out_s, err_s=err_s))

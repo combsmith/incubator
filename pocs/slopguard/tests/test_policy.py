@@ -58,7 +58,7 @@ def test_load_policy_valid_yaml_and_defaults(tmp_path: Path) -> None:
         ("min_age_days:\n  pip: true\n", "integer"),
         ("allowlists: [unclosed\n", "YAML"),
         ("blocklist_paths: [../out.json]\n", "outside"),
-        ("blocklist_paths: [/etc/passwd]\n", "outside"),
+        ("blocklist_paths: [/etc/passwd]\n", "Absolute"),
         ("rules:\n  SG008: 'off'\n", "SG008"),
         ("rules:\n  SG008: block\n", "SG008"),
     ],

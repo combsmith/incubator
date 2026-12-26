@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import urlparse
 
 from analyzer import analyze
 from models import Dependency, HttpResponse
@@ -101,8 +102,8 @@ def test_cross_registry_collision_variants_and_exclusions() -> None:
     ]
     r = analyze(deps, default_policy(), RegistryClient(transport=tr, max_retries=0, now_fn=lambda: NOW))
     assert "https://registry.npmjs.org/cool-py" in queried and "https://registry.npmjs.org/cool_py" in queried
-    assert all("@scope" not in u or "npmjs.org" in u for u in queried)
-    assert all("team/pkg" not in u or "proxy.golang.org" in u for u in queried)
+    assert all("@scope" not in u or urlparse(u).hostname in {"registry.npmjs.org", "api.npmjs.org"} for u in queried)
+    assert all("team/pkg" not in u or urlparse(u).hostname == "proxy.golang.org" for u in queried)
     assert [(f.ecosystem, f.name, f.status) for f in r.findings if f.rule_id == "SG006"] == [("pip", "cool_py", "warn")]
     assert r.exit_code == 0
 

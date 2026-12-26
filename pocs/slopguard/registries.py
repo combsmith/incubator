@@ -238,7 +238,7 @@ def _age(iso: str | None, now: datetime) -> tuple[str | None, int | None, str]:
 def _gh_rl(url: str, status: int, hdrs: dict[str, str]) -> bool:
     return (
         status == 403
-        and "api.github.com" in url
+        and urllib.parse.urlparse(url).hostname == "api.github.com"
         and (_hdr(hdrs, "X-RateLimit-Remaining") == "0" or _hdr(hdrs, "Retry-After") is not None)
     )
 

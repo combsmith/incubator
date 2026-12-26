@@ -225,3 +225,28 @@ def test_extract_from_directory_skips_symlinks(tmp_path: Path) -> None:
     repo.mkdir()
     (repo / "requirements.txt").symlink_to(ext / "requirements.txt")
     assert extract_from_directory(repo) == []
+
+
+def test_gomod_bare_require_uvx_with_and_pkgjson_allman_braces() -> None:
+    diff = (
+        "diff --git a/go.mod b/go.mod\n+++ b/go.mod\n@@ -5,0 +6,3 @@\n"
+        "+\texample.invalid/added/mod v1.2.3\n"
+        '+\t"example.invalid/quoted/mod" v0.4.0\n'
+        "+\tgo 1.23\n"
+        "diff --git a/AGENTS.md b/AGENTS.md\n+++ b/AGENTS.md\n@@ -1,0 +1,3 @@\n"
+        "+uvx --with requests phantom-uv-tool\n"
+        "+uvx --with=helper-x --from real-from[extra]>=1.0 cli-cmd\n"
+        "+uvx ruff==0.9.0 check\n"
+    )
+    deps = extract_from_diff(diff)
+    go_names = {(d.name, d.version) for d in deps if d.ecosystem == "go"}
+    assert go_names == {("example.invalid/added/mod", "v1.2.3"), ("example.invalid/quoted/mod", "v0.4.0")}
+    uvx_names = {d.name for d in deps if d.ecosystem == "install_url" and d.ref_kind == "uvx"}
+    assert uvx_names == {"requests", "phantom-uv-tool", "helper-x", "real-from", "ruff"}
+
+    allman_pkg = '{\n  "dependencies"\n  :\n  {\n    "allman-dep": "^1.0.0"\n  }\n}\n'
+    pkg_diff = (
+        'diff --git a/package.json b/package.json\n+++ b/package.json\n@@ -1,0 +5,1 @@\n+    "allman-dep": "^1.0.0"\n'
+    )
+    pkg_deps = extract_from_diff(pkg_diff, file_reader=lambda _p: allman_pkg)
+    assert [(d.ecosystem, d.name) for d in pkg_deps] == [("npm", "allman-dep")]

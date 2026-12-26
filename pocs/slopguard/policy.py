@@ -116,7 +116,9 @@ def _resolve_bl(entry: str, root: Path) -> Path:
     if "\x00" in entry:
         raise PolicyError("Null byte in blocklist_paths")
     cand = Path(entry)
-    resolved = cand.resolve() if cand.is_absolute() else (root / cand).resolve()
+    if cand.is_absolute():
+        raise PolicyError(f"Absolute paths are not allowed for blocklist_paths: {entry}")
+    resolved = (root / cand).resolve()
     try:
         resolved.relative_to(root)
     except ValueError as exc:

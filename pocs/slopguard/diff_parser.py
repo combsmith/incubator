@@ -15,38 +15,23 @@ from urllib.parse import urlparse
 from models import Dependency
 
 _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
-_REQ = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]*\])?\s*(.*)$")
-_VER = re.compile(r"([=<>!~^]+\s*[A-Za-z0-9.*+_!-]+)")
-_DIRECT_URL = re.compile(r"@\s*(?:[a-z][a-z0-9+.-]*:|/)", re.I)
-_T_SEC = re.compile(r"^\s*\[([^\]]+)\]\s*$")
-_T_STR = re.compile(r'^\s*["\']([^"\']+)["\']')
-_T_KV = re.compile(r"^\s*([A-Za-z0-9_.-]+)\s*=\s*(.+?)\s*$")
-_T_VER = re.compile(r'version\s*=\s*["\']([^"\']+)["\']')
-_T_PKG = re.compile(r'package\s*=\s*["\']([^"\']+)["\']')
-_T_INLINE_ARR = re.compile(r"^\s*(?:dependencies|[A-Za-z0-9_.-]+)\s*=\s*\[(.*)\]\s*,?\s*$")
 _QUOTED_ITEM = re.compile(r'["\']([^"\']+)["\']')
-_L_NM = re.compile(r'"((?:[^"]*node_modules/)([^"]+))"\s*:')
-_L_NAME = re.compile(r'^\s*name\s*=\s*["\']([^"\']+)["\']')
-_GO = re.compile(r"^(?:require\s+)?([^\s]+)\s+(v[^\s]+)")
-_GO_BLK = re.compile(r"^(require|exclude|replace|retract)\s*\(\s*$")
-_USES = re.compile(r"""^\s*(?:-\s*)?uses\s*:\s*(["']?)([^"'\s#]+)\1""")
-_J_KV = re.compile(r'^\s*"([^"]+)"\s*:\s*"([^"]*)"\s*,?\s*$')
 _J_INLINE = re.compile(r'"(dependencies|devDependencies|peerDependencies|optionalDependencies)"\s*:\s*\{([^}]*)\}')
 _J_PAIR = re.compile(r'"([^"]+)"\s*:\s*"([^"]*)"')
-_J_SEC = re.compile(r'^\s*"([^"]+)"\s*:\s*\{\s*$')
 _GIT = re.compile(r"\bgit\s+clone\s+(https://[^\s`'\"]+)")
 _GH = re.compile(r"\bgh\s+repo\s+clone\s+([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)")
 _GHURL = re.compile(r"(https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)")
 _SEG_SPLIT = re.compile(r"[|;&]+")
 _CMD_TOK = re.compile(r"\b(npx|uvx)\s+([^`'\"]+)")
-_EXTRAS_RE = re.compile(r"\[.*$")
+_CRG_SUB_RE = re.compile(
+    r"^(?:workspace\.|target\.[^.]+\.)?(?:dependencies|dev-dependencies|build-dependencies)\.([A-Za-z0-9_-]+)$"
+)
 _HINTS = frozenset({"install", "skill", "clone", "curl", "wget", "download"})
 _NPM_SECS = frozenset({"dependencies", "devDependencies", "peerDependencies", "optionalDependencies"})
 _NPM_SKIP_PREFS = ("workspace:", "file:", "link:", "portal:", "git+", "github:", "https://", "ht" + "tp://")
 _CRG_SECS = frozenset({"dependencies", "dev-dependencies", "build-dependencies"})
-_CRG_SUB_RE = re.compile(
-    r"^(?:workspace\.|target\.[^.]+\.)?(?:dependencies|dev-dependencies|build-dependencies)\.([A-Za-z0-9_-]+)$"
-)
+_GO_BLKS = frozenset({"require", "exclude", "replace", "retract"})
+_GO_DIRS = frozenset({"module", "go", "replace", "exclude", "retract", "toolchain"})
 _PY_META = frozenset(
     {
         "name",
@@ -100,6 +85,7 @@ _AGENT = frozenset({"AGENTS.md", "CLAUDE.md", "SKILL.md"})
 _TRIM = "`'\"),.;:"
 _NON_REG_PATH_RE = re.compile(r"\b(?:path|git|url|file)\s*=")
 _WS_TRUE_RE = re.compile(r"\bworkspace\s*=\s*true\b")
+_PEP440_OPS = "=<>!~@"
 
 
 @dataclass(frozen=True)
@@ -107,6 +93,206 @@ class AddedLine:
     path: str
     line: int
     content: str
+
+
+# Linear string parsers (avoid backtracking regexes).
+
+
+def _toml_section(line: str) -> str | None:
+    s = line.strip()
+    if len(s) >= 2 and s[0] == "[" and s[-1] == "]" and "]" not in s[1:-1]:
+        return s[1:-1].strip()
+    return None
+
+
+def _leading_quoted(line: str) -> str | None:
+    s = line.lstrip()
+    if not s or s[0] not in ('"', "'"):
+        return None
+    q = s[0]
+    end = s.find(q, 1)
+    return s[1:end] if end > 1 else None
+
+
+def _toml_kv(line: str) -> tuple[str, str] | None:
+    s = line.strip()
+    key, sep, rhs = s.partition("=")
+    if not sep:
+        return None
+    k = key.strip()
+    if not k or not all(c.isalnum() or c in "_.-" for c in k):
+        return None
+    return k, rhs.strip()
+
+
+def _toml_str_field(text: str, field_name: str) -> str | None:
+    needle = field_name + " ="
+    alt = field_name + "="
+    for chunk in text.replace(",", "\n").splitlines():
+        kv = _toml_kv(chunk)
+        if kv and kv[0] == field_name:
+            val = _leading_quoted(kv[1])
+            if val is not None:
+                return val
+    # Inline table fallback without leading newline
+    idx = text.find(needle)
+    if idx < 0:
+        idx = text.find(alt)
+    if idx >= 0:
+        _, _, after = text[idx:].partition("=")
+        return _leading_quoted(after)
+    return None
+
+
+def _json_kv(line: str) -> tuple[str, str] | None:
+    s = line.strip().rstrip(",").strip()
+    if not s.startswith('"'):
+        return None
+    end_k = s.find('"', 1)
+    if end_k < 0:
+        return None
+    rest = s[end_k + 1 :].lstrip()
+    if not rest.startswith(":"):
+        return None
+    val_s = rest[1:].lstrip()
+    if not (val_s.startswith('"') and val_s.endswith('"') and len(val_s) >= 2):
+        return None
+    return s[1:end_k], val_s[1:-1]
+
+
+def _json_sec_open(line: str) -> str | None:
+    s = line.strip()
+    if not (s.startswith('"') and s.endswith("{")):
+        return None
+    end_k = s.find('"', 1)
+    if end_k < 0:
+        return None
+    rest = s[end_k + 1 :].strip()
+    return s[1:end_k] if rest == ": {" or (rest.startswith(":") and rest[1:].strip() == "{") else None
+
+
+def _lock_npm_name(line: str) -> str | None:
+    key = _leading_quoted(line)
+    if not key or "node_modules/" not in key:
+        return None
+    after_key = line.lstrip()[len(key) + 2 :].lstrip()
+    if not after_key.startswith(":"):
+        return None
+    pkg = key.rsplit("node_modules/", 1)[1].strip()
+    return pkg or None
+
+
+def _parse_uses(line: str) -> str | None:
+    s = line.lstrip()
+    if s.startswith("-"):
+        rest = s[1:]
+        if not rest or not rest[0].isspace():
+            return None
+        s = rest.lstrip()
+    key, sep, rhs = s.partition(":")
+    if not sep or key.strip() != "uses":
+        return None
+    val = rhs.strip()
+    if not val:
+        return None
+    if val[0] in ('"', "'"):
+        q = val[0]
+        end = val.find(q, 1)
+        return val[1:end] if end > 1 else None
+    tok = val.split("#", 1)[0].strip()
+    return tok.split()[0] if tok else None
+
+
+def _parse_pep508(base: str) -> tuple[str, str] | None:
+    if not base or not base[0].isalnum():
+        return None
+    i = 0
+    while i < len(base) and (base[i].isalnum() or base[i] in "._-"):
+        i += 1
+    name = base[:i]
+    rest = base[i:]
+    if rest.startswith("["):
+        close = rest.find("]")
+        if close < 0:
+            return None
+        rest = rest[close + 1 :]
+    return name, rest.strip()
+
+
+def _extract_pep440_spec(rest: str) -> str | None:
+    if not rest:
+        return None
+    i = 0
+    while i < len(rest) and rest[i] not in "=<>!~^":
+        i += 1
+    if i >= len(rest):
+        return None
+    j = i
+    while j < len(rest) and rest[j] in "=<>!~^":
+        j += 1
+    while j < len(rest) and rest[j].isspace():
+        j += 1
+    k = j
+    while k < len(rest) and (rest[k].isalnum() or rest[k] in ".*+_!-"):
+        k += 1
+    spec = rest[i:k].strip()
+    return spec or None
+
+
+def _has_direct_url(base: str) -> bool:
+    idx = base.find("@")
+    if idx < 0:
+        return False
+    after = base[idx + 1 :].lstrip()
+    if after.startswith("/"):
+        return True
+    colon = after.find(":")
+    if colon <= 0:
+        return False
+    scheme = after[:colon]
+    return scheme[0].isalpha() and all(c.isalnum() or c in "+.-" for c in scheme)
+
+
+def _strip_uvx_spec(tok: str) -> str:
+    base = tok.strip(_TRIM).split("[", 1)[0]
+    if base.startswith("@"):
+        return base[: base.rfind("@")] if "@" in base[1:] else base
+    cut = len(base)
+    for ch in _PEP440_OPS:
+        pos = base.find(ch)
+        if 0 <= pos < cut:
+            cut = pos
+    return base[:cut].strip()
+
+
+def _go_block_name(st: str) -> str | None:
+    if not st.endswith("("):
+        return None
+    name = st[:-1].strip()
+    return name if name in _GO_BLKS else None
+
+
+def _parse_go_line(st: str, has_ctx: bool, active_blk: str) -> tuple[str, str] | None:
+    if not st or "=>" in st or st in {"(", ")"} or st.endswith("("):
+        return None
+    parts = st.split()
+    if len(parts) < 2:
+        return None
+    if has_ctx:
+        if active_blk != "require" and parts[0] != "require":
+            return None
+    else:
+        if active_blk not in {"", "require"} or parts[0] in _GO_DIRS:
+            return None
+    if parts[0] == "require":
+        if len(parts) < 3:
+            return None
+        mod, ver = parts[1].strip('"'), parts[2]
+    else:
+        mod, ver = parts[0].strip('"'), parts[1]
+    if "/" not in mod or not ver.startswith("v"):
+        return None
+    return mod, ver
 
 
 def parse_unified_diff(diff_text: str) -> list[AddedLine]:
@@ -167,10 +353,13 @@ def _pip(path: str, ln: int, text: str) -> Dependency | None:
     if not s or s.lower().startswith(_PIP_SKIP_PREFS):
         return None
     base = s.split(";", 1)[0].strip()
-    if _DIRECT_URL.search(base) or " @ " in base or not (m := _REQ.match(base)):
+    if _has_direct_url(base) or " @ " in base:
         return None
-    vm = _VER.search(m[2])
-    return Dependency("pip", m[1], vm[1].strip() if vm else None, path, ln, text.strip(), "manifest")
+    parsed = _parse_pep508(base)
+    if parsed is None:
+        return None
+    name, rest = parsed
+    return Dependency("pip", name, _extract_pep440_spec(rest), path, ln, text.strip(), "manifest")
 
 
 def _npm_dep(path: str, ln: int, name: str, spec: str, raw: str) -> Dependency | None:
@@ -185,10 +374,7 @@ def _npm_dep(path: str, ln: int, name: str, spec: str, raw: str) -> Dependency |
 
 
 def _split_npm_alias(target: str) -> tuple[str, str | None]:
-    if target.startswith("@"):
-        idx = target.find("@", 1)
-        return (target[:idx], target[idx + 1 :] or None) if idx > 0 else (target, None)
-    idx = target.find("@")
+    idx = target.find("@", 1) if target.startswith("@") else target.find("@")
     return (target[:idx], target[idx + 1 :] or None) if idx > 0 else (target, None)
 
 
@@ -203,8 +389,8 @@ def _toml(text: str) -> dict[str, Any]:
 def _t_secs(text: str) -> dict[int, str]:
     sec, out = "", {}
     for i, ln in enumerate(text.splitlines(), 1):
-        if m := _T_SEC.match(ln):
-            sec = m[1].strip()
+        if (found := _toml_section(ln)) is not None:
+            sec = found
         out[i] = sec
     return out
 
@@ -212,8 +398,8 @@ def _t_secs(text: str) -> dict[int, str]:
 def _j_secs(text: str) -> dict[int, str]:
     depth, cur, out = 0, "", {}
     for i, ln in enumerate(text.splitlines(), 1):
-        if depth == 1 and (m := _J_SEC.match(ln)):
-            cur = m[1]
+        if depth == 1 and (found := _json_sec_open(ln)) is not None:
+            cur = found
         out[i] = cur
         depth += ln.count("{") - ln.count("}")
         if depth <= 1:
@@ -225,8 +411,8 @@ def _go_secs(text: str) -> dict[int, str]:
     cur, out = "", {}
     for i, ln in enumerate(text.splitlines(), 1):
         st = ln.split("//", 1)[0].strip()
-        if m := _GO_BLK.match(st):
-            cur = m[1]
+        if (blk := _go_block_name(st)) is not None:
+            cur = blk
             out[i] = ""
             continue
         if st == ")" and cur:
@@ -282,8 +468,7 @@ def _cargo_deps(text: str) -> dict[str, str | None]:
                     raw_pkg = v.get("package")
                     pkg = raw_pkg if isinstance(raw_pkg, str) else k
                     raw_ver = v.get("version")
-                    ver = raw_ver if isinstance(raw_ver, str) else None
-                    out[pkg] = ver
+                    out[pkg] = raw_ver if isinstance(raw_ver, str) else None
 
     for s in _CRG_SECS:
         _add(d.get(s))
@@ -344,34 +529,25 @@ def _structured(it: AddedLine, kind: str, ctx: dict[str, Any], sec_override: str
         if sec is not None and not _py_sec(sec):
             return []
         kn = ctx.get("names")
-        if arr_m := _T_INLINE_ARR.match(it.content):
+        if (kv := _toml_kv(it.content)) and kv[1].startswith("[") and kv[1].rstrip(",").strip().endswith("]"):
+            inner = kv[1].rstrip(",").strip()[1:-1]
             out_arr: list[Dependency] = []
-            for qm in _QUOTED_ITEM.finditer(arr_m[1]):
+            for qm in _QUOTED_ITEM.finditer(inner):
                 d = _pip(it.path, it.line, qm[1])
                 if d and (kn is None or d.name.lower() in kn):
                     out_arr.append(d)
             return out_arr
-        if m := _T_STR.match(it.content):
-            d = _pip(it.path, it.line, m[1])
+        if (q := _leading_quoted(it.content)) is not None:
+            d = _pip(it.path, it.line, q)
             return [d] if d and (kn is None or d.name.lower() in kn) else []
-        if (kv := _T_KV.match(it.content)) and kv[1].lower() != "python" and not _NON_REG_PATH_RE.search(kv[2]):
-            if sec is None and kv[1].lower() in _PY_META:
+        if kv and kv[0].lower() != "python" and not _NON_REG_PATH_RE.search(kv[1]):
+            if sec is None and kv[0].lower() in _PY_META:
                 return []
             if sec is not None and "poetry" not in sec:
                 return []
-            if kn is None or kv[1].lower() in kn:
-                vm = _T_VER.search(kv[2])
-                return [
-                    Dependency(
-                        "pip",
-                        kv[1],
-                        vm[1] if vm else kv[2].strip("\"', "),
-                        it.path,
-                        it.line,
-                        it.content.strip(),
-                        "manifest",
-                    )
-                ]
+            if kn is None or kv[0].lower() in kn:
+                ver = _toml_str_field(kv[1], "version") or kv[1].strip("\"', ")
+                return [Dependency("pip", kv[0], ver, it.path, it.line, it.content.strip(), "manifest")]
         return []
     if kind == "package_json":
         out_npm: list[Dependency] = []
@@ -383,42 +559,40 @@ def _structured(it: AddedLine, kind: str, ctx: dict[str, Any], sec_override: str
                     if dep and (kn is None or dep.name in kn):
                         out_npm.append(dep)
             return out_npm
-        if (sec is not None and sec not in _NPM_SECS) or not (kv := _J_KV.match(it.content)):
+        kv_j = _json_kv(it.content)
+        if kv_j is None:
             return []
-        name, val, kn = kv[1], kv[2], ctx.get("names")
-        if name in _NPM_SECS:
-            return []
-        if sec is None and not (val and (val[0] in "0123456789^~><=*" or val.lower().startswith("npm:"))):
+        name, val, kn = kv_j[0], kv_j[1], ctx.get("names")
+        if (
+            name in _NPM_SECS
+            or (kn is not None and name not in kn)
+            or (kn is None and sec is not None and sec not in _NPM_SECS)
+            or (
+                kn is None
+                and sec is None
+                and not (val and (val[0] in "0123456789^~><=*" or val.lower().startswith("npm:")))
+            )
+        ):
             return []
         dep = _npm_dep(it.path, it.line, name, val, it.content)
-        return [dep] if dep and (kn is None or dep.name in kn) else []
+        return [dep] if dep else []
     # cargo_toml
     if sec is not None and _CRG_SUB_RE.match(sec):
         return []
+    kv_c = _toml_kv(it.content)
     if (
         (sec is not None and not _crg_sec(sec))
-        or not (kv := _T_KV.match(it.content))
-        or _NON_REG_PATH_RE.search(kv[2])
-        or _WS_TRUE_RE.search(kv[2])
+        or kv_c is None
+        or _NON_REG_PATH_RE.search(kv_c[1])
+        or _WS_TRUE_RE.search(kv_c[1])
     ):
         return []
-    pm_t = _T_PKG.search(kv[2])
-    crate_name = pm_t[1] if pm_t else kv[1]
+    crate_name = _toml_str_field(kv_c[1], "package") or kv_c[0]
     kd: dict[str, str | None] | None = ctx.get("deps")
     if kd is not None and crate_name not in kd:
         return []
-    vm = _T_VER.search(kv[2])
-    return [
-        Dependency(
-            "cargo",
-            crate_name,
-            kd[crate_name] if kd is not None else (vm[1] if vm else kv[2].strip("\"', ")),
-            it.path,
-            it.line,
-            it.content.strip(),
-            "manifest",
-        )
-    ]
+    cargo_ver = kd[crate_name] if kd is not None else (_toml_str_field(kv_c[1], "version") or kv_c[1].strip("\"', "))
+    return [Dependency("cargo", crate_name, cargo_ver, it.path, it.line, it.content.strip(), "manifest")]
 
 
 def _cargo_subtables(items: list[AddedLine], known: dict[str, str | None] | None) -> list[Dependency]:
@@ -434,18 +608,16 @@ def _cargo_subtables(items: list[AddedLine], known: dict[str, str | None] | None
         body = "\n".join(buf)
         if _NON_REG_PATH_RE.search(body) or _WS_TRUE_RE.search(body):
             return
-        pm = _T_PKG.search(body)
-        name = pm[1] if pm else cur_crate
+        name = _toml_str_field(body, "package") or cur_crate
         if known is not None and name not in known:
             return
-        vm = _T_VER.search(body)
-        ver = known[name] if known is not None else (vm[1] if vm else None)
+        ver = known[name] if known is not None else _toml_str_field(body, "version")
         out.append(Dependency("cargo", name, ver, items[0].path, cur_line, f"[{cur_crate}]", "manifest"))
 
     for it in items:
-        if m := _T_SEC.match(it.content):
+        if (found := _toml_section(it.content)) is not None:
             _flush()
-            sm = _CRG_SUB_RE.match(m[1].strip())
+            sm = _CRG_SUB_RE.match(found)
             cur_crate, cur_line, buf = (sm[1], it.line, []) if sm else (None, 1, [])
         elif cur_crate is not None:
             buf.append(it.content)
@@ -504,33 +676,54 @@ def _parse_npx_pkg(arg_str: str) -> str | None:
     return None
 
 
-def _parse_uvx_pkg(arg_str: str) -> str | None:
+def _parse_uvx_pkgs(arg_str: str) -> list[str]:
+    """Extract all `--with` extras plus the `--from` or primary positional uvx package."""
     toks = arg_str.split()
+    pkgs: list[str] = []
+    has_from = False
     i = 0
-    chosen: str | None = None
     while i < len(toks):
         raw = toks[i]
         tok = raw.strip(_TRIM)
         if not tok:
             i += 1
             continue
-        if tok in {"--from", "--with"} and i + 1 < len(toks):
-            chosen = toks[i + 1]
-            break
-        if tok.startswith(("--from=", "--with=")):
-            chosen = raw.split("=", 1)[1]
-            break
-        if tok in {"--python", "-p", "--index", "--default-index"}:
+        if tok == "--with" and i + 1 < len(toks):
+            cand = toks[i + 1]
+            if not _is_local_or_url_tok(cand) and (name := _strip_uvx_spec(cand)):
+                pkgs.append(name)
+            i += 2
+            continue
+        if tok.startswith("--with="):
+            cand = raw.split("=", 1)[1]
+            if not _is_local_or_url_tok(cand) and (name := _strip_uvx_spec(cand)):
+                pkgs.append(name)
+            i += 1
+            continue
+        if tok == "--from" and i + 1 < len(toks):
+            cand = toks[i + 1]
+            has_from = True
+            if not _is_local_or_url_tok(cand) and (name := _strip_uvx_spec(cand)):
+                pkgs.append(name)
+            i += 2
+            continue
+        if tok.startswith("--from="):
+            cand = raw.split("=", 1)[1]
+            has_from = True
+            if not _is_local_or_url_tok(cand) and (name := _strip_uvx_spec(cand)):
+                pkgs.append(name)
+            i += 1
+            continue
+        if tok in {"--python", "-p", "--index", "--default-index", "--find-links", "-f", "--refresh-package"}:
             i += 2
             continue
         if tok.startswith("-"):
             i += 1
             continue
-        chosen = raw
+        if not has_from and not _is_local_or_url_tok(raw) and (name := _strip_uvx_spec(raw)):
+            pkgs.append(name)
         break
-    if not chosen or _is_local_or_url_tok(chosen):
-        return None
-    return _EXTRAS_RE.sub("", _strip_v(chosen))
+    return pkgs
 
 
 def _hallusquat(path: str, ln: int, text: str) -> list[Dependency]:
@@ -549,9 +742,14 @@ def _hallusquat(path: str, ln: int, text: str) -> list[Dependency]:
     for seg in _SEG_SPLIT.split(text):
         for cm in _CMD_TOK.finditer(seg):
             cmd, rest = cm[1], cm[2]
-            pkg = _parse_npx_pkg(rest) if cmd == "npx" else _parse_uvx_pkg(rest)
-            if pkg and not _skip_ref(None, pkg):
-                out.append(Dependency("install_url", pkg, None, path, ln, text.strip(), "install_ref", cmd))
+            if cmd == "npx":
+                p = _parse_npx_pkg(rest)
+                found = [p] if p else []
+            else:
+                found = _parse_uvx_pkgs(rest)
+            for pkg in found:
+                if pkg and not _skip_ref(None, pkg):
+                    out.append(Dependency("install_url", pkg, None, path, ln, text.strip(), "install_ref", cmd))
     low = text.lower()
     if any(w in low for w in _HINTS):
         for m in _GHURL.finditer(text):
@@ -620,26 +818,20 @@ def _line(
             out.append(d)
     elif kind in {"pyproject", "package_json", "cargo_toml"}:
         out.extend(_structured(it, kind, ctx, sec_override=sec_override))
-    elif kind == "package_lock" and (m := _L_NM.search(it.content)) and m[2].strip():
-        out.append(Dependency("npm", m[2].strip(), None, it.path, it.line, it.content.strip(), "manifest"))
-    elif kind == "cargo_lock" and (m := _L_NAME.match(it.content)) and ((s := ctx.get("sourced")) is None or m[1] in s):
-        out.append(Dependency("cargo", m[1], None, it.path, it.line, it.content.strip(), "manifest"))
+    elif kind == "package_lock" and (nm := _lock_npm_name(it.content)):
+        out.append(Dependency("npm", nm, None, it.path, it.line, it.content.strip(), "manifest"))
+    elif kind == "cargo_lock":
+        kv = _toml_kv(it.content)
+        if kv and kv[0] == "name" and (cn := _leading_quoted(kv[1])):
+            if (s := ctx.get("sourced")) is None or cn in s:
+                out.append(Dependency("cargo", cn, None, it.path, it.line, it.content.strip(), "manifest"))
     elif kind == "go_mod":
         st = it.content.split("//", 1)[0].strip()
         active_blk = ctx.get("sections", {}).get(it.line, go_blk) if ctx else go_blk
-        if (
-            st
-            and "=>" not in st
-            and st not in {"(", ")"}
-            and active_blk in {"", "require"}
-            and (st.startswith("require ") or active_blk == "require")
-            and not st.endswith("(")
-            and (m := _GO.match(st))
-            and "/" in m[1]
-        ):
-            out.append(Dependency("go", m[1], m[2], it.path, it.line, it.content.strip(), "manifest"))
-    elif kind == "github_actions" and (m := _USES.match(it.content)):
-        tr = m[2]
+        parsed_go = _parse_go_line(st, bool(ctx), active_blk)
+        if parsed_go is not None:
+            out.append(Dependency("go", parsed_go[0], parsed_go[1], it.path, it.line, it.content.strip(), "manifest"))
+    elif kind == "github_actions" and (tr := _parse_uses(it.content)):
         if tr.startswith("./"):
             if not skip_l:
                 out.append(
@@ -692,12 +884,12 @@ def _process_file_lines(
     cur_sec: str | None = None
     go_blk = ""
     for it in items:
-        if kind in {"pyproject", "cargo_toml"} and not ctx and (tm := _T_SEC.match(it.content)):
-            cur_sec = tm[1].strip()
+        if kind in {"pyproject", "cargo_toml"} and not ctx and (found := _toml_section(it.content)) is not None:
+            cur_sec = found
         if kind == "go_mod" and not ctx:
             st = it.content.split("//", 1)[0].strip()
-            if gm := _GO_BLK.match(st):
-                go_blk = gm[1]
+            if (blk := _go_block_name(st)) is not None:
+                go_blk = blk
                 continue
             if st == ")" and go_blk:
                 go_blk = ""

@@ -138,6 +138,14 @@ def test_cli_end_to_end_and_errors(tmp_path: Path) -> None:
     )
     assert json.loads(gout2.getvalue())["findings"][0]["name"] == "committed-dep"
 
+    # Reject ref traversal ("..") and handle unwritable --output cleanly with exit 1.
+    assert main(["--repo-root", str(repo), "--base", "HEAD..main", "--head", "HEAD"], stderr=io.StringIO()) == 1
+    out_dir = tmp_path / "is_a_dir"
+    out_dir.mkdir()
+    werr = io.StringIO()
+    assert main(["--repo-root", str(tmp_path), "--full", "--output", str(out_dir)], client=cl404, stderr=werr) == 1
+    assert "failed to write output" in werr.getvalue()
+
 
 def test_action_yml_security_and_hygiene() -> None:
     raw = (Path(__file__).resolve().parent.parent / "action.yml").read_text(encoding="utf-8")
