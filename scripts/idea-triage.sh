@@ -4,8 +4,9 @@ set -euo pipefail
 # and render the "🧭 Idea Promotion Queue" markdown report.
 #
 # Usage:
-#   scripts/idea-triage.sh [--input <discussions.json>] [--repo <owner/name>]
-#                          [--ideas-dir <dir>] [--output <file>] [--upsert-discussion]
+#   scripts/idea-triage.sh [--input <discussions.json>] [--prs-input <prs.json>]
+#                          [--repo <owner/name>] [--ideas-dir <dir>]
+#                          [--output <file>] [--upsert-discussion]
 
 TRIAGE_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 # shellcheck disable=SC1091
@@ -15,7 +16,7 @@ QUEUE_TITLE="🧭 Idea Promotion Queue"
 
 usage() {
   cat >&2 <<'EOF'
-Usage: scripts/idea-triage.sh [--input <discussions.json>] [--repo <owner/name>] [--ideas-dir <dir>] [--output <file>] [--upsert-discussion]
+Usage: scripts/idea-triage.sh [--input <discussions.json>] [--prs-input <prs.json>] [--repo <owner/name>] [--ideas-dir <dir>] [--output <file>] [--upsert-discussion]
 EOF
 }
 
@@ -113,23 +114,32 @@ _fetch_discussions() {
   printf '%s\n' "$all"
 }
 
-# _render_queue <discussions-json> <packages-json> <owner/repo>
+# _fetch_open_prs <owner/repo> — fetch open PR metadata via gh pr list.
+_fetch_open_prs() {
+  local repo="$1"
+  gh pr list --repo "$repo" --state open --limit 100 --json number,headRefName,title,url || return 1
+}
+
+# _render_queue <discussions-json> <packages-json> <owner/repo> [prs-json]
 _render_queue() {
-  local disc_json="$1" pkgs_json="$2" repo="$3"
+  local disc_json="$1" pkgs_json="$2" repo="$3" prs_json="${4:-[]}"
   local today
   today="$(date -u +%Y-%m-%d)"
 
   jq -nr \
     --argjson raw "$disc_json" \
     --argjson pkgs "$pkgs_json" \
+    --argjson prs "$prs_json" \
     --arg repo "$repo" \
     --arg title "$QUEUE_TITLE" \
     --arg today "$today" '
     def clean:
-      tostring | gsub("[\\r\\n]+"; " ") | gsub("\\|"; "\\\\|");
+      tostring | gsub("[\\r\\n]+"; " ") | gsub("\\|"; "\\|");
 
     def label_list:
-      ((.labels.nodes // .labels // [])
+      ((if (.labels | type) == "object" then (.labels.nodes // [])
+        elif (.labels | type) == "array" then .labels
+        else [] end)
         | map(if type == "string" then . else (.name // "") end)
         | map(select(length > 0)));
 
@@ -140,20 +150,38 @@ _render_queue() {
         | ascii_downcase
         | gsub("[^a-z0-9]"; ""));
 
+    def pr_disc_nums:
+      [(.title // "" | tostring
+          | scan("\\(#[0-9]+\\)|discussions?[[:space:]]+#[0-9]+(?:[[:space:]]*,[[:space:]]*#[0-9]+)*"; "i"))
+        | scan("[0-9]+") | tonumber];
+
+    def pr_slug_norm:
+      ((.headRefName // "")
+        | sub("^incubate/"; "")
+        | ascii_downcase
+        | gsub("[^a-z0-9]"; ""));
+
     def match_pkg($d):
       (($pkgs | map(select(.source_discussion != null and .source_discussion == $d.number)) | first)
         // ($pkgs | map(select(.slug_norm != "" and .slug_norm == lead_norm($d.title))) | first));
 
-    def brief_cell($p):
-      if $p == null or ($p.has_brief | not) then "missing"
-      else "ideas/\($p.slug)/brief.md (\($p.artifact_count)/4)"
+    ($prs | map(select((.headRefName // "") | startswith("incubate/")))) as $open_prs
+    |
+    def match_pr($d):
+      (($open_prs | map(select((pr_disc_nums | index($d.number)) != null)) | sort_by(.number) | last)
+        // ($open_prs | map(select(pr_slug_norm != "" and pr_slug_norm == lead_norm($d.title))) | sort_by(.number) | last));
+
+    def brief_cell($p; $pr):
+      if $p != null and $p.has_brief then "ideas/\($p.slug)/brief.md (\($p.artifact_count)/4)"
+      elif $pr != null then "[Open PR #\($pr.number)](\($pr.url // "https://github.com/\($repo)/pull/\($pr.number)"))"
+      else "missing"
       end;
 
-    def bucket($labels; $p):
+    def bucket($labels; $p; $pr):
       if ($labels | index("idea:graduated")) != null or ($p != null and $p.brief_status == "graduated") then "graduated"
       elif ($labels | index("idea:duplicate")) != null then "duplicates"
       elif ($labels | index("idea:parked")) != null or ($p != null and $p.brief_status == "parked") then "parked"
-      elif ($labels | index("idea:approved")) != null or ($p != null) then "approved"
+      elif ($labels | index("idea:approved")) != null or ($p != null) or ($pr != null) then "approved"
       elif ($labels | index("idea:ripe")) != null or ($labels | index("needs-brief")) != null then "ripe"
       else "untriaged"
       end;
@@ -167,13 +195,13 @@ _render_queue() {
       end;
 
     def row_ripe:
-      "| \(disc_link(.d)) | \(.d.title | clean) | \(labels_fmt(.labels)) | \(brief_cell(.pkg)) | \(if .pkg == null or (.pkg.has_brief | not) then "Ready for brief" else "Brief exists" end) |";
+      "| \(disc_link(.d)) | \(.d.title | clean) | \(labels_fmt(.labels)) | \(brief_cell(.pkg; .pr)) | \(if .pkg == null or (.pkg.has_brief | not) then "Ready for brief" else "Brief exists" end) |";
 
     def row_approved:
-      "| \(disc_link(.d)) | \(.d.title | clean) | \(labels_fmt(.labels)) | \(brief_cell(.pkg)) | \(if .pkg != null then "status: `\(if (.pkg.brief_status // "") == "" then "none" else .pkg.brief_status end)`" else "No package dir yet" end) |";
+      "| \(disc_link(.d)) | \(.d.title | clean) | \(labels_fmt(.labels)) | \(brief_cell(.pkg; .pr)) | \(if .pkg != null and .pkg.has_brief then "status: `\(if (.pkg.brief_status // "") == "" then "none" else .pkg.brief_status end)`" elif .pr != null then "Open PR #\(.pr.number) (do not re-brief)" elif .pkg != null then "status: `\(if (.pkg.brief_status // "") == "" then "none" else .pkg.brief_status end)`" else "No package dir yet" end) |";
 
     def row_graduated:
-      "| \(disc_link(.d)) | \(.d.title | clean) | \(if .pkg != null and (.pkg.graduated_repo // "") != "" then "[\(.pkg.graduated_repo)](https://github.com/\(.pkg.graduated_repo))" else "—" end) | \(brief_cell(.pkg)) |";
+      "| \(disc_link(.d)) | \(.d.title | clean) | \(if .pkg != null and (.pkg.graduated_repo // "") != "" then "[\(.pkg.graduated_repo)](https://github.com/\(.pkg.graduated_repo))" else "—" end) | \(brief_cell(.pkg; .pr)) |";
 
     def row_parked:
       "| \(disc_link(.d)) | \(.d.title | clean) | \(labels_fmt(.labels)) | \(if .pkg != null and (.pkg.parked_reason // "") != "" then (.pkg.parked_reason | clean) else "—" end) |";
@@ -190,7 +218,7 @@ _render_queue() {
     (if ($raw | type) == "object" then ($raw.data.repository.discussions.nodes // []) else $raw end)
     | map(select((.category.name // "Ideas" | ascii_downcase) == "ideas"))
     | sort_by(.number)
-    | map(. as $d | label_list as $l | match_pkg($d) as $p | {d: $d, labels: $l, pkg: $p, bucket: bucket($l; $p)})
+    | map(. as $d | label_list as $l | match_pkg($d) as $p | match_pr($d) as $pr | {d: $d, labels: $l, pkg: $p, pr: $pr, bucket: bucket($l; $p; $pr)})
     | . as $all
     | {
         ripe: ($all | map(select(.bucket == "ripe"))),
@@ -272,13 +300,18 @@ _upsert_discussion() {
 }
 
 main() {
-  local input_file="" repo="combsmith/incubator" ideas_dir="$REPO_ROOT/ideas" output_file="" upsert=0
+  local input_file="" prs_input_file="" repo="combsmith/incubator" ideas_dir="$REPO_ROOT/ideas" output_file="" upsert=0
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --input)
         [[ $# -ge 2 ]] || { echo "Error: --input requires a file path" >&2; usage; return 1; }
         input_file="$2"
+        shift 2
+        ;;
+      --prs-input)
+        [[ $# -ge 2 ]] || { echo "Error: --prs-input requires a file path" >&2; usage; return 1; }
+        prs_input_file="$2"
         shift 2
         ;;
       --repo)
@@ -317,7 +350,7 @@ main() {
     return 1
   fi
 
-  local disc_json pkgs_json report
+  local disc_json pkgs_json prs_json report
   if [[ -n "$input_file" ]]; then
     [[ -f "$input_file" ]] || { echo "Error: input file not found: $input_file" >&2; return 1; }
     disc_json="$(cat "$input_file")"
@@ -325,8 +358,17 @@ main() {
     disc_json="$(_fetch_discussions "$repo")" || { echo "Error: failed to fetch discussions" >&2; return 1; }
   fi
 
+  if [[ -n "$prs_input_file" ]]; then
+    [[ -f "$prs_input_file" ]] || { echo "Error: PRs input file not found: $prs_input_file" >&2; return 1; }
+    prs_json="$(cat "$prs_input_file")"
+  elif [[ -n "$input_file" ]]; then
+    prs_json="[]"
+  else
+    prs_json="$(_fetch_open_prs "$repo")" || { echo "Error: failed to fetch open pull requests" >&2; return 1; }
+  fi
+
   pkgs_json="$(_build_packages_json "$ideas_dir")"
-  report="$(_render_queue "$disc_json" "$pkgs_json" "$repo")"
+  report="$(_render_queue "$disc_json" "$pkgs_json" "$repo" "$prs_json")"
 
   if [[ -n "$output_file" ]]; then
     printf '%s\n' "$report" > "$output_file"

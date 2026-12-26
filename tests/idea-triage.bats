@@ -133,3 +133,104 @@ EOF
   run _validate_upsert_category "General"
   [ "$status" -eq 0 ]
 }
+
+@test "idea-triage.sh: escapes literal pipes with a single backslash" {
+  mkdir -p "$IDEAS/pipe-parked"
+  cat > "$IDEAS/pipe-parked/brief.md" <<'EOF'
+---
+artifact: brief
+status: parked
+parked_reason: "Cost | timeline"
+---
+- **Source Discussion:** https://github.com/combsmith/incubator/discussions/202
+EOF
+  cat > "$WORK/pipes.json" <<'EOF'
+[
+  {"number": 201, "title": "Green runner | new", "category": {"name": "Ideas"}, "labels": {"nodes": []}},
+  {"number": 202, "title": "PipeParked — reason test", "category": {"name": "Ideas"}, "labels": {"nodes": []}}
+]
+EOF
+  run bash "$TRIAGE_SCRIPT" --input "$WORK/pipes.json" --ideas-dir "$IDEAS"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'Green runner \| new'* ]]
+  [[ "$output" != *'Green runner \\| new'* ]]
+  [[ "$output" == *'Cost \| timeline'* ]]
+  [[ "$output" != *'Cost \\| timeline'* ]]
+}
+
+@test "idea-triage.sh: handles flat string label arrays and empty/missing labels" {
+  cat > "$WORK/flat.json" <<'EOF'
+[
+  {"number": 99, "title": "FlatLabelIdea", "category": {"name": "Ideas"}, "labels": ["idea:ripe"]},
+  {"number": 100, "title": "EmptyLabelsObj", "category": {"name": "Ideas"}, "labels": {}},
+  {"number": 101, "title": "MissingLabels", "category": {"name": "Ideas"}}
+]
+EOF
+  run bash "$TRIAGE_SCRIPT" --input "$WORK/flat.json" --ideas-dir "$IDEAS"
+  [ "$status" -eq 0 ]
+  printf '%s\n' "$output" | awk '/^## Ripe/{p=1;next} /^## /{p=0} p' | grep -q '#99'
+  printf '%s\n' "$output" | awk '/^## Untriaged/{p=1;next} /^## /{p=0} p' | grep -q '#100'
+  printf '%s\n' "$output" | awk '/^## Untriaged/{p=1;next} /^## /{p=0} p' | grep -q '#101'
+}
+
+@test "idea-triage.sh: matches open incubate/* PRs and excludes them from Ripe" {
+  mkdir -p "$IDEAS/worldchest"
+  cat > "$IDEAS/worldchest/brief.md" <<'EOF'
+---
+artifact: brief
+status: final
+---
+- **Source Discussion:** https://github.com/combsmith/incubator/discussions/5
+EOF
+  cat > "$WORK/disc_prs.json" <<'EOF'
+[
+  {"number": 5, "title": "BlockVault — Minecraft backup", "url": "https://github.com/combsmith/incubator/discussions/5", "category": {"name": "Ideas"}, "labels": ["idea:approved"]},
+  {"number": 96, "title": "💡 SlopGuard — slopsquatting defense", "url": "https://github.com/combsmith/incubator/discussions/96", "category": {"name": "Ideas"}, "labels": ["idea:ripe"]},
+  {"number": 98, "title": "💡 WorkflowLab — contract tests", "url": "https://github.com/combsmith/incubator/discussions/98", "category": {"name": "Ideas"}, "labels": ["idea:ripe"]},
+  {"number": 115, "title": "💡 AgentFirewall — prompt injection", "url": "https://github.com/combsmith/incubator/discussions/115", "category": {"name": "Ideas"}, "labels": ["idea:ripe"]},
+  {"number": 156, "title": "💡 DepPhantom — duplicate ref", "url": "https://github.com/combsmith/incubator/discussions/156", "category": {"name": "Ideas"}, "labels": ["idea:ripe"]},
+  {"number": 227, "title": "💡 PhotoSpool (icloud-nas-bridge) — backup", "url": "https://github.com/combsmith/incubator/discussions/227", "category": {"name": "Ideas"}, "labels": ["idea:approved", "idea:graduated"]},
+  {"number": 239, "title": "💡 LedgerComb — extractor", "url": "https://github.com/combsmith/incubator/discussions/239", "category": {"name": "Ideas"}, "labels": []},
+  {"number": 300, "title": "💡 NonIncubatePR — stays ripe", "url": "https://github.com/combsmith/incubator/discussions/300", "category": {"name": "Ideas"}, "labels": ["idea:ripe"]}
+]
+EOF
+  cat > "$WORK/prs.json" <<'EOF'
+[
+  {"number": 244, "headRefName": "feat/lifecycle-hygiene", "title": "feat: hygiene (#300)", "url": "https://github.com/combsmith/incubator/pull/244"},
+  {"number": 243, "headRefName": "incubate/agent-firewall", "title": "feat(agent-firewall): complete 4/4 (#115)", "url": "https://github.com/combsmith/incubator/pull/243"},
+  {"number": 242, "headRefName": "incubate/slopguard", "title": "feat(slopguard): complete 4/4 (discussions #96, #156)", "url": "https://github.com/combsmith/incubator/pull/242"},
+  {"number": 241, "headRefName": "incubate/workflow-lab", "title": "feat(workflow-lab): complete 4/4 (Discussion #98)", "url": "https://github.com/combsmith/incubator/pull/241"},
+  {"number": 240, "headRefName": "incubate/ledgercomb", "title": "feat(ledgercomb): complete 4/4 package", "url": "https://github.com/combsmith/incubator/pull/240"},
+  {"number": 228, "headRefName": "incubate/photo-spool-icloud-nas-bridge", "title": "brief(photo-spool): draft (discussion #227)", "url": "https://github.com/combsmith/incubator/pull/228"},
+  {"number": 250, "headRefName": "incubate/worldchest", "title": "chore(worldchest): update (#5)", "url": "https://github.com/combsmith/incubator/pull/250"}
+]
+EOF
+  run bash "$TRIAGE_SCRIPT" --input "$WORK/disc_prs.json" --prs-input "$WORK/prs.json" --ideas-dir "$IDEAS" --output "$WORK/q_prs.md"
+  [ "$status" -eq 0 ]
+
+  local ripe approved graduated untriaged
+  ripe="$(awk '/^## Ripe/{p=1;next} /^## /{p=0} p' "$WORK/q_prs.md")"
+  approved="$(awk '/^## Approved \/ In Package/{p=1;next} /^## /{p=0} p' "$WORK/q_prs.md")"
+  graduated="$(awk '/^## Graduated/{p=1;next} /^## /{p=0} p' "$WORK/q_prs.md")"
+  untriaged="$(awk '/^## Untriaged/{p=1;next} /^## /{p=0} p' "$WORK/q_prs.md")"
+
+  [[ "$ripe" == *"#300"* ]]
+  [[ "$ripe" != *"#96"* && "$ripe" != *"#98"* && "$ripe" != *"#115"* && "$ripe" != *"#156"* ]]
+  [[ "$untriaged" != *"#239"* ]]
+
+  [[ "$approved" == *"#96"* && "$approved" == *"[Open PR #242](https://github.com/combsmith/incubator/pull/242)"* ]]
+  [[ "$approved" == *"#156"* ]]
+  [[ "$approved" == *"#98"* && "$approved" == *"[Open PR #241](https://github.com/combsmith/incubator/pull/241)"* ]]
+  [[ "$approved" == *"#115"* && "$approved" == *"[Open PR #243](https://github.com/combsmith/incubator/pull/243)"* ]]
+  [[ "$approved" == *"#239"* && "$approved" == *"[Open PR #240](https://github.com/combsmith/incubator/pull/240)"* ]]
+  [[ "$approved" == *"Open PR #242 (do not re-brief)"* ]]
+  [[ "$approved" == *"ideas/worldchest/brief.md (1/4)"* ]]
+  [[ "$approved" != *"#250"* ]]
+
+  [[ "$graduated" == *"#227"* && "$graduated" == *"[Open PR #228](https://github.com/combsmith/incubator/pull/228)"* ]]
+
+  # Without --prs-input, --input defaults PRs to []
+  run bash "$TRIAGE_SCRIPT" --input "$WORK/disc_prs.json" --ideas-dir "$IDEAS"
+  [ "$status" -eq 0 ]
+  printf '%s\n' "$output" | awk '/^## Ripe/{p=1;next} /^## /{p=0} p' | grep -q '#96'
+}

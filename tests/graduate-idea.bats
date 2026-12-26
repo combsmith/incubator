@@ -95,6 +95,25 @@ EOF
   [[ "$output" == *"4/4 — GRADUATED 🎓 (combsmith/demo)"* ]]
 }
 
+@test "graduate-idea.sh: replaces lifecycle keys with whitespace before colon" {
+  local dir; dir="$(_make_complete_pkg)"
+  printf -- '---\nartifact: brief\nstatus : final\ngraduated_repo : combsmith/old\ngraduated_at : 2026-01-01\ncustom_note: keep-me\n---\n\n# Demo Brief\n\n## Problem\nReal pain.\n\n## Target user\nDevs.\n\n## Recommendation\nGo.\n' > "$dir/brief.md"
+
+  run bash "$GRAD_SCRIPT" "$dir" "combsmith/demo" --date "2026-12-26"
+  [ "$status" -eq 0 ]
+  [ "$(grep -cE '^[[:space:]]*status[[:space:]]*:' "$dir/brief.md")" -eq 1 ]
+  [ "$(grep -cE '^[[:space:]]*graduated_repo[[:space:]]*:' "$dir/brief.md")" -eq 1 ]
+  [ "$(grep -cE '^[[:space:]]*graduated_at[[:space:]]*:' "$dir/brief.md")" -eq 1 ]
+  grep -qFx 'status: graduated' "$dir/brief.md"
+  grep -qFx 'graduated_repo: combsmith/demo' "$dir/brief.md"
+  grep -qFx 'graduated_at: 2026-12-26' "$dir/brief.md"
+  grep -qFx 'custom_note: keep-me' "$dir/brief.md"
+
+  run bash "$REPO_ROOT/scripts/incubation-gate.sh" "$dir"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"4/4 — GRADUATED 🎓 (combsmith/demo)"* ]]
+}
+
 @test "graduate-idea.sh: --export-dir copies present planning artifacts including optional ost.md" {
   local dir; dir="$(_make_complete_pkg)"
   local out="$WORK/export"
