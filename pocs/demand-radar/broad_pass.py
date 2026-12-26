@@ -131,6 +131,8 @@ def run(inp=IN_PATH, out=OUT_PATH, workers=8, engine="ddg"):
             if throttled.is_set():
                 return False
             pace()  # global rate limit BEFORE the request — spaces bursts across all workers
+            if throttled.is_set():  # re-check: another worker may have tripped the breaker while we slept
+                return False
             try:
                 sg = suggest(k.get("keyword", ""), engine=engine)
                 rec = {**k, **score(k.get("keyword", ""), sg), "suggestions": sg[:6]}

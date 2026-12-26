@@ -409,6 +409,8 @@ def _execute_batch(pending, workers, limit, country, captured_at, write_fn):
         if abort.is_set():
             return False
         pace()
+        if abort.is_set():  # re-check: breaker may have tripped while this worker was pacing
+            return False
         _last_throttled.value = False
         _last_throttled.code = None
         try:
