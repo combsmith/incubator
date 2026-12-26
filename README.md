@@ -18,10 +18,12 @@ an idea lives **before** it earns a repo of its own.
 | Stage | Gate | Where it lives |
 |-------|------|----------------|
 | Raw idea capture | — | **Discussions** here (Ideas category) — for ideas not tied to an existing product repo |
-| Enhancement + **decision brief / PRD-lite** (Mary, Analyst) | before `idea:approved` | `ideas/<slug>/` in this repo |
-| **POC / spike** (throwaway) | after `idea:approved` | `pocs/<slug>/` in this repo |
+| Triage queue | `scripts/idea-triage.sh` | **"🧭 Idea Promotion Queue"** Discussion (General category) |
+| Full **incubation package** (`brainstorm`, `market-research`, `brief`, `prd`) | `scripts/incubation-gate.sh` (4/4 + Tier-2 provenance guard) + code-owner approval | `ideas/<slug>/` in this repo |
+| **POC / spike** (throwaway, or scoped internal feeder tool) | after package approval | `pocs/<slug>/` in this repo |
 | POC needing real CI / deploy / dependency isolation | — | a **disposable** standalone `poc-<slug>` repo |
-| **Graduation** to a real product | after the POC proves out | a **new product repo** (full BMAD PRD by John, PM) |
+| **Parked** (terminal state) | `status: parked` + `parked_reason` on `brief.md`, no placeholders | `ideas/<slug>/` in this repo |
+| **Graduation** to a real product (terminal state) | `scripts/graduate-idea.sh` (`status: graduated` + `graduated_repo` + `graduated_at`) | a **new product repo** (planning artifacts exported to `_bmad-output/planning-artifacts/`) |
 
 The hard rule: **graduation is a boundary, not organic growth.** A proven POC
 seeds a *new* product repo where the full PRD is written. Keeping the incubator
@@ -32,33 +34,50 @@ small is what keeps `dev-lead` / `pr-review` pointed at real products.
 ```
 ideas/
   <slug>/
-    brief.md            # decision brief / PRD-lite — the go/no-go artifact
-    market-research.md  # competitive / market context (Mary, Analyst)
-    ost.md              # Mermaid opportunity-solution-tree
+    brainstorm.md       # required — facilitated problem/solution exploration (Mary)
+    market-research.md  # required — competitive / market context + cited claims (Mary)
+    brief.md            # required — decision brief / PRD-lite; tracks terminal state (Mary)
+    prd.md              # required — full PRD (John, PM — bmad-prd)
+    ost.md              # supporting — Mermaid opportunity-solution-tree (optional)
+  package-spec.json     # machine-readable contract enforced by scripts/incubation-gate.sh
   _TEMPLATE/            # copy this folder to start a new idea
 pocs/
-  <slug>/               # throwaway spikes; archive or delete freely
+  <slug>/               # throwaway spikes (or scoped internal feeder tools)
+scripts/
+  incubation-gate.sh    # structural + Tier-2 provenance + terminal-state gate
+  idea-triage.sh        # classifies Ideas Discussions into "🧭 Idea Promotion Queue"
+  graduate-idea.sh      # transitions a 4/4 package to graduated + optional artifact export
 ```
 
 ## How an idea moves through here
 
-1. **Capture** — open a Discussion in the **Ideas** category (or one is filed for
-   you). Ideas that clearly belong to an existing product go in *that* product's
-   repo instead; cross-cutting or net-new ideas come here.
-2. **Brief** — once an idea reaches "Ripe" in `idea-triage`, copy `ideas/_TEMPLATE/`
-   to `ideas/<slug>/` and let **Mary** fill `brief.md` (problem, market context,
-   JTBD, RICE/ICE, key assumptions + cheapest test, recommendation). The brief —
-   not a bare idea — is what a human decides `idea:approved` on.
-   Discovery precedes the PRD: the brief exists to *inform* the go/no-go, never to
-   substitute for it.
-3. **Go/no-go** — a human applies `idea:approved` (or declines). Declined ideas
-   stay as a closed Discussion / archived folder — cheap to keep, easy to revisit.
-4. **POC** — spin a spike under `pocs/<slug>/` (default) or, only if it needs its
-   own CI/deploy/deps, a disposable `poc-<slug>` repo. Prefer the *cheapest*
-   testable artifact — a working spike often decides faster than more documents.
-5. **Graduate** — if the POC proves out, create a new product repo from
-   `combsmith/repo-template`; the `brief.md` seeds John's full PRD there.
-   Archive the incubator folder.
+1. **Capture & Triage** — open a Discussion in the **Ideas** category (or one is filed
+   for you). Ideas that clearly belong to an existing product go in *that* product's
+   repo instead; cross-cutting or net-new ideas come here. Run
+   `scripts/idea-triage.sh` to refresh the **"🧭 Idea Promotion Queue"** in the
+   **General** category (buckets: `Ripe`, `Approved / In Package`, `Graduated`,
+   `Parked`, `Duplicates`, `Untriaged`).
+2. **Assemble the 4/4 Package** — copy `ideas/_TEMPLATE/` to `ideas/<slug>/` on an
+   `incubate/<slug>` branch and complete all four required artifacts (`brainstorm.md`,
+   `market-research.md`, `brief.md`, `prd.md`, plus optional `ost.md`). Every required
+   artifact must carry `status: final`, its required headers, and zero placeholders;
+   `market-research.md` and `brief.md` must also pass the **Tier-2 provenance guard**
+   (quantitative market-sizing claims require `https://`, `[ASSUMPTION]`,
+   `[record:...]`, `[deep-dive:...]`, `unknown — needs discovery`, or a markdown link).
+   See [ideas/PACKAGE.md](./ideas/PACKAGE.md) for the full contract.
+3. **Gate & Approval** — `scripts/incubation-gate.sh` (and `.github/workflows/incubation-gate.yml`)
+   keeps the incubation PR red until 4/4 checks pass. A green gate **plus** a
+   code-owner approval authorizes work to begin (either a POC/internal feeder tool or
+   graduation).
+4. **Terminal States (`parked` / `graduated`)** —
+   - **Park:** if discovery stalls or evidence is missing, set `status: parked` and a
+     non-empty `parked_reason` on `brief.md` (with zero leftover template placeholders
+     across `ideas/<slug>/*.md`). Parked packages pass the gate as `PARKED ⏸️`.
+   - **Graduate:** once ready for a standalone product repo, run
+     `scripts/graduate-idea.sh ideas/<slug> <owner/repo> [--export-dir <dir>]` to record
+     `status: graduated`, `graduated_repo`, and `graduated_at` on `brief.md` and
+     optionally copy planning artifacts into `<dir>/_bmad-output/planning-artifacts/`.
+     Graduated packages remain validated (`4/4 — GRADUATED 🎓`).
 
 ## Conventions
 

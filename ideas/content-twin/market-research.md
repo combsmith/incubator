@@ -1,3 +1,8 @@
+---
+artifact: market-research
+status: parked
+---
+
 # Market Research — ContentTwin
 
 <!--
@@ -8,7 +13,7 @@ Summarize the takeaway into brief.md §3 — keep the detail here.
 - **Slug:** `content-twin`
 - **Last updated:** 2026-07-12
 
-> **TODO — needs discovery. This file has not been researched.** Nothing below is a
+> **unknown — needs discovery. This file has not been researched.** Nothing below is a
 > measured finding; the rows are **hypothesized alternatives** derived from the concept
 > only, kept as a starting frame for real research. **No market size, growth, or
 > pricing figures are asserted** — where a number belongs, this file says "unknown."

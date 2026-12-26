@@ -1,6 +1,8 @@
 ---
 artifact: brief
-status: final
+status: graduated
+graduated_repo: combsmith/spendcomb
+graduated_at: 2026-12-24
 ---
 
 # Decision Brief — SpendComb
@@ -8,7 +10,7 @@ status: final
 - **Slug:** `spendcomb`
 - **Source Discussion:** https://github.com/combsmith/incubator/discussions/229
 - **Author / owner:** don-petry
-- **Status:** `ready-for-decision`
+- **Status:** `graduated`
 - **Last updated:** 2026-12-12
 
 ## 1. Problem
