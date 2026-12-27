@@ -67,6 +67,8 @@ def _git_diff(repo_root: Path, base: str, head: str) -> str:
             "--no-textconv",
             "--no-ext-diff",
             "--no-renames",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
             "--text",
             "--unified=0",
             f"{base}...{head}",

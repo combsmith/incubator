@@ -246,13 +246,11 @@ def test_synthetic_55_commit_replay_gate(tmp_path: Path) -> None:
 
 def test_real_incubator_repo_replay_gate() -> None:
     repo_root = Path(__file__).resolve().parents[3]
-    try:
-        proc = _git(repo_root, "rev-list", "--count", _PINNED_INCUBATOR_SHA)
-    except subprocess.CalledProcessError:
-        pytest.skip(f"Pinned baseline {_PINNED_INCUBATOR_SHA[:7]} unavailable in shallow checkout.")
-    commit_count = int(proc.stdout.decode("utf-8").strip())
-    if commit_count < 50:
-        pytest.skip(f"Shallow checkout has only {commit_count} commit(s); synthetic 55-commit gate covers CI.")
+    is_shallow = _git(repo_root, "rev-parse", "--is-shallow-repository").stdout.decode("utf-8").strip()
+    if is_shallow == "true" and os.environ.get("SLOPGUARD_REQUIRE_FULL_HISTORY") != "1":
+        pytest.skip(
+            "Shallow checkout cannot replay 60 full-history commits; set SLOPGUARD_REQUIRE_FULL_HISTORY=1 in full-history CI."
+        )
 
     policy = replace(default_policy(), trusted_orgs=frozenset({"combsmith"}))
     summary = replay_git_commits(
@@ -386,8 +384,8 @@ def test_replay_path_and_sha_guards(tmp_path: Path, monkeypatch: pytest.MonkeyPa
         return orig_run_git(gb, root, args)
 
     monkeypatch.setattr(replay_eval, "_run_git", _fake_run_git)
-    res = replay_git_commits(repo, client=_synthetic_offline_client())
-    assert res.commits_scanned == 0
+    with pytest.raises(RuntimeError, match="git diff failed"):
+        replay_git_commits(repo, client=_synthetic_offline_client())
 
 
 def test_replay_git_commits_ignores_color_ui_always(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -399,11 +397,14 @@ def test_replay_git_commits_ignores_color_ui_always(tmp_path: Path, monkeypatch:
     git_bin = shutil.which("git")
     assert git_bin is not None
 
-    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "2")
     monkeypatch.setenv("GIT_CONFIG_KEY_0", "color.ui")
     monkeypatch.setenv("GIT_CONFIG_VALUE_0", "always")
+    monkeypatch.setenv("GIT_CONFIG_KEY_1", "diff.noprefix")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_1", "true")
     diff_text = _commit_diff(git_bin, repo, head_sha)
     assert diff_text is not None and "\x1b" not in diff_text
+    assert "diff --git a/requirements.txt b/requirements.txt" in diff_text
     summary = replay_git_commits(repo, client=_synthetic_offline_client())
     assert summary.commits_scanned == 1
     assert summary.total_dependencies_extracted == 1

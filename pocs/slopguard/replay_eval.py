@@ -164,6 +164,8 @@ def _commit_diff(git_bin: str, root: Path, sha: str) -> str | None:
             "--no-textconv",
             "--no-ext-diff",
             "--no-renames",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
             "--text",
             "--unified=0",
             f"{parent_ref}...{sha}",
@@ -171,7 +173,8 @@ def _commit_diff(git_bin: str, root: Path, sha: str) -> str | None:
         ],
     )
     if diff_proc.returncode != 0:
-        return None
+        err = diff_proc.stderr.decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"git diff failed for {sha}: {err}")
     return diff_proc.stdout.decode("utf-8", errors="replace")
 
 
