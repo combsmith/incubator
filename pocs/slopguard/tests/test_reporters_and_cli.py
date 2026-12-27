@@ -400,10 +400,13 @@ def test_git_diff_ignores_color_ui_always(tmp_path: Path, monkeypatch: pytest.Mo
     subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
     subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "head"], check=True)
 
-    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "2")
     monkeypatch.setenv("GIT_CONFIG_KEY_0", "color.ui")
     monkeypatch.setenv("GIT_CONFIG_VALUE_0", "always")
+    monkeypatch.setenv("GIT_CONFIG_KEY_1", "diff.noprefix")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_1", "true")
     diff_text = _git_diff(repo, "HEAD~1", "HEAD")
     assert "\x1b" not in diff_text
+    assert "diff --git a/requirements.txt b/requirements.txt" in diff_text
     deps = extract_from_diff(diff_text, None, True, True)
     assert [d.name for d in deps] == ["color-safe-pkg"]

@@ -246,7 +246,16 @@ def test_synthetic_55_commit_replay_gate(tmp_path: Path) -> None:
 
 def test_real_incubator_repo_replay_gate() -> None:
     repo_root = Path(__file__).resolve().parents[3]
-    is_shallow = _git(repo_root, "rev-parse", "--is-shallow-repository").stdout.decode("utf-8").strip()
+    rev_proc = subprocess.run(
+        ["git", "-C", str(repo_root), "rev-parse", "--is-shallow-repository"],
+        check=False,
+        capture_output=True,
+        text=False,
+    )
+    if rev_proc.returncode != 0:
+        err = rev_proc.stderr.decode("utf-8", errors="replace").strip()
+        raise AssertionError(f"git rev-parse --is-shallow-repository failed: {err}")
+    is_shallow = rev_proc.stdout.decode("utf-8").strip()
     if is_shallow == "true" and os.environ.get("SLOPGUARD_REQUIRE_FULL_HISTORY") != "1":
         pytest.skip(
             "Shallow checkout cannot replay 60 full-history commits; set SLOPGUARD_REQUIRE_FULL_HISTORY=1 in full-history CI."
