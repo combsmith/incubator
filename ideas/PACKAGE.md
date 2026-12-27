@@ -39,6 +39,12 @@ For every required artifact, the gate requires **all** of:
    (e.g., `$4.2B`, `$150M`, `30% of developers`) must carry a citation or explicit
    marker: `https://`, `[ASSUMPTION`, `[record:`, `[deep-dive:`,
    `unknown — needs discovery`, or a markdown link `](`.
+6. **Tier-3 BMAD PRD gate** (`prd.md`, enforced on `final` and `graduated` packages;
+   skipped on `parked`) — ignoring YAML frontmatter, fenced code blocks, and HTML
+   comments (while preserving inline backtick spans), requires: ≥3 unique `FR-<N>`
+   IDs, an explicit priority marker (`must`/`should`/`could` or `P0`/`P1`/`P2`), a
+   numeric target in a `Metrics` / `Success Metrics` section, and explicit `Non-Goals`
+   or `Out of Scope` text/section.
 
 The gate posts a single checklist comment on the PR showing exactly which boxes are
 still open, and updates it on every push. When every box is checked the gate goes
@@ -94,4 +100,5 @@ scripts/incubation-gate.sh --all                                 # check every p
 scripts/idea-triage.sh --input <discussions.json>                # offline triage preview
 scripts/idea-triage.sh --upsert-discussion                       # update Queue in General
 scripts/graduate-idea.sh ideas/<slug> <owner/repo> [--export-dir <dir>]
+scripts/portfolio-telemetry.sh --repo combsmith/incubator --ideas-dir ideas --pocs-dir pocs --format markdown
 ```

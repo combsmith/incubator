@@ -124,6 +124,187 @@ find_uncited_claim() {
   return 1
 }
 
+# check_prd_quality <file> — Tier-3 BMAD PRD content-quality gate.
+# Enforces on prd.md in `final` and `graduated` packages:
+#   (a) >= 3 unique FR-<N> functional requirement IDs
+#   (b) explicit priority marker (must/should/could or P0/P1/P2, case-insensitive)
+#   (c) quantifiable target in a Metrics / Success Metrics section
+#   (d) explicit Non-Goals or Out of Scope section/text
+# Fenced code blocks and HTML comments are stripped before checking.
+# Echoes failure summary and returns 1 on failure; returns 0 when compliant.
+check_prd_quality() {
+  local file="$1"
+  [[ -f "$file" ]] || { echo "Tier-3 PRD check failed: missing file"; return 1; }
+  local err
+  err="$(awk '
+    {
+      sub(/\r$/, "")
+      if (NR == 1 && $0 == "---") {
+        infm = 1
+        next
+      }
+      if (infm) {
+        if ($0 == "---") infm = 0
+        next
+      }
+      if (!incomment && infence) {
+        if (match($0, /^[[:space:]]?[[:space:]]?[[:space:]]?[`]+/) || match($0, /^[[:space:]]?[[:space:]]?[[:space:]]?[~]+/)) {
+          run = substr($0, RSTART, RLENGTH)
+          sub(/^[[:space:]]+/, "", run)
+          ch = substr(run, 1, 1)
+          rlen = length(run)
+          tail = substr($0, RSTART + RLENGTH)
+          if (ch == fence_char && rlen >= fence_len && tail ~ /^[[:space:]]*$/) {
+            infence = 0
+            fence_char = ""
+            fence_len = 0
+          }
+        }
+        next
+      }
+      if (!incomment && !infence) {
+        if (match($0, /^[[:space:]]?[[:space:]]?[[:space:]]?[`]+/) || match($0, /^[[:space:]]?[[:space:]]?[[:space:]]?[~]+/)) {
+          run = substr($0, RSTART, RLENGTH)
+          sub(/^[[:space:]]+/, "", run)
+          ch = substr(run, 1, 1)
+          rlen = length(run)
+          tail = substr($0, RSTART + RLENGTH)
+          if (rlen >= 3 && (ch == "~" || index(tail, "`") == 0)) {
+            infence = 1
+            fence_char = ch
+            fence_len = rlen
+            next
+          }
+        }
+      }
+      line = $0
+      out = ""
+      while (length(line) > 0) {
+        if (incomment) {
+          endp = index(line, "-->")
+          if (endp == 0) { line = ""; break }
+          line = substr(line, endp + 3)
+          incomment = 0
+        } else {
+          startp = index(line, "<!--")
+          btp = index(line, "`")
+          if (btp > 0 && (startp == 0 || btp < startp)) {
+            blen = 0
+            while (substr(line, btp + blen, 1) == "`") blen++
+            rest = substr(line, btp + blen)
+            found_close = 0
+            search = rest
+            prefix = ""
+            while ((cpos = index(search, "`")) > 0) {
+              clen = 0
+              while (substr(search, cpos + clen, 1) == "`") clen++
+              if (clen == blen) {
+                out = out substr(line, 1, btp - 1) substr(line, btp, blen) prefix substr(search, 1, cpos + clen - 1)
+                line = substr(search, cpos + clen)
+                found_close = 1
+                break
+              }
+              prefix = prefix substr(search, 1, cpos + clen - 1)
+              search = substr(search, cpos + clen)
+            }
+            if (!found_close) {
+              out = out substr(line, 1, btp + blen - 1)
+              line = rest
+            }
+          } else if (startp == 0) {
+            out = out line
+            line = ""
+            break
+          } else {
+            out = out substr(line, 1, startp - 1) " "
+            line = substr(line, startp + 4)
+            incomment = 1
+          }
+        }
+      }
+      print out
+    }
+  ' "$file" | awk '
+    {
+      low = tolower($0)
+
+      # (a) Unique FR-<N> identifiers
+      s = $0
+      while (match(s, /FR-[0-9]+/)) {
+        prev = (RSTART > 1) ? substr(s, RSTART - 1, 1) : ""
+        nxt = substr(s, RSTART + RLENGTH, 1)
+        if (prev !~ /[A-Za-z0-9_]/ && nxt !~ /[A-Za-z0-9_]/) {
+          fr_id = substr(s, RSTART, RLENGTH)
+          if (!(fr_id in frs)) {
+            frs[fr_id] = 1
+            fr_count++
+          }
+        }
+        s = substr(s, RSTART + RLENGTH)
+      }
+
+      # (b) Explicit priority marker (must/should/could/P0/P1/P2)
+      if (!has_prio && low ~ /(^|[^a-z0-9_])(must|should|could|p0|p1|p2)([^a-z0-9_]|$)/) {
+        has_prio = 1
+      }
+
+      # (d) Explicit Non-Goals or Out of Scope section/text (checked on headings too)
+      if (!has_nongoal && low ~ /(^|[^a-z0-9_])(non[- ]goals?|out[- ]of[- ]scope)([^a-z0-9_]|$)/) {
+        has_nongoal = 1
+      }
+
+      # (c) Quantifiable target inside a Metrics / Success Metrics section
+      if (match($0, /^#{1,6}[[:space:]]/)) {
+        match($0, /^#+/)
+        hlvl = RLENGTH
+        htitle = low
+        sub(/^#{1,6}[[:space:]]+/, "", htitle)
+        if (in_metrics && hlvl <= metrics_lvl) {
+          in_metrics = 0
+        }
+        if (!in_metrics && htitle ~ /(^|[^a-z0-9_])metrics([^a-z0-9_]|$)/) {
+          in_metrics = 1
+          metrics_lvl = hlvl
+        }
+        next
+      }
+      if (in_metrics) {
+        m = $0
+        sub(/^[[:space:]]*>+[[:space:]]*/, "", m)
+        sub(/^[[:space:]]+/, "", m)
+        if (length(m) > 0 && m ~ /[0-9]/) {
+          has_metric = 1
+        }
+      }
+    }
+    END {
+      errs = ""
+      if (fr_count + 0 < 3) {
+        errs = errs (errs == "" ? "" : "; ") "need >= 3 unique FR-<N> IDs (found " (fr_count + 0) ")"
+      }
+      if (!has_prio) {
+        errs = errs (errs == "" ? "" : "; ") "missing priority marker (must/should/could/P0/P1/P2)"
+      }
+      if (!has_metric) {
+        errs = errs (errs == "" ? "" : "; ") "missing quantifiable target in Metrics / Success Metrics section"
+      }
+      if (!has_nongoal) {
+        errs = errs (errs == "" ? "" : "; ") "missing Non-Goals / Out of Scope section or text"
+      }
+      if (errs != "") {
+        print "Tier-3 PRD check failed: " errs
+        exit 1
+      }
+    }
+  ')"
+  local rc=$?
+  if [[ "$rc" -ne 0 ]]; then
+    printf '%s\n' "$err"
+    return 1
+  fi
+  return 0
+}
+
 # _is_valid_date <YYYY-MM-DD> — validates calendar shape (YYYY-01..12-01..31).
 _is_valid_date() {
   [[ "${1:-}" =~ ^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$ ]]
@@ -173,6 +354,14 @@ check_artifact() {
     if claim="$(find_uncited_claim "$path")"; then
       lineno="${claim%%:*}"
       echo "FAIL|uncited market claim on line ${lineno} (cite URL, [ASSUMPTION], or [record:...])"
+      return 1
+    fi
+  fi
+
+  if [[ "$file" = "prd.md" ]]; then
+    local prd_err
+    if ! prd_err="$(check_prd_quality "$path")"; then
+      echo "FAIL|${prd_err}"
       return 1
     fi
   fi
@@ -276,6 +465,7 @@ _check_graduated_package() {
 # check_package <idea-dir> — print the per-artifact checklist for one package;
 # return 0 when every required artifact (or terminal state contract) passes, 1 otherwise.
 check_package() {
+  command -v jq >/dev/null 2>&1 || { echo "Error: jq is required" >&2; return 1; }
   local dir="$1"
   [[ -d "$dir" ]] || dir="$REPO_ROOT/$dir"
   local slug brief_status n i file res pass=0
@@ -312,6 +502,7 @@ check_package() {
 }
 
 main() {
+  command -v jq >/dev/null 2>&1 || { echo "Error: jq is required" >&2; return 1; }
   local -a dirs=()
   if [[ "${1:-}" = "--all" ]]; then
     while IFS= read -r d; do dirs+=("$d"); done < <(

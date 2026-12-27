@@ -14,6 +14,15 @@ updates:
       - "security"
       - "dependencies"
 
+  - package-ecosystem: "pip"
+    directory: "/pocs"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 0
+    labels:
+      - "security"
+      - "dependencies"
+
   # GitHub Actions — version updates (keep actions current)
   - package-ecosystem: "github-actions"
     directory: "/"

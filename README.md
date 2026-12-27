@@ -18,8 +18,8 @@ an idea lives **before** it earns a repo of its own.
 | Stage | Gate | Where it lives |
 |-------|------|----------------|
 | Raw idea capture | — | **Discussions** here (Ideas category) — for ideas not tied to an existing product repo |
-| Triage queue | `scripts/idea-triage.sh` | **"🧭 Idea Promotion Queue"** Discussion (General category) |
-| Full **incubation package** (`brainstorm`, `market-research`, `brief`, `prd`) | `scripts/incubation-gate.sh` (4/4 + Tier-2 provenance guard) + code-owner approval | `ideas/<slug>/` in this repo |
+| Triage queue | `scripts/idea-triage.sh` (scheduled via `.github/workflows/idea-triage-refresh.yml`) | **"🧭 Idea Promotion Queue"** Discussion (General category) |
+| Full **incubation package** (`brainstorm`, `market-research`, `brief`, `prd`) | `scripts/incubation-gate.sh` (4/4 + Tier-2 provenance + Tier-3 PRD gate) + code-owner approval | `ideas/<slug>/` in this repo |
 | **POC / spike** (throwaway, or scoped internal feeder tool) | after package approval | `pocs/<slug>/` in this repo |
 | POC needing real CI / deploy / dependency isolation | — | a **disposable** standalone `poc-<slug>` repo |
 | **Parked** (terminal state) | `status: parked` + `parked_reason` on `brief.md`, no placeholders | `ideas/<slug>/` in this repo |
@@ -42,11 +42,13 @@ ideas/
   package-spec.json     # machine-readable contract enforced by scripts/incubation-gate.sh
   _TEMPLATE/            # copy this folder to start a new idea
 pocs/
+  requirements-ci.txt   # shared hash-pinned Python CI tooling for additional pocs/*
   <slug>/               # throwaway spikes (or scoped internal feeder tools)
 scripts/
-  incubation-gate.sh    # structural + Tier-2 provenance + terminal-state gate
+  incubation-gate.sh    # structural + Tier-2 provenance + Tier-3 PRD + terminal-state gate
   idea-triage.sh        # classifies Ideas Discussions into "🧭 Idea Promotion Queue"
   graduate-idea.sh      # transitions a 4/4 package to graduated + optional artifact export
+  portfolio-telemetry.sh # funnel stage counts, conversion rates, and age summaries (MD/JSON)
 ```
 
 ## How an idea moves through here
@@ -54,16 +56,21 @@ scripts/
 1. **Capture & Triage** — open a Discussion in the **Ideas** category (or one is filed
    for you). Ideas that clearly belong to an existing product go in *that* product's
    repo instead; cross-cutting or net-new ideas come here. Run
-   `scripts/idea-triage.sh` to refresh the **"🧭 Idea Promotion Queue"** in the
-   **General** category (buckets: `Ripe`, `Approved / In Package`, `Graduated`,
-   `Parked`, `Duplicates`, `Untriaged`).
+   `scripts/idea-triage.sh` (also scheduled Mondays at `14:13 UTC` via
+   `.github/workflows/idea-triage-refresh.yml`, 30m before `decision-brief.yml`) to refresh
+   the **"🧭 Idea Promotion Queue"** in the **General** category (buckets: `Ripe`,
+   `Approved / In Package`, `Graduated`, `Parked`, `Duplicates`, `Untriaged`). Use
+   `scripts/portfolio-telemetry.sh` for funnel counts, conversion rates, and age summaries.
 2. **Assemble the 4/4 Package** — copy `ideas/_TEMPLATE/` to `ideas/<slug>/` on an
    `incubate/<slug>` branch and complete all four required artifacts (`brainstorm.md`,
    `market-research.md`, `brief.md`, `prd.md`, plus optional `ost.md`). Every required
    artifact must carry `status: final`, its required headers, and zero placeholders;
    `market-research.md` and `brief.md` must also pass the **Tier-2 provenance guard**
    (quantitative market-sizing claims require `https://`, `[ASSUMPTION]`,
-   `[record:...]`, `[deep-dive:...]`, `unknown — needs discovery`, or a markdown link).
+   `[record:...]`, `[deep-dive:...]`, `unknown — needs discovery`, or a markdown link);
+   and `prd.md` (for `final` and `graduated` packages) must pass the **Tier-3 BMAD PRD
+   gate** (≥3 unique `FR-<N>` IDs, priority markers, quantifiable `Metrics` /
+   `Success Metrics` targets, and explicit `Non-Goals` / `Out of Scope`).
    See [ideas/PACKAGE.md](./ideas/PACKAGE.md) for the full contract.
 3. **Gate & Approval** — `scripts/incubation-gate.sh` (and `.github/workflows/incubation-gate.yml`)
    keeps the incubation PR red until 4/4 checks pass. A green gate **plus** a

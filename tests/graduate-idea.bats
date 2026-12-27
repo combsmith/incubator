@@ -21,6 +21,16 @@ _make_complete_pkg() {
     rm -f "$dir/$file.bak"
   done
   printf -- '---\nartifact: brief\nstatus: final\ncustom_note: keep-me\n---\n\n# Demo Brief\n\n## Problem\nReal pain.\n\n## Target user\nDevs.\n\n## Recommendation\nGo.\n' > "$dir/brief.md"
+  awk '
+    { print }
+    /^\| FR-1 / {
+      print "| FR-2 | Export reports | should |"
+      print "| FR-3 | Audit logs | P1 |"
+    }
+    /^## Success Metrics$/ {
+      print "- Latency p95 < 200ms and >= 99% success rate."
+    }
+  ' "$dir/prd.md" > "$dir/prd.md.tmp" && mv "$dir/prd.md.tmp" "$dir/prd.md"
   echo "$dir"
 }
 

@@ -1,6 +1,8 @@
 ---
 artifact: brief
-status: final
+status: graduated
+graduated_repo: combsmith/cloudalbumsync
+graduated_at: 2026-12-24
 ---
 
 # Decision Brief — PhotoSpool (icloud-nas-bridge)
@@ -9,8 +11,8 @@ status: final
 - **Source Discussion:** https://github.com/combsmith/incubator/discussions/227
 - **Package artifacts:** [`brainstorm.md`](brainstorm.md) · [`market-research.md`](market-research.md) · [`ost.md`](ost.md) · [`prd.md`](prd.md)
 - **Author / owner:** don-petry (idea) · Mary (research & brief) · John (PRD)
-- **Status:** `ready-for-decision`
-- **Last updated:** 2026-12-12
+- **Status:** `graduated`
+- **Last updated:** 2026-12-24
 
 ## 1. Problem
 Mac households that treat Apple Photos / iCloud as the daily camera roll increasingly want both a real NAS copy (one extra copy on home storage; full 3-2-1 replication is out of scope for v1) (`YYYY/MM` originals + `.xmp` sidecars) and self-hosted Immich search, tagging, and albums. Today's alternatives each break on real laptops:
