@@ -173,6 +173,8 @@ def _cmd_scan_payload(args: argparse.Namespace) -> int:
     try:
         policy = load_policy(Path(args.policy))
         mode = _resolve_mode(args.mode, policy.mode)
+        if sanitized_path is not None:
+            _safe_unlink(sanitized_path)
         max_raw, max_pay = (
             args.max_raw_bytes or policy.max_raw_bytes,
             args.max_payload_bytes or policy.max_payload_bytes,

@@ -1822,3 +1822,93 @@ def test_cross_job_decision_gate_required(tmp_path: Path) -> None:
     assert res.errors == []
     flagged = {f.job for f in res.findings if f.rule == "missing-decision-gate"}
     assert flagged == {"no_needs", "no_if", "bypassed"}
+
+
+_GATE_JOB = """  {name}:
+    permissions:
+      contents: read
+    outputs:
+      decision: {out}
+    steps:
+      - id: fw
+        uses: ./pocs/agent-firewall
+        with:
+          command: scan-payload
+"""
+
+
+def _model(name: str, gate: str, extra_steps: str = "", prompt: str = "") -> str:
+    cond = f"needs.{gate}.outputs.decision == 'invoke_sanitized'"
+    return f"""  {name}:
+    needs: {gate}
+    if: {cond}
+    permissions:
+      contents: read
+    steps:
+{extra_steps}      - uses: anthropics/claude-code-action@def
+        with:
+          claude_args: --allowedTools "Read"
+{prompt}"""
+
+
+def _flagged(tmp_path: Path, body: str) -> dict[str, set[str]]:
+    _write(tmp_path, "split.yml", "on: pull_request\njobs:\n" + body)
+    res = audit_workflows(tmp_path / "workflows", today=date(2026, 12, 27))
+    assert res.errors == []
+    out: dict[str, set[str]] = {}
+    for f in res.findings:
+        out.setdefault(f.rule, set()).add(f.job)
+    return out
+
+
+def test_independent_gate_model_pairs_are_not_cross_coupled(tmp_path: Path) -> None:
+    ok = "${{ steps.fw.outputs.decision }}"
+    body = (
+        _GATE_JOB.format(name="gate_a", out=ok)
+        + _GATE_JOB.format(name="gate_b", out=ok)
+        + _model("model_a", "gate_a")
+        + _model("model_b", "gate_b")
+    )
+    assert "missing-decision-gate" not in _flagged(tmp_path, body)
+
+
+def test_gate_output_must_bind_firewall_step_decision(tmp_path: Path) -> None:
+    body = _GATE_JOB.format(name="gate", out="${{ 'invoke_sanitized' }}") + _model("model", "gate")
+    assert _flagged(tmp_path, body)["missing-decision-gate"] == {"gate"}
+
+
+def test_gate_job_write_permission_flagged(tmp_path: Path) -> None:
+    gate = _GATE_JOB.format(name="gate", out="${{ steps.fw.outputs.decision }}").replace(
+        "contents: read", "contents: write"
+    )
+    flagged = _flagged(tmp_path, gate + _model("model", "gate"))
+    assert flagged["agent-write-permission"] == {"gate"}
+
+
+def test_gate_job_omitted_permissions_flagged(tmp_path: Path) -> None:
+    gate = _GATE_JOB.format(name="gate", out="${{ steps.fw.outputs.decision }}").replace(
+        "    permissions:\n      contents: read\n", ""
+    )
+    assert _flagged(tmp_path, gate + _model("model", "gate"))["agent-write-permission"] == {"gate"}
+
+
+def test_model_behind_gate_reading_raw_event_flagged(tmp_path: Path) -> None:
+    prompt = "          prompt: ${{ github.event.issue.body }}\n"
+    body = _GATE_JOB.format(name="gate", out="${{ steps.fw.outputs.decision }}") + _model(
+        "model", "gate", prompt=prompt
+    )
+    assert _flagged(tmp_path, body)["missing-decision-gate"] == {"model"}
+
+
+def test_mixed_job_agent_before_firewall_flagged_unless_upstream_gated(tmp_path: Path) -> None:
+    ok = "${{ steps.fw.outputs.decision }}"
+    fw_step = "      - id: fw2\n        uses: ./pocs/agent-firewall\n        with:\n          command: scan-payload\n"
+    agent = (
+        '      - uses: anthropics/claude-code-action@def\n        with:\n          claude_args: --allowedTools "Read"\n'
+    )
+    head = "    permissions:\n      contents: read\n    steps:\n"
+    cond = "needs.gate.outputs.decision == 'invoke_sanitized'"
+    mixed_ok = f"  mixed_ok:\n    needs: gate\n    if: {cond}\n{head}{agent}{fw_step}"
+    mixed_bad = f"  mixed_bad:\n{head}{agent}{fw_step}"
+    flagged = _flagged(tmp_path, _GATE_JOB.format(name="gate", out=ok) + mixed_ok + mixed_bad)
+    assert flagged["missing-decision-gate"] == {"mixed_bad"}

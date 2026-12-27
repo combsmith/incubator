@@ -147,8 +147,9 @@ proved the core split-trust and collaborator-API building blocks manually; packa
 into a zero-secret 4-layer harness stops drift across repos with minimal operational cost.
 
 Why not a product repo now: Discussion #115 has zero external engagement, no empirical
-precision/recall corpus exists yet, and `agent-shield` / private reusable overlap has not
-been audited. Following October triage, prove internal value first.
+precision/recall corpus exists yet at production scale, and the completed Phase 0 overlap
+audit (§6 #2) shows no external gap versus `agent-shield` / private reusables has been
+demonstrated. Following October triage, prove internal value first.
 
 **What "approved" authorises** (scoped strictly by [`prd.md`](./prd.md), nothing more):
 1. **Phase 0 audit:** inspect `combsmith/.github` and `combsmith/.github-private` reusables

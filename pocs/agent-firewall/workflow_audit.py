@@ -1533,24 +1533,32 @@ def _audit_inline_decision_gates(
     steps: list[dict[str, Any]],
     patterns: tuple[str, ...],
     vetted_validators: tuple[str, ...],
+    upstream_gated: bool = False,
 ) -> list[Finding]:
     findings: list[Finding] = []
+    has_fw = any(_is_inline_firewall_step(s, vetted_validators) for s in steps)
     fw_ids: list[str] = []
     for step in steps:
         if _is_inline_firewall_step(step, vetted_validators):
             fw_ids.append(_safe_text(step.get("id")).strip())
             continue
-        if fw_ids and (_matches_agent(_safe_text(step.get("uses")), patterns) or _is_cli_agent_run(step)):
-            if not all(fid and _if_gates_decision(step.get("if"), fid) for fid in fw_ids):
-                findings.append(
-                    Finding(
-                        wf_name,
-                        job_name,
-                        "missing-decision-gate",
-                        "error",
-                        "Inline agent step after AgentFirewall must gate 'if:' on steps.<id>.outputs.decision",
-                    )
+        if not (_matches_agent(_safe_text(step.get("uses")), patterns) or _is_cli_agent_run(step)):
+            continue
+        if fw_ids:
+            gated = all(fid and _if_gates_decision(step.get("if"), fid) for fid in fw_ids)
+        else:
+            # Agent step running before the job's first firewall step: only a valid upstream gate covers it.
+            gated = upstream_gated or not has_fw
+        if not gated:
+            findings.append(
+                Finding(
+                    wf_name,
+                    job_name,
+                    "missing-decision-gate",
+                    "error",
+                    "Inline agent step must follow AgentFirewall and gate 'if:' on steps.<id>.outputs.decision",
                 )
+            )
     return findings
 
 
@@ -1563,16 +1571,15 @@ def _needs_list(job_doc: dict[str, Any]) -> set[str]:
     return set()
 
 
-def _audit_cross_job_decision_gates(
-    wf_name: str,
+def _classify_gate_and_agent_jobs(
     jobs: dict[str, Any],
     patterns: tuple[str, ...],
     vetted_validators: tuple[str, ...],
     skip_jobs: set[str],
-) -> list[Finding]:
-    """FR-2 split topology: model jobs must need: and gate on a dedicated upstream firewall gate job."""
+) -> tuple[list[str], list[tuple[str, dict[str, Any], bool]]]:
+    """Return dedicated firewall gate job names and agent jobs as (name, job, has_inline_firewall)."""
     gate_jobs: list[str] = []
-    model_jobs: list[tuple[str, dict[str, Any]]] = []
+    agent_jobs: list[tuple[str, dict[str, Any], bool]] = []
     for name, job in jobs.items():
         if not isinstance(job, dict) or str(name) in skip_jobs:
             continue
@@ -1583,23 +1590,85 @@ def _audit_cross_job_decision_gates(
         )
         if has_fw and not has_agent:
             gate_jobs.append(str(name))
-        elif has_agent and not has_fw:
-            model_jobs.append((str(name), job))
+        elif has_agent:
+            agent_jobs.append((str(name), job, has_fw))
+    return gate_jobs, agent_jobs
+
+
+def _gate_publishes_firewall_decision(job: dict[str, Any], vetted_validators: tuple[str, ...]) -> bool:
+    """True when the gate job's outputs.decision is exactly a firewall step's steps.<id>.outputs.decision."""
+    value = _safe_text(_as_dict(job.get("outputs")).get("decision")).strip()
+    if value.startswith("${{") and value.endswith("}}"):
+        value = value[3:-2].strip().lower()
+    else:
+        return False
+    for step in job.get("steps") or []:
+        if isinstance(step, dict) and _is_inline_firewall_step(step, vetted_validators):
+            fid = _safe_text(step.get("id")).strip().lower()
+            if fid and value == f"steps.{fid}.outputs.decision":
+                return True
+    return False
+
+
+def _agent_step_reads_raw_event(job: dict[str, Any], patterns: tuple[str, ...]) -> bool:
+    for step in job.get("steps") or []:
+        if not isinstance(step, dict):
+            continue
+        if not (_matches_agent(_safe_text(step.get("uses")), patterns) or _is_cli_agent_run(step)):
+            continue
+        for mapping in (step.get("with"), step.get("env")):
+            if isinstance(mapping, dict) and any(
+                isinstance(v, str) and _has_unsafe_interpolation(v) for v in mapping.values()
+            ):
+                return True
+        run_cmd = _safe_text(step.get("run"))
+        if run_cmd and _has_unsafe_interpolation(run_cmd):
+            return True
+    return False
+
+
+def _audit_cross_job_decision_gates(
+    wf_name: str,
+    jobs: dict[str, Any],
+    patterns: tuple[str, ...],
+    vetted_validators: tuple[str, ...],
+    skip_jobs: set[str],
+) -> list[Finding]:
+    """FR-2 split topology: each model job must need: and gate on its own upstream firewall gate job."""
+    gate_jobs, agent_jobs = _classify_gate_and_agent_jobs(jobs, patterns, vetted_validators, skip_jobs)
     findings: list[Finding] = []
-    for name, job in model_jobs:
-        needs = _needs_list(job)
-        for gate in gate_jobs:
-            if gate not in needs or not _if_gates_decision(job.get("if"), gate, "needs"):
-                findings.append(
-                    Finding(
-                        wf_name,
-                        name,
-                        "missing-decision-gate",
-                        "error",
-                        f"Model job must list gate job '{gate}' in needs: and gate 'if:' on needs.{gate}.outputs.decision",
-                    )
-                )
+
+    def flag(job_name: str, message: str) -> None:
+        findings.append(Finding(wf_name, job_name, "missing-decision-gate", "error", message))
+
+    for gate in gate_jobs:
+        if not _gate_publishes_firewall_decision(jobs[gate], vetted_validators):
+            flag(gate, "Gate job outputs.decision must be ${{ steps.<firewall_step_id>.outputs.decision }}")
+    for name, job, has_fw in agent_jobs:
+        my_gates = [g for g in gate_jobs if g in _needs_list(job)]
+        if not my_gates and gate_jobs and not has_fw:
+            flag(name, "Model job must list its firewall gate job in needs: and gate 'if:' on its decision output")
+        for gate in my_gates:
+            if not _if_gates_decision(job.get("if"), gate, "needs"):
+                flag(name, f"Model job must gate 'if:' on needs.{gate}.outputs.decision")
+        if my_gates and _agent_step_reads_raw_event(job, patterns):
+            flag(name, "Model job behind a firewall gate must consume the sanitized artifact, not the raw event")
     return findings
+
+
+def _upstream_gated(
+    job_name: str,
+    jobs: dict[str, Any],
+    patterns: tuple[str, ...],
+    vetted_validators: tuple[str, ...],
+    skip_jobs: set[str],
+) -> bool:
+    gate_jobs, _ = _classify_gate_and_agent_jobs(jobs, patterns, vetted_validators, skip_jobs)
+    job = jobs.get(job_name)
+    if not isinstance(job, dict):
+        return False
+    mine = [g for g in gate_jobs if g in _needs_list(job)]
+    return bool(mine) and all(_if_gates_decision(job.get("if"), g, "needs") for g in mine)
 
 
 def _audit_step_fr3(
@@ -1657,6 +1726,34 @@ def _audit_step_fr3(
             _record_cache_entry(
                 wf_name, job_name, f"{tool_name}:{cache_name}", is_rel, has_untrusted, u_caches, r_caches
             )
+    return findings
+
+
+def _audit_gate_job_privileges(
+    wf_name: str, job_name: str, perms: dict[str, str], secret_hits: list[str]
+) -> list[Finding]:
+    """FR-2: a dedicated firewall gate job must hold explicit read-only permissions and no privileged secrets."""
+    findings: list[Finding] = []
+    writes = sorted(k for k, v in perms.items() if v == "write")
+    if writes:
+        msg, details = f"Firewall gate job write scope(s): {', '.join(writes)}", tuple(writes)
+    elif "__default__" in perms:
+        msg, details = "Firewall gate job has invalid or omitted permissions block", (perms["__default__"],)
+    else:
+        msg, details = "", ()
+    if msg:
+        findings.append(Finding(wf_name, job_name, "agent-write-permission", "error", msg, details=details))
+    if secret_hits:
+        findings.append(
+            Finding(
+                wf_name,
+                job_name,
+                "agent-write-secret",
+                "error",
+                f"Firewall gate job privileged secret(s): {', '.join(secret_hits)}",
+                details=tuple(secret_hits),
+            )
+        )
     return findings
 
 
@@ -1797,6 +1894,7 @@ def _audit_single(
                 errors.extend(job_errs)
                 bad_jobs.add(str(job_name))
     findings.extend(_audit_cross_job_decision_gates(wf_name, jobs, patterns, vetted_validators, bad_jobs))
+    gate_names = set(_classify_gate_and_agent_jobs(jobs, patterns, vetted_validators, bad_jobs)[0])
     for job_name, job_doc in jobs.items():
         if not isinstance(job_doc, dict) or str(job_name) in bad_jobs:
             continue
@@ -1810,7 +1908,18 @@ def _audit_single(
                     wf_name, doc, job_name, job_doc, perms, secret_hits, agent_steps, jobs, vetted_validators
                 )
             )
-        findings.extend(_audit_inline_decision_gates(wf_name, job_name, steps, patterns, vetted_validators))
+        if str(job_name) in gate_names:
+            findings.extend(_audit_gate_job_privileges(wf_name, str(job_name), perms, secret_hits))
+        findings.extend(
+            _audit_inline_decision_gates(
+                wf_name,
+                job_name,
+                steps,
+                patterns,
+                vetted_validators,
+                _upstream_gated(str(job_name), jobs, patterns, vetted_validators, bad_jobs),
+            )
+        )
         job_tainted = _collect_tainted_env_vars(doc, job_doc)
         for step in steps:
             step_env = step.get("env")
