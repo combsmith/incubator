@@ -34,13 +34,16 @@ def _resolve_policy(target_path: Path | None, policy_arg: str | None) -> Policy:
         return load_policy(Path(policy_arg))
     if target_path is not None:
         if target_path.is_dir():
-            candidate = target_path / ".workflow-lab.yml"
-            if (
-                candidate.is_file()
-                and not candidate.is_symlink()
-                and candidate.resolve().is_relative_to(target_path.resolve())
-            ):
-                return load_policy(candidate)
+            resolved_dir = target_path.resolve()
+            roots = [resolved_dir]
+            if resolved_dir.name == "workflows" and resolved_dir.parent.name == ".github":
+                roots.append(resolved_dir.parent.parent)
+            elif resolved_dir.name == ".github" and (resolved_dir / "workflows").is_dir():
+                roots.append(resolved_dir.parent)
+            for root_dir in roots:
+                candidate = root_dir / ".workflow-lab.yml"
+                if candidate.is_file() and not candidate.is_symlink() and candidate.resolve().is_relative_to(root_dir):
+                    return load_policy(candidate)
         elif target_path.is_file():
             resolved = target_path.resolve()
             for parent in resolved.parents:
@@ -115,6 +118,8 @@ def _cmd_extract(args: argparse.Namespace) -> int:
             matching_keys = [k for k, v in sorted(repos.items()) if v.resolve() == target.resolve()]
             if len(matching_keys) == 1:
                 target_key = matching_keys[0]
+            elif len(matching_keys) > 1:
+                raise ConfigError("Multiple manifest repo keys match target; pass --repo explicitly")
             else:
                 target_key = ""
                 if target_key in repos and repos[target_key].resolve() != target.resolve():

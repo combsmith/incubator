@@ -945,6 +945,9 @@ def test_wl024_catches_bare_github_and_wildcard_object_filters(tmp_path: Path) -
             '      - run: echo "${{ github[env.KEY] }}"\n'
             '      - run: echo "${{ toJSON(github.*) }}"\n'
             '      - run: echo "${{ toJSON(github.event.*) }}"\n'
+            "      - run: echo \"${{ join(github.*.issue.title, ' ') }}\"\n"
+            '      - run: echo "${{ github.*[0] }}"\n'
+            '      - run: echo "${{ github.event[0] }}"\n'
             '      - run: echo "${{ github.sha }}"\n'
             '      - run: echo "${{ steps.*.outputs.x }}"\n'
         ),
@@ -972,7 +975,10 @@ def test_wl024_catches_bare_github_and_wildcard_object_filters(tmp_path: Path) -
     assert "Raw '${{ github[...] }}' interpolated in shell 'run:' block" in a_msgs
     assert "Raw '${{ github.* }}' interpolated in shell 'run:' block" in a_msgs
     assert "Raw '${{ github.event.* }}' interpolated in shell 'run:' block" in a_msgs
-    assert len(a_errors) == 5
+    assert "Raw '${{ github.*.issue.title }}' interpolated in shell 'run:' block" in a_msgs
+    assert "Raw '${{ github.*[0] }}' interpolated in shell 'run:' block" in a_msgs
+    assert "Raw '${{ github.event[0] }}' interpolated in shell 'run:' block" in a_msgs
+    assert len(a_errors) == 8
 
     a_warns = [
         f.message for f in findings if f.file.endswith("a.yml") and f.rule_id == "WL024" and f.severity == "warning"
@@ -996,6 +1002,8 @@ def test_local_uses_with_ref_and_dot_owner_repo_emit_wl010(tmp_path: Path) -> No
         "../other/.github/workflows/b.yml",
         "../other/.github/workflows/b.yml@v1",
         "./a/../b.yml",
+        "./.github//workflows/x.yml",
+        "owner/repo/./.github/workflows/x.yml@v1",
         "org/./.github/workflows/b.yml@v1",
         "org/../.github/workflows/b.yml@v1",
         "./.github/workflows/b.yml",

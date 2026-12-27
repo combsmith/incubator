@@ -461,9 +461,8 @@ def _check_workflow_hygiene(parsed: ParsedWorkflow, policy: Policy, out: list[Di
                     sev: Severity | None = None
                     if (
                         ref == "github.event"
-                        or ref == "github.*"
                         or ref == "github.event.action"
-                        or ref.startswith("github.event.")
+                        or ref.startswith(("github.event.", "github.event[", "github.*"))
                         or ref.startswith("inputs.")
                         or ref in _UNTRUSTED_EXACT_REFS
                     ):

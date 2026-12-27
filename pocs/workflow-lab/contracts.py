@@ -219,7 +219,7 @@ def parse_uses(uses: str) -> ParsedUses | None:
         if not m_local:
             return None
         rel = m_local.group("path")
-        if ".." in rel.split("/"):
+        if any(seg in {"", ".", ".."} for seg in rel.split("/")):
             return None
         return ParsedUses(kind="local", owner="", repo_name="", path=rel, ref="")
     m_remote = _REMOTE_USES_RE.match(stripped)
@@ -227,7 +227,7 @@ def parse_uses(uses: str) -> ParsedUses | None:
         owner = m_remote.group("owner")
         repo_name = m_remote.group("repo")
         rel = m_remote.group("path")
-        if owner in {".", ".."} or repo_name in {".", ".."} or ".." in rel.split("/"):
+        if owner in {".", ".."} or repo_name in {".", ".."} or any(seg in {"", ".", ".."} for seg in rel.split("/")):
             return None
         return ParsedUses(
             kind="remote",

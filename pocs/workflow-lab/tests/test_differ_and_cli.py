@@ -703,6 +703,32 @@ def test_check_relative_workflow_dirs_and_empty_target_exit_1(tmp_path: Path, mo
     assert main(["check", "."]) == 2
     assert "WL024" in capsys.readouterr().out
 
+    # Repo-root .workflow-lab.yml must be auto-discovered when running `check .` inside .github/workflows or .github.
+    pol_repo = tmp_path / "pol_rel"
+    _write(pol_repo / ".workflow-lab.yml", "require_top_level_permissions_empty: true\n")
+    _write(
+        pol_repo / ".github/workflows/p.yml",
+        (
+            "name: P\n"
+            "on: push\n"
+            "permissions:\n"
+            "  contents: read\n"
+            "jobs:\n"
+            "  j:\n"
+            "    runs-on: ubuntu-latest\n"
+            "    timeout-minutes: 5\n"
+            "    steps:\n"
+            "      - run: echo ok\n"
+        ),
+    )
+    monkeypatch.chdir(pol_repo / ".github" / "workflows")
+    assert main(["check", ".", "--format", "json"]) == 2
+    assert any(f["rule_id"] == "WL026" for f in json.loads(capsys.readouterr().out)["findings"])
+
+    monkeypatch.chdir(pol_repo / ".github")
+    assert main(["check", ".", "--format", "json"]) == 2
+    assert any(f["rule_id"] == "WL026" for f in json.loads(capsys.readouterr().out)["findings"])
+
     empty_dir = tmp_path / "empty"
     empty_dir.mkdir()
     assert main(["check", str(empty_dir)]) == 1
@@ -790,3 +816,8 @@ def test_extract_with_manifest_targets_repo_and_resolves_nested_callees(tmp_path
     m_empty_key = _write(tmp_path / "m_empty.yaml", f"repos:\n  '': {r6}\n")
     assert main(["extract", str(r7), "--manifest", str(m_empty_key)]) == 1
     assert "empty repo key" in capsys.readouterr().err
+
+    # Multiple manifest keys pointing to target without --repo exits 1 cleanly.
+    m_dup_keys = _write(tmp_path / "m_dup.yaml", f"repos:\n  acme/one: {r7}\n  acme/two: {r7}\n")
+    assert main(["extract", str(r7), "--manifest", str(m_dup_keys)]) == 1
+    assert "Multiple manifest repo keys" in capsys.readouterr().err
