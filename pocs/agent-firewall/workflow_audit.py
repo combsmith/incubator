@@ -435,8 +435,8 @@ def _audit_write_job(wf_name: str, d_name: str, d_job: dict[str, Any]) -> list[F
     mut_idx: int | None = None
     for idx, s in enumerate(d_steps):
         uses = str(s.get("uses") or "")
-        name = s.get('name', '')
-        run = s.get('run', '')
+        name = s.get("name", "")
+        run = s.get("run", "")
         label = f"{name} {run}" if run else f"{uses}"
         if val_idx is None and VALIDATOR_STEP_RE.search(label):
             val_idx = idx

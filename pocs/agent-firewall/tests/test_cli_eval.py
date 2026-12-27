@@ -430,3 +430,26 @@ def test_cli_event_stdin(tmp_path: Path, monkeypatch) -> None:
     )
     assert rc == 0
     assert json.loads(report.read_text(encoding="utf-8"))["decision"] == "invoke_sanitized"
+
+
+def test_cli_scan_payload_empty_repo_slug_quarantines(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.delenv("GITHUB_REPOSITORY", raising=False)
+    feed = tmp_path / "feed.txt"
+    feed.write_text("benign feed", encoding="utf-8")
+    report = tmp_path / "no_repo.json"
+    rc = main(
+        [
+            "scan-payload",
+            "--feed",
+            str(feed),
+            "--policy",
+            str(POC_DIR / "policy.default.yml"),
+            "--report-path",
+            str(report),
+        ]
+    )
+    assert rc == 1
+    rep = json.loads(report.read_text(encoding="utf-8"))
+    assert rep["decision"] == "quarantine"
+    assert rep["trust_tier"] == "external_data_feed"
+    assert rep["error_class"] == "blocked_payload"

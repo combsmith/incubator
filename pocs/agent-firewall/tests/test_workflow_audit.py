@@ -475,3 +475,41 @@ jobs:
     )
     res = audit_workflows(tmp_path / "workflows", today=date(2026, 12, 26))
     assert any(f.job == "poster" and f.rule == "split-trust-write-job" for f in res.findings)
+
+
+def test_checkout_named_check_does_not_satisfy_validator_gate(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        "fake_validator.yml",
+        """
+name: FakeValidator
+on: [workflow_dispatch]
+permissions: {}
+jobs:
+  analyst:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@abc
+        with:
+          persist-credentials: false
+      - uses: anthropics/claude-code-action@def
+        with:
+          claude_args: --allowedTools "Read,Grep"
+  poster:
+    needs: [analyst]
+    runs-on: ubuntu-latest
+    permissions:
+      discussions: write
+    steps:
+      - name: Check something
+        uses: actions/checkout@abc
+        with:
+          persist-credentials: false
+      - name: Post comment
+        run: python3 post_signals.py
+""",
+    )
+    res = audit_workflows(tmp_path / "workflows", today=date(2026, 12, 26))
+    assert any(f.job == "poster" and f.rule == "split-trust-write-job" for f in res.findings)
