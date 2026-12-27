@@ -170,21 +170,22 @@ def _cmd_scan_payload(args: argparse.Namespace) -> int:
     gh_output = Path(args.github_output) if args.github_output else None
     raw_hash, rule_ids, trust_tier, score, verdict = "unknown", [], "external_data_feed", 0, "block"
     out_sanitized: Path | None = None
-    allow_unlink_sanitized = True
+    allow_unlink_sanitized = False
     try:
+        for candidate in (args.event, args.feed):
+            if (
+                sanitized_path is not None
+                and candidate
+                and candidate != "-"
+                and Path(candidate).resolve(strict=False) == sanitized_path.resolve(strict=False)
+            ):
+                raise FirewallError("invalid_schema", "--sanitized-path must not match input path")
+        if sanitized_path is not None:
+            _refuse_symlink(sanitized_path)
+            allow_unlink_sanitized = True
+            _safe_unlink(sanitized_path)
         if bool(args.event) == bool(args.feed):
             raise FirewallError("invalid_schema", "Specify exactly one of --event or --feed")
-        in_arg = args.event or args.feed
-        if (
-            sanitized_path is not None
-            and in_arg
-            and in_arg != "-"
-            and Path(in_arg).resolve(strict=False) == sanitized_path.resolve(strict=False)
-        ):
-            allow_unlink_sanitized = False
-            raise FirewallError("invalid_schema", "--sanitized-path must not match input path")
-        if sanitized_path is not None:
-            _safe_unlink(sanitized_path)
         policy = load_policy(Path(args.policy))
         mode = _resolve_mode(args.mode, policy.mode)
         max_raw, max_pay = (
@@ -281,7 +282,10 @@ def _cmd_scan_payload(args: argparse.Namespace) -> int:
             and sanitized_path is not None
             and not (mode == "audit" and out_sanitized is not None)
         ):
-            _safe_unlink(sanitized_path)
+            try:
+                _safe_unlink(sanitized_path)
+            except (FirewallError, OSError):
+                pass
             out_sanitized = None
         rec = build_quarantine_record(
             run_id=run_id,
@@ -300,7 +304,10 @@ def _cmd_scan_payload(args: argparse.Namespace) -> int:
             and sanitized_path is not None
             and not (mode == "audit" and out_sanitized is not None)
         ):
-            _safe_unlink(sanitized_path)
+            try:
+                _safe_unlink(sanitized_path)
+            except (FirewallError, OSError):
+                pass
             out_sanitized = None
         logger.error("Unexpected error in scan_payload: %s", type(exc).__name__)
         rec = build_quarantine_record(

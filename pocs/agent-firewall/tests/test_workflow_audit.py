@@ -2177,6 +2177,55 @@ def test_mixed_source_hardcoded_decision_output_flagged(tmp_path: Path) -> None:
     assert _flagged(tmp_path, body)["missing-decision-gate"] == {"triage"}
 
 
+def test_mixed_source_downstream_gate_raw_event_and_two_stage_inline(tmp_path: Path) -> None:
+    def _mixed(name: str, out_line: str = "", needs_line: str = "") -> str:
+        outputs = f"    outputs:\n      decision: {out_line}\n" if out_line else ""
+        return (
+            f"  {name}:\n"
+            f"{needs_line}"
+            "    permissions:\n"
+            "      contents: read\n"
+            f"{outputs}"
+            "    steps:\n"
+            "      - id: fw\n"
+            "        uses: ./pocs/agent-firewall\n"
+            "        with:\n"
+            "          command: scan-payload\n"
+            "      - uses: anthropics/claude-code-action@def\n"
+            "        if: steps.fw.outputs.decision == 'invoke_sanitized'\n"
+            "        with:\n"
+            '          claude_args: --allowedTools "Read"\n'
+        )
+
+    # Downstream model behind valid mixed gate missing if: and reading raw event is flagged
+    bad_down = (
+        _mixed("triage", out_line="${{ steps.fw.outputs.decision }}")
+        + "  model_bad:\n"
+        + "    needs: triage\n"
+        + "    permissions:\n"
+        + "      contents: read\n"
+        + "    steps:\n"
+        + "      - uses: anthropics/claude-code-action@def\n"
+        + "        with:\n"
+        + '          claude_args: --allowedTools "Read"\n'
+        + "          prompt: ${{ github.event.issue.body }}\n"
+    )
+    assert _flagged(tmp_path, bad_down)["missing-decision-gate"] == {"model_bad"}
+
+    # Dedicated gate_a -> model_a alongside valid mixed triage -> model_b has zero findings
+    paired = (
+        _GATE_JOB.format(name="gate_a", out="${{ steps.fw.outputs.decision }}")
+        + _model("model_a", "gate_a")
+        + _mixed("triage", out_line="${{ steps.fw.outputs.decision }}")
+        + _model("model_b", "triage")
+    )
+    assert "missing-decision-gate" not in _flagged(tmp_path, paired)
+
+    # Two-stage inline-gated pipeline (stage1 -> stage2, both running fw before agent) is clean
+    two_stage = _mixed("stage1") + _mixed("stage2", needs_line="    needs: stage1\n")
+    assert "missing-decision-gate" not in _flagged(tmp_path, two_stage)
+
+
 def test_cli_model_reading_github_event_path_flagged(tmp_path: Path) -> None:
     gate = _GATE_JOB.format(name="gate", out="${{ steps.fw.outputs.decision }}")
     model_ev = (

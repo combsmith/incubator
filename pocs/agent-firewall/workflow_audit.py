@@ -1694,6 +1694,45 @@ def _agent_step_reads_raw_event(
     )
 
 
+def _job_has_agent_before_fw(
+    job: dict[str, Any], patterns: tuple[str, ...], vetted_validators: tuple[str, ...]
+) -> bool:
+    seen_fw = False
+    for step in job.get("steps") or []:
+        if not isinstance(step, dict):
+            continue
+        if _is_inline_firewall_step(step, vetted_validators):
+            seen_fw = True
+        elif not seen_fw and (_matches_agent(_safe_text(step.get("uses")), patterns) or _is_cli_agent_run(step)):
+            return True
+    return False
+
+
+def _if_mentions_need(if_expr: Any, job_id: str) -> bool:
+    if not isinstance(if_expr, str):
+        return False
+    low = if_expr.lower()
+    jid = job_id.lower()
+    return f"needs.{jid}" in low or f"needs['{jid}']" in low or f'needs["{jid}"]' in low
+
+
+def _upstream_mixed_gates(
+    name: str,
+    job: dict[str, Any],
+    has_fw: bool,
+    mixed_map: dict[str, dict[str, Any]],
+    patterns: tuple[str, ...],
+    vetted_validators: tuple[str, ...],
+) -> list[str]:
+    needs = _needs_list(job)
+    agent_first = has_fw and _job_has_agent_before_fw(job, patterns, vetted_validators)
+    return [
+        m
+        for m in mixed_map
+        if m != name and m in needs and (not has_fw or agent_first or _if_mentions_need(job.get("if"), m))
+    ]
+
+
 def _audit_cross_job_decision_gates(
     wf_name: str,
     doc: dict[str, Any],
@@ -1714,19 +1753,21 @@ def _audit_cross_job_decision_gates(
     gate_names_list = [g for g, _ in gate_jobs]
     gate_map = dict(gate_jobs)
     mixed_map = {name: job for name, job, has_fw in agent_jobs if has_fw}
-    used_gates = {g for _, job, _ in agent_jobs for g in gate_names_list if g in _needs_list(job)}
-    used_mixed = {
-        m
-        for other_name, other_job, _ in agent_jobs
-        for m in mixed_map
-        if m != other_name and m in _needs_list(other_job)
-    }
-    for src_name in sorted(used_gates | used_mixed):
+    per_job_gates: dict[str, list[str]] = {}
+    used_sources: set[str] = set()
+    for name, job, has_fw in agent_jobs:
+        needs = _needs_list(job)
+        ded_gates = [g for g in gate_names_list if g in needs]
+        mix_gates = _upstream_mixed_gates(name, job, has_fw, mixed_map, patterns, vetted_validators)
+        mine = ded_gates + mix_gates
+        per_job_gates[name] = mine
+        used_sources.update(mine)
+    for src_name in sorted(used_sources):
         src_job = gate_map[src_name] if src_name in gate_map else mixed_map[src_name]
         if not _gate_publishes_firewall_decision(src_job, vetted_validators):
             flag(src_name, "Gate job outputs.decision must be ${{ steps.<firewall_step_id>.outputs.decision }}")
     for name, job, has_fw in agent_jobs:
-        my_gates = [g for g in gate_names_list if g in _needs_list(job)]
+        my_gates = per_job_gates[name]
         if not my_gates and gate_jobs and not has_fw:
             flag(name, "Model job must list its firewall gate job in needs: and gate 'if:' on its decision output")
         for gate in my_gates:
@@ -1744,8 +1785,8 @@ def _upstream_gated(
     vetted_validators: tuple[str, ...],
     skip_jobs: set[str],
 ) -> bool:
-    gate_jobs, _ = _classify_gate_and_agent_jobs(jobs, patterns, vetted_validators, skip_jobs)
-    gate_map = dict(gate_jobs)
+    gate_jobs, agent_jobs = _classify_gate_and_agent_jobs(jobs, patterns, vetted_validators, skip_jobs)
+    gate_map = {**dict(gate_jobs), **{n: j for n, j, hf in agent_jobs if hf and n != str(job_name)}}
     job = next((v for k, v in jobs.items() if str(k) == str(job_name) and isinstance(v, dict)), None)
     if job is None:
         return False

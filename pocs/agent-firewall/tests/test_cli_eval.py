@@ -756,7 +756,65 @@ def test_cli_refuses_symlinks_unlinks_stale_sanitized_and_warns_relative_waivers
     )
     assert rc_sym_en == 1
     assert not out_san.exists()
-    assert "sanitized_path=" not in gh_out.read_text(encoding="utf-8")
+    gh_lines = gh_out.read_text(encoding="utf-8").splitlines()
+    san_idx = next(i for i, line in enumerate(gh_lines) if line.startswith("sanitized_path<<"))
+    assert gh_lines[san_idx + 1] == ""
+
+    # Symlinked --sanitized-path must fail cleanly via _finalize (no uncaught FirewallError)
+    san_link = tmp_path / "san_link.txt"
+    san_link.symlink_to(secret_target)
+    san_rep = tmp_path / "san_rep.json"
+    san_gh_out = tmp_path / "san_gh_out.txt"
+    rc_san_link = main(
+        [
+            "scan-payload",
+            "--event",
+            str(benign_ev),
+            "--event-name",
+            "issues",
+            "--repo",
+            "combsmith/incubator",
+            "--mode",
+            "audit",
+            "--policy",
+            str(POC_DIR / "policy.default.yml"),
+            "--sanitized-path",
+            str(san_link),
+            "--report-path",
+            str(san_rep),
+            "--github-output",
+            str(san_gh_out),
+        ]
+    )
+    assert rc_san_link == 0
+    assert secret_target.read_text(encoding="utf-8") == "do-not-overwrite"
+    assert json.loads(san_rep.read_text(encoding="utf-8"))["error_class"] == "symlink_refused"
+    san_gh_lines = san_gh_out.read_text(encoding="utf-8").splitlines()
+    dec_idx = next(i for i, line in enumerate(san_gh_lines) if line.startswith("decision<<"))
+    assert san_gh_lines[dec_idx + 1] == "quarantine"
+
+    # Passing both --event and --feed with --sanitized-path equal to --event must not delete the input
+    both_ev = tmp_path / "both_ev.json"
+    both_ev.write_text('{"action":"opened"}', encoding="utf-8")
+    assert (
+        main(
+            [
+                "scan-payload",
+                "--event",
+                str(both_ev),
+                "--feed",
+                str(feed),
+                "--policy",
+                str(POC_DIR / "policy.default.yml"),
+                "--sanitized-path",
+                str(both_ev),
+                "--report-path",
+                str(rep),
+            ]
+        )
+        == 1
+    )
+    assert both_ev.read_text(encoding="utf-8") == '{"action":"opened"}'
 
     # Relative --waivers on pull_request event emits warning
     monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
