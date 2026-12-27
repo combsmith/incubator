@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import subprocess
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlparse
@@ -11,7 +12,7 @@ from urllib.parse import urlparse
 import pytest
 
 from models import HttpResponse
-from policy import Policy
+from policy import default_policy
 from registries import RegistryClient
 from replay_eval import (
     _git_show,
@@ -22,6 +23,7 @@ from replay_eval import (
 )
 
 NOW = datetime(2026, 12, 27, 12, 0, 0, tzinfo=UTC)
+_PINNED_INCUBATOR_SHA = "c70e64882362ade27c61871e196c9a8737812bfe"
 
 _KNOWN_PYPI_PACKAGES = frozenset(
     {
@@ -123,12 +125,18 @@ def _incubator_offline_client() -> RegistryClient:
                 return _jr(200, {"releases": {"1.0": [{"upload_time_iso_8601": "2020-01-01T00:00:00Z"}]}})
             return HttpResponse(404, {}, b"{}")
         if parsed.hostname == "api.github.com" and len(parts) >= 3 and parts[0] == "repos":
-            slug = f"{parts[1].lower()}/{parts[2].lower()}"
-            if slug in _KNOWN_PUBLIC_GITHUB_REPOS:
-                if len(parts) >= 4 and parts[3] == "contents":
-                    return _jr(200, {"type": "file"})
+            repo_name = parts[2].lower()
+            slug = f"{parts[1].lower()}/{repo_name}"
+            if slug not in _KNOWN_PUBLIC_GITHUB_REPOS:
+                # Simulate private combsmith/.github-private returning 404 (trusted_orgs degrades to unverified)
+                return HttpResponse(404, {}, b"{}")
+            if len(parts) == 3 or (len(parts) == 5 and parts[3] == "commits"):
                 return _jr(200, {})
-            # Simulate private combsmith/.github-private returning 404 (trusted_orgs degrades to unverified)
+            if len(parts) >= 5 and parts[3] == "contents":
+                if repo_name.startswith(".github") and parts[-1].lower().endswith((".yml", ".yaml")):
+                    return _jr(200, {"type": "file"})
+                if not repo_name.startswith(".github") and parts[4:] == ["action.yml"]:
+                    return _jr(200, {"type": "file"})
             return HttpResponse(404, {}, b"{}")
         return HttpResponse(404, {}, b"{}")
 
@@ -139,12 +147,25 @@ def _synthetic_offline_client() -> RegistryClient:
     def _transport(url: str, headers: dict[str, str], timeout: float) -> HttpResponse:
         del headers, timeout
         parsed = urlparse(url)
-        if parsed.hostname == "pypi.org":
+        parts = [seg for seg in parsed.path.split("/") if seg]
+        if (
+            parsed.hostname == "pypi.org"
+            and len(parts) == 3
+            and parts[0] == "pypi"
+            and parts[2] == "json"
+            and parts[1].lower().startswith("established-pkg-")
+        ):
             return _jr(200, {"releases": {"1.0": [{"upload_time_iso_8601": "2020-01-01T00:00:00Z"}]}})
-        if parsed.hostname == "api.github.com":
-            if "/contents/" in parsed.path:
+        if (
+            parsed.hostname == "api.github.com"
+            and len(parts) >= 3
+            and parts[0] == "repos"
+            and f"{parts[1].lower()}/{parts[2].lower()}" == "actions/checkout"
+        ):
+            if len(parts) == 3 or (len(parts) == 5 and parts[3] == "commits"):
+                return _jr(200, {})
+            if len(parts) >= 5 and parts[3] == "contents" and parts[4:] == ["action.yml"]:
                 return _jr(200, {"type": "file"})
-            return _jr(200, {})
         return HttpResponse(404, {}, b"{}")
 
     return RegistryClient(transport=_transport, max_retries=0, now_fn=lambda: NOW)
@@ -160,6 +181,9 @@ def test_seeded_corpus_graduation_gate() -> None:
     assert summary.hallusquat_total >= 3
     assert summary.hallusquat_flagged == summary.hallusquat_total
     assert summary.warning_flag_rate == 1.0
+    assert summary.control_total == 5
+    assert summary.control_false_positives == 0
+    assert summary.unverified_count == 0
     assert summary.elapsed_ms >= 0.0
 
 
@@ -173,6 +197,9 @@ def test_seeded_corpus_custom_client_injection() -> None:
     assert summary.phantom_recall == 1.0
     assert summary.collision_flagged == 0
     assert summary.hallusquat_flagged == summary.hallusquat_total
+    assert summary.control_total == 5
+    assert summary.control_false_positives == 5
+    assert summary.unverified_count == 0
 
 
 def test_synthetic_55_commit_replay_gate(tmp_path: Path) -> None:
@@ -196,10 +223,11 @@ def test_synthetic_55_commit_replay_gate(tmp_path: Path) -> None:
                 f"ci: add workflow {idx}",
             )
 
+    policy = replace(default_policy(), trusted_orgs=frozenset({"combsmith"}))
     summary = replay_git_commits(
         repo,
         max_commits=55,
-        policy=Policy(trusted_orgs=frozenset({"combsmith"})),
+        policy=policy,
         client=_synthetic_offline_client(),
     )
     assert summary.commits_scanned == 55
@@ -214,23 +242,30 @@ def test_synthetic_55_commit_replay_gate(tmp_path: Path) -> None:
 
 def test_real_incubator_repo_replay_gate() -> None:
     repo_root = Path(__file__).resolve().parents[3]
-    proc = _git(repo_root, "rev-list", "--count", "HEAD")
+    try:
+        proc = _git(repo_root, "rev-list", "--count", _PINNED_INCUBATOR_SHA)
+    except subprocess.CalledProcessError:
+        pytest.skip(f"Pinned baseline {_PINNED_INCUBATOR_SHA[:7]} unavailable in shallow checkout.")
     commit_count = int(proc.stdout.decode("utf-8").strip())
     if commit_count < 50:
         pytest.skip(f"Shallow checkout has only {commit_count} commit(s); synthetic 55-commit gate covers CI.")
 
+    policy = replace(default_policy(), trusted_orgs=frozenset({"combsmith"}))
     summary = replay_git_commits(
         repo_root,
         max_commits=60,
-        policy=Policy(trusted_orgs=frozenset({"combsmith"})),
+        policy=policy,
         client=_incubator_offline_client(),
+        start_ref=_PINNED_INCUBATOR_SHA,
     )
-    assert summary.commits_scanned >= 50
-    assert summary.total_dependencies_extracted > 0
+    assert summary.commits_scanned == 60
+    assert summary.total_dependencies_extracted == 97
     assert summary.hard_blocks == 0
-    assert summary.hard_block_fp_rate < 0.02
+    assert summary.warnings == 0
+    assert summary.unverified == 2
     assert summary.hard_block_fp_rate == 0.0
-    warning_rate = (summary.warnings / summary.total_dependencies_extracted) if summary.total_dependencies_extracted else 0.0
+    assert summary.ecosystem_totals == {"github_actions": 50, "pip": 33, "install_url": 14}
+    warning_rate = summary.warnings / summary.total_dependencies_extracted
     assert warning_rate < 0.1
     assert summary.p95_ms < 15000.0
 
@@ -250,6 +285,12 @@ def test_replay_validation_and_git_edge_cases(tmp_path: Path, monkeypatch: pytes
         replay_git_commits(tmp_path, max_commits=0)
     with pytest.raises(ValueError, match="max_commits"):
         replay_git_commits(tmp_path, max_commits=-3)
+    with pytest.raises(ValueError, match="Invalid start_ref"):
+        replay_git_commits(tmp_path, start_ref="main")
+    with pytest.raises(ValueError, match="Invalid start_ref"):
+        replay_git_commits(tmp_path, start_ref="-flag")
+    with pytest.raises(ValueError, match="Invalid start_ref"):
+        replay_git_commits(tmp_path, start_ref="not-a-sha")
     with pytest.raises(ValueError, match="Not a git repository"):
         replay_git_commits(tmp_path / "does-not-exist")
     plain = tmp_path / "plain"
@@ -267,6 +308,18 @@ def test_replay_validation_and_git_edge_cases(tmp_path: Path, monkeypatch: pytes
     monkeypatch.setattr(shutil, "which", lambda cmd: None)
     with pytest.raises(ValueError, match="git not found"):
         replay_git_commits(unborn)
+
+
+def test_replay_default_client_fails_closed(tmp_path: Path) -> None:
+    repo = tmp_path / "fail-closed"
+    _init_repo(repo)
+    _commit_file(repo, "README.md", "# root\n", "chore: root")
+    _commit_file(repo, "requirements.txt", "established-pkg-0==1.0.0\n", "feat: add dep")
+    summary = replay_git_commits(repo)
+    assert summary.commits_scanned == 1
+    assert summary.total_dependencies_extracted == 1
+    assert summary.hard_blocks == 0
+    assert summary.unverified == 1
 
 
 def test_replay_single_commit_and_shallow_history(tmp_path: Path) -> None:
@@ -299,8 +352,12 @@ def test_replay_path_and_sha_guards(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     git_bin = shutil.which("git")
     assert git_bin is not None
 
+    assert _git_show(git_bin, repo, "", "a.txt") is None
+    assert _git_show(git_bin, repo, "-flag", "a.txt") is None
+    assert _git_show(git_bin, repo, "HEAD\x00bad", "a.txt") is None
     assert _git_show(git_bin, repo, "HEAD", "bad\x00path") is None
     assert _git_show(git_bin, repo, "HEAD", "/etc/passwd") is None
+    assert _git_show(git_bin, repo, "HEAD", "\\windows\\system32") is None
     assert _git_show(git_bin, repo, "HEAD", "../secret") is None
     assert _git_show(git_bin, repo, "HEAD", "a.txt") == "hello\n"
     assert not _valid_sha("not-a-sha")
