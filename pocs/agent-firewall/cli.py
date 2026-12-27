@@ -12,8 +12,6 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-logger = logging.getLogger(__name__)
-
 from eval_runner import run_eval
 from normalizer import (
     ActorIdentity,
@@ -26,6 +24,8 @@ from normalizer import (
 from scanner import ClassifierConfig, ScanResult, apply_classifier, scan_payload
 from trust_gate import VALID_MODES, GateDecision, build_quarantine_record, load_policy, resolve_trust_and_decision
 from workflow_audit import audit_workflows
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_POLICY = Path(__file__).resolve().parent / "policy.default.yml"
 DEFAULT_CORPUS = Path(__file__).resolve().parent / "corpus" / "fixtures.jsonl"
@@ -233,7 +233,7 @@ def _cmd_scan_payload(args: argparse.Namespace) -> int:
             verdict=verdict,
         )
     except Exception as exc:
-        logger.exception("Unexpected error in scan_payload")
+        logger.error("Unexpected error in scan_payload: %s", type(exc).__name__)
         rec = build_quarantine_record(
             run_id=run_id,
             raw_sha256=raw_hash,
@@ -289,7 +289,7 @@ def _cmd_check_actor(args: argparse.Namespace) -> int:
             verdict="block",
         )
     except Exception as exc:
-        logger.exception("Unexpected error in check_actor")
+        logger.error("Unexpected error in check_actor: %s", type(exc).__name__)
         rec = build_quarantine_record(
             run_id=run_id,
             raw_sha256=actor_hash,

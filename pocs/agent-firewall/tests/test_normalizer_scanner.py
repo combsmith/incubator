@@ -308,6 +308,10 @@ def test_review_fixes_schema_obfuscation_redirects_and_nfkc_cap() -> None:
 
     assert not OWNER_REPO_RE.fullmatch(".")
     assert not OWNER_REPO_RE.fullmatch("..")
+    assert not OWNER_REPO_RE.fullmatch("-bad")
+    assert not OWNER_REPO_RE.fullmatch("bad-")
+    assert OWNER_REPO_RE.fullmatch(".github")
+    assert OWNER_REPO_RE.fullmatch(".github-private")
     mismatch = json.dumps(
         {
             "repository": {"name": "other", "owner": {"login": "evil"}},
