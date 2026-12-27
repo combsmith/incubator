@@ -73,13 +73,11 @@ assert job.get("permissions") == {
 PY
 }
 
-@test "idea-triage-refresh.yml uses resilient SHA-pinned checkout with persist-credentials false" {
-  grep -qE '^[[:space:]]+id:[[:space:]]*checkout$' "$WF"
-  grep -qE '^[[:space:]]+continue-on-error:[[:space:]]*true$' "$WF"
-  [ "$(grep -c "actions/checkout@${EXPECTED_CHECKOUT_SHA}" "$WF")" -eq 2 ]
-  [ "$(grep -c "persist-credentials: false" "$WF")" -eq 2 ]
-  [ "$(grep -c "steps.checkout.outcome == 'failure'" "$WF")" -eq 2 ]
-  grep -qE 'run: sleep 15' "$WF"
+@test "idea-triage-refresh.yml uses SHA-pinned checkout with persist-credentials false" {
+  [ "$(grep -c "actions/checkout@${EXPECTED_CHECKOUT_SHA}" "$WF")" -eq 1 ]
+  grep -qF 'persist-credentials: false' "$WF"
+  run grep -F 'continue-on-error' "$WF"
+  [ "$status" -ne 0 ]
 }
 
 @test "idea-triage-refresh.yml wraps idea-triage.sh upsert in single 15s retry with GH_TOKEN" {
@@ -89,11 +87,14 @@ PY
   helper="$(awk '/^ *retry\(\) \{/ { f = 1 } f { print } f && /^ *\}/ { exit }' "$WF")"
   [ -n "$helper" ]
   printf '%s\n' "$helper" | grep -qE '^ *sleep 15'
-  ! printf '%s\n' "$helper" | grep -qE '\b(while|until|for)\b'
+  run bash -c 'printf "%s\n" "$1" | grep -qE "\b(while|until|for)\b"' _ "$helper"
+  [ "$status" -ne 0 ]
   [ "$(printf '%s\n' "$helper" | grep -cE '"\$@"')" -eq 2 ]
 }
 
 @test "idea-triage-refresh.yml contains no NOSONAR markers or cleartext http URLs" {
-  ! grep -qi 'NOSONAR' "$WF"
-  ! grep -qE 'http://' "$WF"
+  run grep -i 'NOSONAR' "$WF"
+  [ "$status" -ne 0 ]
+  run grep -E 'http://' "$WF"
+  [ "$status" -ne 0 ]
 }

@@ -23,16 +23,6 @@ jobs:
       pull-requests: read
     steps:
       - name: Checkout repository
-        id: checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-        continue-on-error: true
-      - name: Checkout backoff before retry
-        if: steps.checkout.outcome == 'failure'
-        run: sleep 15
-      - name: Checkout repository (retry)
-        if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

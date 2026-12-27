@@ -87,6 +87,9 @@ jobs:
         # Same guard as the scan: with no SONAR_TOKEN the job stays a green no-op.
         if: env.SONAR_TOKEN != ''
         run: |
+          # The job-level SONAR_TOKEN is for the scanner only: strip it before pip,
+          # pytest, or helper Python code runs in this step.
+          unset SONAR_TOKEN
           # One retry after a short backoff for a transient PyPI blip (org CI standard:
           # network-bound steps get exactly one retry; paid only on failure).
           retry() {
