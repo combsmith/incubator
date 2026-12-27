@@ -1,6 +1,7 @@
 """Tests for closed-loop package scaffolding (promote.py --full-package) and hub lifecycle funnel (build_hub.py)."""
 
 import builtins
+import errno
 import json
 import os
 import re
@@ -277,10 +278,11 @@ class TestPromoteFullPackage:
         monkeypatch.undo()
         real_open = builtins.open
         writes = 0
+        staging_prefix = os.path.join(os.path.realpath(str(ideas_dir)), ".quizlet.staging-")
 
         def fail_second_write(path, mode="r", *args, **kwargs):
             nonlocal writes
-            if "w" in mode and str(path).startswith(os.path.realpath(str(dest_dir))):
+            if "w" in mode and str(path).startswith(staging_prefix):
                 writes += 1
                 if writes == 2:
                     raise OSError("disk full")
@@ -290,6 +292,105 @@ class TestPromoteFullPackage:
         with pytest.raises(OSError, match="disk full"):
             promote.run(target="Quizlet", here=str(here), ideas_dir=str(ideas_dir), today=TODAY, full_package=True)
         assert not dest_dir.exists()
+        assert list(ideas_dir.glob(".quizlet.staging-*")) == []
+
+    def test_full_package_atomic_publish_refuses_existing_dest_without_clobbering(
+        self, tmp_path, write_jsonl, monkeypatch
+    ):
+        here = _fixture_dir(tmp_path / "src", write_jsonl)
+        ideas_dir = tmp_path / "ideas"
+        dest_dir = ideas_dir / "quizlet"
+        real_open = builtins.open
+        staging_prefix = os.path.join(os.path.realpath(str(ideas_dir)), ".quizlet.staging-")
+        sentinel = dest_dir / "keep.txt"
+        created = False
+
+        def race_create_dest(path, mode="r", *args, **kwargs):
+            nonlocal created
+            if not created and "w" in mode and str(path).startswith(staging_prefix):
+                created = True
+                dest_dir.mkdir(parents=True, exist_ok=True)
+                sentinel.write_text("existing", encoding="utf-8")
+            return real_open(path, mode, *args, **kwargs)
+
+        monkeypatch.setattr(builtins, "open", race_create_dest)
+        with pytest.raises(errors.StageError, match="Refusing to overwrite"):
+            promote.run(target="Quizlet", here=str(here), ideas_dir=str(ideas_dir), today=TODAY, full_package=True)
+        assert sentinel.read_text(encoding="utf-8") == "existing"
+        assert list(ideas_dir.glob(".quizlet.staging-*")) == []
+
+        monkeypatch.undo()
+        shutil.rmtree(dest_dir)
+
+        def fail_rename(_src, _dst):
+            raise OSError(errno.ENOTEMPTY, "Directory not empty")
+
+        monkeypatch.setattr(os, "rename", fail_rename)
+        with pytest.raises(errors.StageError, match="Refusing to overwrite"):
+            promote.run(target="Quizlet", here=str(here), ideas_dir=str(ideas_dir), today=TODAY, full_package=True)
+        assert not dest_dir.exists()
+        assert list(ideas_dir.glob(".quizlet.staging-*")) == []
+
+    def test_full_package_per_claim_provenance_sources(self, tmp_path, write_jsonl, monkeypatch):
+        here = _fixture_dir(tmp_path / "src", write_jsonl)
+        deep_dir = here / "output" / "deepdive"
+        deep_dir.mkdir(parents=True)
+        (deep_dir / "quizlet.md").write_text(
+            "# Quizlet dive\nAnalysts estimate a $200M market with 65% of users annoyed by paywalls.",
+            encoding="utf-8",
+        )
+        ideas_dir = tmp_path / "ideas"
+        promote.run(target="Quizlet", here=str(here), ideas_dir=str(ideas_dir), today=TODAY, full_package=True)
+        pkg_dir = ideas_dir / "quizlet"
+
+        mr = (pkg_dir / "market-research.md").read_text(encoding="utf-8")
+        brief = (pkg_dir / "brief.md").read_text(encoding="utf-8")
+        brainstorm = (pkg_dir / "brainstorm.md").read_text(encoding="utf-8")
+
+        leader_mr = next(line for line in mr.splitlines() if line.startswith("The category is currently led by"))
+        assert "[record: resented.json/Quizlet]" in leader_mr
+        assert "[record: quizlet alt one]" not in leader_mr
+
+        gripe_mr = next(line for line in mr.splitlines() if "Paywall shock" in line)
+        assert "[record: resented.json/Quizlet]" in gripe_mr
+        assert "[record: quizlet alt one]" not in gripe_mr
+
+        dive_mr = next(line for line in mr.splitlines() if "Analysts estimate a $200M market" in line)
+        assert "[deep-dive: pocs/demand-radar/output/deepdive/quizlet.md]" in dive_mr
+        assert "[record: quizlet alt one]" not in dive_mr
+
+        kw1_mr = next(line for line in mr.splitlines() if line.startswith("- **`quizlet alt one`**"))
+        kw2_mr = next(line for line in mr.splitlines() if line.startswith("- **`quizlet alt two`**"))
+        assert "[record: quizlet alt one]" in kw1_mr
+        assert "[record: quizlet alt two]" in kw2_mr
+
+        gripe_brief = next(line for line in brief.splitlines() if "Paywall shock" in line)
+        assert "[record: resented.json/Quizlet]" in gripe_brief
+        assert "[record: quizlet alt one]" not in gripe_brief
+
+        for text in (brief, brainstorm):
+            sig_line = next(line for line in text.splitlines() if "carries leader rating" in line)
+            assert "[record: resented.json/Quizlet]" in sig_line
+            assert "[record: quizlet alt one]" not in sig_line
+
+        real_render_brief = promote._render_brief
+
+        def inject_uncited_claim(ctx):
+            return real_render_brief(ctx) + "\nDerived estimate puts spend at $99m annually.\n"
+
+        monkeypatch.setattr(promote, "_render_brief", inject_uncited_claim)
+        promote.run(
+            target="Quizlet",
+            slug_override="quizlet-fallback",
+            here=str(here),
+            ideas_dir=str(ideas_dir),
+            today=TODAY,
+            full_package=True,
+        )
+        fallback_brief = (ideas_dir / "quizlet-fallback" / "brief.md").read_text(encoding="utf-8")
+        derived_line = next(line for line in fallback_brief.splitlines() if "$99m" in line)
+        assert "[ASSUMPTION — unverified derived claim; verify primary source]" in derived_line
+        assert "[record: quizlet alt one]" not in derived_line
 
 
 class TestBuildHubLifecycleFunnel:
@@ -396,8 +497,59 @@ class TestBuildHubLifecycleFunnel:
         assert '<a href="https://github.com/combsmith/spendcomb">combsmith/spendcomb</a>' in real_html
         assert NO_SCHEME not in real_html
 
-        assert '<a href="https://github.com/combsmith/spendcomb">combsmith/spendcomb</a>' in real_html
-        assert NO_SCHEME not in real_html
+    def test_parked_brief_ignores_stale_graduation_repo_and_non_graduated_preserves_source_repo(self, tmp_path):
+        ideas = tmp_path / "ideas"
+        (ideas / "stale-parked").mkdir(parents=True)
+        (ideas / "stale-parked" / "brief.md").write_text(
+            "---\n"
+            "artifact: brief\n"
+            "status: parked\n"
+            'parked_reason: "Superseded"\n'
+            "graduated_repo: org/old\n"
+            "graduated_at: 2026-01-01\n"
+            "---\n"
+            "# Decision Brief — Stale Parked\n"
+            "- **Graduated repo:** https://github.com/org/old\n"
+            "- **Source repo:** https://github.com/org/src\n",
+            encoding="utf-8",
+        )
+        (ideas / "complete-src").mkdir(parents=True)
+        (ideas / "complete-src" / "brief.md").write_text(
+            "---\n"
+            "artifact: brief\n"
+            "status: final\n"
+            "---\n"
+            "# Decision Brief — Complete Source\n"
+            "- **Graduated repo:** https://github.com/org/ignore-me\n"
+            "- **Source repo:** https://github.com/combsmith/source-tool\n",
+            encoding="utf-8",
+        )
+        parsed_parked = build_hub._parse_brief("stale-parked", str(ideas / "stale-parked" / "brief.md"))
+        assert parsed_parked["stage"] == "parked"
+        assert parsed_parked["graduatedRepo"] == ""
+        assert parsed_parked["graduatedAt"] == ""
+        assert parsed_parked["repoUrl"] == ""
+
+        parsed_complete = build_hub._parse_brief("complete-src", str(ideas / "complete-src" / "brief.md"))
+        assert parsed_complete["stage"] == "complete"
+        assert parsed_complete["graduatedRepo"] == ""
+        assert parsed_complete["repoUrl"] == "https://github.com/combsmith/source-tool"
+
+        data = tmp_path / "dashboard-data.json"
+        data.write_text("[]", encoding="utf-8")
+        queue = tmp_path / "promotion-queue.md"
+        queue.write_text("---\nentries: 0\n---\n", encoding="utf-8")
+        out = tmp_path / "_site" / "index.html"
+        build_hub.build(str(ideas), str(data), str(queue), str(out))
+        html_text = out.read_text(encoding="utf-8")
+
+        assert "https://github.com/org/old" not in html_text
+        assert "https://github.com/org/src" not in html_text
+        assert "https://github.com/org/ignore-me" not in html_text
+        assert "Graduated repos:" not in html_text
+        assert '<a href="https://github.com/combsmith/source-tool">Repository</a>' in html_text
+        parked_card = html_text.split('class="card stage-parked"', 1)[1].split("</article>", 1)[0]
+        assert "Repository" not in parked_card
 
 
 class TestReviewHardening:
@@ -560,13 +712,18 @@ def test_classify_stage_frontmatter_terminal_status_wins():
 
 def test_sanitize_deep_dive_keeps_markdown_but_neutralizes_placeholders():
     out = promote._sanitize_deep_dive(
-        "A --> B\n> quote\n<2026-12-26> <YYYY-MM-DD> <slug> <who> <Idea Title> ***REDACTED_SECRET_ASSIGNMENT***"
+        "A --> B\n> quote\n<2026-12-26> <YYYY-MM-DD> <slug> <who> <Idea Title> "
+        "</script> </div> </foo> <script> ***REDACTED_SECRET_ASSIGNMENT***"
     )
     assert "A --> B" in out and "> quote" in out
     assert "<2026-12-26>" in out
     assert "<YYYY-MM-DD>" not in out and "‹YYYY-MM-DD›" in out
     assert "<slug>" not in out and "<who>" not in out
     assert "<Idea Title>" not in out
+    assert "</script>" not in out and "‹/script›" in out
+    assert "</div>" not in out and "‹/div›" in out
+    assert "</foo>" not in out and "‹/foo›" in out
+    assert "<script>" not in out and "‹script›" in out
     assert "***REDACTED_SECRET_ASSIGNMENT***" not in out
 
 

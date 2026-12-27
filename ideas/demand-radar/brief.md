@@ -17,7 +17,7 @@ graduation). Owner: Mary (Analyst). Keep it tight — a page or two.
 - **Spike (merged 2026-10-10, PR #121):** [`pocs/demand-radar/`](../../pocs/demand-radar/) — weekly refresh via [`demand-radar-signal.yml`](../../.github/workflows/demand-radar-signal.yml)
 - **Author / owner:** don-petry
 - **Status:** `ready-for-decision`
-- **Last updated:** 2026-10-19
+- **Last updated:** 2026-12-27
 
 > **Provenance.** Unlike most briefs, this one is written *after* the spike. Every claim
 > below is traceable to one of: the Discussion #44 body (concept, schema, two hand-run
@@ -65,10 +65,11 @@ Detail in [`market-research.md`](./market-research.md). Takeaway:
   records.
 - **DemandRadar's differentiation is structural, not feature-level:** a repeatable
   multi-source pipeline, structured output, and *finding* the idea rather than validating one
-  you already had. "Continuous" is only partly true today: the weekly `refresh` preset
-  re-runs community enrichment, but App Store supply and review-resentment data are the July
-  snapshot until the `full` preset is run by hand (extract skips keywords already scored;
-  `resented_giants` is not in `refresh`). PRD FR-5 adds a bounded recheck to close this.
+  you already had. "Continuous" is now mostly wired: the weekly `weekly` schedule persists
+  run state via the `demand-radar-state` artifact, re-runs community enrichment on each
+  rotated slice, and performs a bounded `recheck_by`-ordered supply/resentment recheck
+  (`--recheck-max`, default 20) in `pipeline.py` (PR #245); the standalone `refresh` preset
+  still targets un-scored rows, and full-catalog re-scans remain bounded rather than instant.
 - **But the differentiation only matters if someone consumes the feed.** As an internal
   tool its "market" is one funnel. The competitive picture says the idea is sound; it says
   nothing about whether it should be a product. This brief treats it as a tool.
@@ -87,27 +88,34 @@ Mapped onto [`ost.md`](./ost.md):
   community corroboration (StackExchange / YouTube / Hacker News, Reddit when forced) →
   ranked starter list. **Disrupt lens** — 314 proven-market leaders scanned for review-text
   resentment (paywall, ads, "got worse"); 170 flagged; per-market deep-dive briefs.
-- **Proposed solution (not built):** the handoff — promoting a high-corroboration record
-  into an Ideas Discussion with `market-research.md` pre-filled from the deep dive.
+- **Proposed solution (handoff built; human promotion pending):** `promotion_queue.py`
+  emits a leader-deduplicated, decay-filtered weekly queue (PR #245), and `promote.py`
+  (including `--full-package` for 5-file draft scaffolding, PR #245 and PR #247) writes local,
+  read-only `ideas/<new-slug>/` drafts from queue entries and deep dives. No record has yet
+  been promoted by a human into an Ideas Discussion.
 
 ## 5. Value & feasibility (rough)
 
-- **Impact: medium-high for the incubator; nil outside it until the handoff exists.** A
+- **Impact: medium-high for the incubator; nil outside it until human promotions start.** A
   refreshed evidence feed changes idea sourcing from anecdote to data. The spike already
   produced one demand-validated gap (`watermark remover`: MobileAction volume 48,
   difficulty 25, best incumbent 3.98★) and three resentment-backed disruption targets with
-  written wedges.
-- **Effort: small — it is built.** Remaining work is the handoff, metric normalisation,
-  decay policy, and relevance tuning: roughly 2–3 person-weeks, mostly judgement.
+  written wedges; `promotion_queue.py` and `promote.py --full-package` (PR #245, PR #247)
+  now wire the local handoff.
+- **Effort: small — core tooling is built.** Decay (`recheck_by`), piecewise-linear
+  community normalization (`normalize_community`), `promotion_queue.py`, and
+  `promote.py --full-package` shipped in PR #245 and PR #247. Remaining work is cross-source
+  human ground-truth calibration, human promotion into triage, and relevance/deep-dive tuning.
 - **Prioritization score — ICE (shown, with reasoning):**
   - **Impact = 4/5.** Same as the post-validation gut-check in #44. Held, not raised: the
-    spike proved the mechanics, not the outcome metric (0 graduates so far).
+    spike and handoff tooling proved the mechanics, not the outcome metric (0 graduates so far).
   - **Confidence = 3/5.** Up from the pre-spike 3 in spirit but held at 3 in number:
     free-source feasibility, relevance, and review-text resentment are proven; the
-    labelled set is 34 entries (24 app-store, 9 community, 1 baseline), community metrics are not normalised, and MobileAction
-    validation is still a human in a browser.
-  - **Ease = 4/5.** Up from 3: the pipeline exists, runs weekly on stdlib Python, and is
-    tested at an 80% coverage floor. The remaining pieces are small.
+    labelled MobileAction set is 34 entries (24 app-store, 9 community, 1 baseline),
+    `normalize_community` uses a synthetic 24-entry anchor set (`labels/community-calibration.json`)
+    pending human ground-truth re-calibration, and MobileAction validation is still a human in a browser.
+  - **Ease = 4/5.** Up from 3: the pipeline, weekly recheck, promotion queue, and draft
+    package writer run on stdlib Python and are tested at an 80% coverage floor.
   - **ICE = 4 × 3 × 4 = 48 / 125 (≈ 0.38 normalised).** For comparison, ContentTwin
     scored 6/125 — the gap is almost entirely confidence bought by the spike.
   - *RICE is a poor fit here and is not used:* Reach is one internal funnel, so the
@@ -120,15 +128,15 @@ decision-maker should know is still unresolved.
 
 | # | Assumption | If wrong… | Cheapest test | Result |
 |---|-----------|-----------|---------------|--------|
-| 1 | Records the funnel emits will become Ideas Discussions that survive `idea-triage` | Tool runs weekly, changes nothing; the outcome metric stays 0 | Hand-promote the top 3 into Ideas Discussions and see whether triage keeps them. Candidates named in the spike notes are `watermark remover`, `white noise`, `mood tracker`, but the committed output has no record for `watermark remover` or `white noise` (nearest: `watermark manager`, `white noise generator`) and no deep dive for `watermark remover`; only `mood tracker` has both. Fallback: promote from the three existing deep dives (mood tracker, white noise, guitar chords) and take `watermark remover` from its MobileAction label and the hand-run pass, with the missing record re-generated first | **OPEN** — not attempted in the ~9 days since the spike merged; this is the gate for graduation |
+| 1 | Records the funnel emits will become Ideas Discussions that survive `idea-triage` | Tool runs weekly, changes nothing; the outcome metric stays 0 | Hand-promote the top 3 into Ideas Discussions and see whether triage keeps them. Candidates named in the spike notes are `watermark remover`, `white noise`, `mood tracker`, but the committed output has no record for `watermark remover` or `white noise` (nearest: `watermark manager`, `white noise generator`) and no deep dive for `watermark remover`; only `mood tracker` has both. Fallback: promote from the three existing deep dives (mood tracker, white noise, guitar chords) and take `watermark remover` from its MobileAction label and the hand-run pass, with the missing record re-generated first | **OPEN** — handoff tooling (`promotion_queue.py`, `promote.py --full-package`) shipped in PR #245 and PR #247, but ≥3 human-promoted Discussions surviving `idea-triage` (and ≥1 reaching a brief) has not yet occurred; this remains the gate for graduation |
 | 2 | The load-bearing signal can be extracted headless from free sources | Needs paid ASO ($) on the critical path; cannot run as a cron | The spike itself | **PROVEN** — 1,250 keywords scored, weekly refresh, stdlib only, no auth except an optional YouTube key |
 | 3 | Supply presence can be judged without a relevance model | Everything reads "served" (`raid dps meter` → decibel meters) | Add graded name/description token match; re-run | **PROVEN essential** — without it the supply layer is meaningless; graded match fixes collisions but branded-incumbent recall is still crude |
 | 4 | Star ratings identify beatable incumbents | Disrupt lens finds nothing | Count proven markets with a >4.6★ leader | **DISPROVEN** — ~89% of proven markets have a >4.6★ leader. Pivoted to review-text resentment: 170 of 314 leaders flagged (Quizlet 4.78★, 46% resentment; BetterSleep 98%) |
 | 5 | Free endpoints tolerate bulk scoring | One-shot scoring of 11k keywords | Burst iTunes Search | **DISPROVEN** — iTunes bans after ~100 calls (~20–30/min cap), Google Suggest after ~6k; Reddit 403s datacenter IPs. Funnel order, pacing, resume and a 403 circuit-breaker follow from this |
 | 6 | App Store "absent" means a gap | False gaps promoted | Check app-store-channel gaps in MobileAction | **PARTLY DISPROVEN** — of 12 app-store starter candidates, only `watermark remover` has real volume; 5 sit at the ~5 floor, 4 are N/A; the remaining 2 were not recorded in the spike notes, so "1 of 12" is the count of confirmed-volume candidates, not a full breakdown. "Absent" is often a relevance miss, so app-store gaps are down-weighted until volume confirms |
-| 7 | Community metrics from different sources can be compared | Gaming (community-discovered) gaps are mis-ranked against app-store gaps | Normalise per-source cutoffs against a new human-labelled cross-source community ground-truth set (≥ 20 keywords; the MobileAction set cannot serve — its 9 community labels are all N/A) | **OPEN** — per-source thresholds exist (HN 300/50, SE 25/3, Reddit 10/2, YouTube 50k/2k views) but units are not normalised against each other or against app-store volume |
+| 7 | Community metrics from different sources can be compared | Gaming (community-discovered) gaps are mis-ranked against app-store gaps | Normalise per-source cutoffs against a new human-labelled cross-source community ground-truth set (≥ 20 keywords; the MobileAction set cannot serve — its 9 community labels are all N/A) | **OPEN** — `normalize_community` (piecewise-linear 0–1 score from HN 300/50, SE 25/3, Reddit 10/2, YouTube 50k/2k views) shipped in `records.py` (PR #245) with a synthetic 24-entry anchor set (`labels/community-calibration.json`); cross-source human ground-truth calibration against ≥ 20 keywords is still open |
 | 8 | Demand magnitude can be automated | Every candidate needs a human in a browser | Script MobileAction, or accept manual | **OPEN** — MobileAction is paid and driven by hand through a logged-in session; 34 entries labelled so far (24 app-store, 9 community, 1 baseline) |
-| 9 | Gaps are stable enough to act on | A gap closes before the brief is written (the 2026 AI-flashcard wave closed one in weeks) | Define `recheck_by` per `gap_type` and expire records | **OPEN** — `recheck_by` is not yet in the schema-v3 records (`extract.to_record` emits no such key); the field itself must be added and persisted records migrated, then a decay policy defined |
+| 9 | Gaps are stable enough to act on | A gap closes before the brief is written (the 2026 AI-flashcard wave closed one in weeks) | Define `recheck_by` per `gap_type` and expire records | **MITIGATED (windows uncalibrated)** — `recheck_by` decay (`compute_recheck_by`, `is_expired`, load-time backfill in `records.py`), queue expiry exclusion (`promotion_queue.py`), and bounded weekly recheck (`--recheck-max` in `pipeline.py` with `extract.recheck` + `resented_giants` refresh) shipped in PR #245; empirical tuning of per-`gap_type` day windows remains open |
 | 10 | The deep-dive brief discriminates between markets | Every brief says the same thing | Compare wedges across the three deep dives | **WEAK** — all three name "fix the money model" as wedge #1. Either paywall resentment is genuinely universal or the gripe lexicon is dominated by one category. Needs a wider sample before trusting a single brief |
 
 ## 7. Recommendation (go / no-go)
@@ -149,11 +157,12 @@ standalone product is *plausible*, not that it is *ours to build*; the org's bet
 factory the tool feeds, not the tool.
 
 **What "approved" authorises** (the PRD in this package scopes exactly this, nothing more):
-1. Wire the **handoff**: a reviewed queue, not auto-opened Discussions — a human promotes a
-   record and the generated research lands as `ideas/<new-slug>/market-research.md` (using the
-   deep dive when one exists, otherwise synthesised from the record's provenance alone).
-2. **Normalise** community metrics against a new community ground-truth set; implement `recheck_by` decay.
-3. **Promote the first three** records by hand to measure whether triage keeps them.
+1. Wire the **handoff** *(shipped: `promotion_queue.py`, `promote.py --full-package`, PR #245 and PR #247)*: a reviewed queue, not auto-opened Discussions — a human promotes a
+   record and the generated research lands as `ideas/<new-slug>/market-research.md` (or a
+   5-file draft package with `--full-package`, using the deep dive when one exists and
+   otherwise synthesised from the record's provenance alone).
+2. **Normalise** community metrics against a new community ground-truth set *(tooling shipped: `normalize_community`, `recheck_by` decay, and bounded weekly recheck in `records.py` / `pipeline.py`, PR #245; human ground-truth calibration still open)*.
+3. **Promote the first three** records by hand to measure whether triage keeps them *(open — graduation trigger)*.
 
 **Evidence availability for idea-triage:** The handoff command (`promote.py`) generates
 `market-research.md` only *after* a Discussion reaches Ripe in `idea-triage`, which is too
@@ -185,10 +194,7 @@ that decision; it does not make it.
 
 - **Handoff shape:** queue a human promotes (recommended here) vs. auto-opening Ideas
   Discussions. Auto-opening would add to the 54 untriaged ideas, not reduce them.
-- **Decay policy:** default `recheck_by` window per `gap_type` — stale and low-quality
-  gaps close faster than absent ones, and resentment-driven opportunities are keyed from the
-  existing `disruption` flag / resentment score (not a `gap_type`; `extract.analyze` never
-  emits `complaint-driven`), as in PRD FR-5; no numbers yet.
+- **Decay policy:** default `recheck_by` windows shipped in `records.py` (`RECHECK_DAYS`: 14 days for `stale`/`low-quality`, 21 for `disruption`, 30 for `nascent`/`thin`, 45 for `absent-in-store`/`served`; PR #245), keyed from the existing `disruption` flag / resentment score rather than a `gap_type` (since `extract.analyze` never emits `complaint-driven`), as in PRD FR-5; empirical tuning of those windows remains open.
 - **MobileAction:** keep manual (free, slow) or pay for API access gated on
   `discovery_channel = app-store`? Volume floor appears to be ~5; 34 labels is too few to
   calibrate thresholds.
