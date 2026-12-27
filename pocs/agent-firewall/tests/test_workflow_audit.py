@@ -1877,6 +1877,11 @@ def test_gate_output_must_bind_firewall_step_decision(tmp_path: Path) -> None:
     assert _flagged(tmp_path, body)["missing-decision-gate"] == {"gate"}
 
 
+def test_gate_output_accepts_bracket_form_decision(tmp_path: Path) -> None:
+    body = _GATE_JOB.format(name="gate", out="${{ steps['fw'].outputs.decision }}") + _model("model", "gate")
+    assert "missing-decision-gate" not in _flagged(tmp_path, body)
+
+
 def test_gate_job_write_permission_flagged(tmp_path: Path) -> None:
     gate = _GATE_JOB.format(name="gate", out="${{ steps.fw.outputs.decision }}").replace(
         "contents: read", "contents: write"

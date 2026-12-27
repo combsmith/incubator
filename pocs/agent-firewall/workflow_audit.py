@@ -1598,14 +1598,15 @@ def _classify_gate_and_agent_jobs(
 def _gate_publishes_firewall_decision(job: dict[str, Any], vetted_validators: tuple[str, ...]) -> bool:
     """True when the gate job's outputs.decision is exactly a firewall step's steps.<id>.outputs.decision."""
     value = _safe_text(_as_dict(job.get("outputs")).get("decision")).strip()
-    if value.startswith("${{") and value.endswith("}}"):
-        value = value[3:-2].strip().lower()
-    else:
+    if not (value.startswith("${{") and value.endswith("}}")):
+        return False
+    tokens = _tokenize_gha_expr(value[3:-2].strip())
+    if not tokens:
         return False
     for step in job.get("steps") or []:
         if isinstance(step, dict) and _is_inline_firewall_step(step, vetted_validators):
-            fid = _safe_text(step.get("id")).strip().lower()
-            if fid and value == f"steps.{fid}.outputs.decision":
+            fid = _safe_text(step.get("id")).strip()
+            if fid and _is_decision_ref(tokens, fid):
                 return True
     return False
 

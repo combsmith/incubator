@@ -171,10 +171,10 @@ def _cmd_scan_payload(args: argparse.Namespace) -> int:
     raw_hash, rule_ids, trust_tier, score, verdict = "unknown", [], "external_data_feed", 0, "block"
     out_sanitized: Path | None = None
     try:
-        policy = load_policy(Path(args.policy))
-        mode = _resolve_mode(args.mode, policy.mode)
         if sanitized_path is not None:
             _safe_unlink(sanitized_path)
+        policy = load_policy(Path(args.policy))
+        mode = _resolve_mode(args.mode, policy.mode)
         max_raw, max_pay = (
             args.max_raw_bytes or policy.max_raw_bytes,
             args.max_payload_bytes or policy.max_payload_bytes,
