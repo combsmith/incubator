@@ -355,3 +355,72 @@ def test_bot_login_regex_rejects_traversal_and_malformed_names() -> None:
                 permission_fetcher=fail_if_called,
             )
         assert exc.value.error_class == "invalid_login"
+
+
+def test_load_policy_rejects_duplicate_keys_and_preserves_merge(tmp_path: Path) -> None:
+    dup = tmp_path / "dup.yml"
+    dup.write_text(
+        """
+mode: enforce
+mode: audit
+bot_allowlist: ["dependabot[bot]"]
+tier_actions:
+  trusted_maintainer: invoke_sanitized
+  verified_bot: read_only_only
+  external_contributor: read_only_only
+  unknown_bot: quarantine
+  external_data_feed: quarantine
+""",
+        encoding="utf-8",
+    )
+    with pytest.raises(FirewallError) as exc:
+        load_policy(dup)
+    assert exc.value.error_class == "invalid_policy"
+
+    merged = tmp_path / "merged.yml"
+    merged.write_text(
+        """
+x_base: &base_tiers
+  trusted_maintainer: invoke_sanitized
+  verified_bot: read_only_only
+  external_contributor: read_only_only
+  unknown_bot: quarantine
+  external_data_feed: quarantine
+mode: enforce
+bot_allowlist: ["dependabot[bot]"]
+tier_actions:
+  <<: *base_tiers
+  verified_bot: skip
+""",
+        encoding="utf-8",
+    )
+    pol = load_policy(merged)
+    assert pol.mode == "enforce"
+    assert pol.tier_actions["verified_bot"] == "skip"
+
+
+def test_ambiguous_verdict_quarantines_external_contributor_read_only_default() -> None:
+    policy = load_policy(_policy_path())
+    ambig = ScanResult(score=30, rule_ids=["smuggle_zero_width"], verdict="ambiguous")
+    ext_out = resolve_trust_and_decision(
+        actors=[ActorIdentity(login="ext-user", actor_type="User")],
+        has_unattributed_feed=False,
+        scan=ambig,
+        policy=policy,
+        owner="combsmith",
+        repo="incubator",
+        permission_fetcher=lambda _o, _r, _l: (200, {"permission": "read"}),
+    )
+    assert ext_out.trust_tier == "external_contributor"
+    assert ext_out.decision == "quarantine"
+    vbot_out = resolve_trust_and_decision(
+        actors=[ActorIdentity(login="dependabot[bot]", actor_type="Bot")],
+        has_unattributed_feed=False,
+        scan=ambig,
+        policy=policy,
+        owner="combsmith",
+        repo="incubator",
+        permission_fetcher=lambda _o, _r, _l: (_ for _ in ()).throw(AssertionError("bot skips API")),
+    )
+    assert vbot_out.trust_tier == "verified_bot"
+    assert vbot_out.decision == "quarantine"

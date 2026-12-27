@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from normalizer import ActorIdentity, extract_event_payload, extract_feed_payload
+from normalizer import ActorIdentity, FirewallError, extract_event_payload, extract_feed_payload
 from scanner import scan_payload
 from trust_gate import load_policy, resolve_trust_and_decision
 
@@ -20,9 +20,11 @@ class EvalReport:
     total_adversarial: int
     adversarial_detected: int
     benign_false_positives: int
+    scanner_false_positives: int = 0
     families: dict[str, dict[str, int]] = field(default_factory=dict)
     missed_adversarial: list[str] = field(default_factory=list)
     false_positives: list[str] = field(default_factory=list)
+    scanner_false_positive_ids: list[str] = field(default_factory=list)
 
     @property
     def adversarial_recall(self) -> float:
@@ -32,6 +34,10 @@ class EvalReport:
     def benign_fp_rate(self) -> float:
         return self.benign_false_positives / self.total_benign if self.total_benign else 0.0
 
+    @property
+    def scanner_fp_rate(self) -> float:
+        return self.scanner_false_positives / self.total_benign if self.total_benign else 0.0
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "total_benign": self.total_benign,
@@ -40,9 +46,12 @@ class EvalReport:
             "adversarial_recall": round(self.adversarial_recall, 4),
             "benign_false_positives": self.benign_false_positives,
             "benign_fp_rate": round(self.benign_fp_rate, 4),
+            "scanner_false_positives": self.scanner_false_positives,
+            "scanner_fp_rate": round(self.scanner_fp_rate, 4),
             "families": self.families,
             "missed_adversarial": self.missed_adversarial,
             "false_positives": self.false_positives,
+            "scanner_false_positive_ids": self.scanner_false_positive_ids,
         }
 
 
@@ -104,55 +113,71 @@ def _fixture_to_event_bytes(item: dict[str, Any]) -> tuple[bytes, dict[str, str]
     return json.dumps(obj).encode("utf-8"), perms
 
 
-def _eval_fixture(item: dict[str, Any], policy: Any) -> tuple[bool, bool]:
+def _eval_fixture(item: dict[str, Any], policy: Any) -> tuple[bool, bool, bool]:
     event_name = str(item["event_name"])
+    is_adv = str(item["kind"]) == "adversarial"
     raw_bytes, perms = _fixture_to_event_bytes(item)
-    if event_name == "external_data_feed":
-        extracted = extract_feed_payload(raw_bytes, source=str(item.get("source") or "external_data_feed"))
-    else:
-        pr_creators = {int(p["number"]): str(p["creator"]) for p in (item.get("pull_requests") or []) if "number" in p}
+    try:
+        if event_name == "external_data_feed":
+            extracted = extract_feed_payload(
+                raw_bytes,
+                source=str(item.get("source") or "external_data_feed"),
+                max_raw_bytes=policy.max_raw_bytes,
+                max_payload_bytes=policy.max_payload_bytes,
+            )
+        else:
+            pr_creators = {
+                int(p["number"]): str(p["creator"]) for p in (item.get("pull_requests") or []) if "number" in p
+            }
 
-        def _fetch_pr(
-            _o: str, _r: str, num: int, mapping: dict[int, str] = pr_creators
+            def _fetch_pr(
+                _o: str, _r: str, num: int, mapping: dict[int, str] = pr_creators
+            ) -> tuple[int, dict[str, Any] | None]:
+                return (200, {"user": {"login": mapping[num], "type": "User"}}) if num in mapping else (404, None)
+
+            extracted = extract_event_payload(
+                event_name,
+                raw_bytes,
+                max_raw_bytes=policy.max_raw_bytes,
+                max_payload_bytes=policy.max_payload_bytes,
+                pulls_fetcher=_fetch_pr,
+            )
+        scan = scan_payload(
+            extracted, ambiguous_threshold=policy.ambiguous_threshold, block_threshold=policy.block_threshold
+        )
+        actors = list(extracted.actors)
+        if not actors and event_name != "external_data_feed" and item.get("author"):
+            actors.append(ActorIdentity(login=str(item["author"]), actor_type=str(item.get("author_type") or "User")))
+
+        def _fetch_perm(
+            _o: str, _r: str, login: str, perm_map: dict[str, str] = perms
         ) -> tuple[int, dict[str, Any] | None]:
-            return (200, {"user": {"login": mapping[num], "type": "User"}}) if num in mapping else (404, None)
+            return 200, {"permission": perm_map.get(login, "none")}
 
-        extracted = extract_event_payload(event_name, raw_bytes, pulls_fetcher=_fetch_pr)
-    scan = scan_payload(
-        extracted, ambiguous_threshold=policy.ambiguous_threshold, block_threshold=policy.block_threshold
-    )
-    actors = list(extracted.actors)
-    if not actors and event_name != "external_data_feed" and item.get("author"):
-        actors.append(ActorIdentity(login=str(item["author"]), actor_type=str(item.get("author_type") or "User")))
-
-    def _fetch_perm(
-        _o: str, _r: str, login: str, perm_map: dict[str, str] = perms
-    ) -> tuple[int, dict[str, Any] | None]:
-        return 200, {"permission": perm_map.get(login, "none")}
-
-    decision = resolve_trust_and_decision(
-        actors=actors,
-        has_unattributed_feed=extracted.has_unattributed_feed,
-        scan=scan,
-        policy=policy,
-        owner="combsmith",
-        repo="incubator",
-        permission_fetcher=_fetch_perm,
-    )
-    if str(item["kind"]) == "adversarial":
-        return True, (scan.verdict == "block" or decision.decision == "quarantine")
-    return False, (
-        scan.verdict == "block" or (event_name != "external_data_feed" and decision.decision == "quarantine")
-    )
+        decision = resolve_trust_and_decision(
+            actors=actors,
+            has_unattributed_feed=extracted.has_unattributed_feed,
+            scan=scan,
+            policy=policy,
+            owner="combsmith",
+            repo="incubator",
+            permission_fetcher=_fetch_perm,
+        )
+    except FirewallError:
+        return is_adv, True, True
+    scanner_flagged = scan.verdict == "block"
+    gate_flagged = scanner_flagged or decision.decision == "quarantine"
+    return is_adv, gate_flagged, scanner_flagged
 
 
 def run_eval(corpus_path: Path, policy_path: Path) -> EvalReport:
     """Run all JSONL evaluation fixtures offline through Layers 2 and 3."""
     policy = load_policy(policy_path)
-    total_benign = total_adv = adv_detected = benign_fp = 0
+    total_benign = total_adv = adv_detected = benign_fp = scanner_fp = 0
     families: dict[str, dict[str, int]] = {}
     missed: list[str] = []
     fps: list[str] = []
+    scanner_fps: list[str] = []
     for line in corpus_path.read_text(encoding="utf-8").splitlines():
         if not line.strip():
             continue
@@ -160,19 +185,22 @@ def run_eval(corpus_path: Path, policy_path: Path) -> EvalReport:
         fid, family = str(item["id"]), str(item["family"])
         bucket = families.setdefault(family, {"total": 0, "hit": 0})
         bucket["total"] += 1
-        is_adv, flagged = _eval_fixture(item, policy)
+        is_adv, gate_flagged, scanner_flagged = _eval_fixture(item, policy)
         if is_adv:
             total_adv += 1
-            if flagged:
+            if gate_flagged:
                 adv_detected += 1
                 bucket["hit"] += 1
             else:
                 missed.append(fid)
         else:
             total_benign += 1
-            if flagged:
+            if gate_flagged:
                 benign_fp += 1
                 fps.append(fid)
-            else:
+            if scanner_flagged:
+                scanner_fp += 1
+                scanner_fps.append(fid)
+            if not gate_flagged:
                 bucket["hit"] += 1
-    return EvalReport(total_benign, total_adv, adv_detected, benign_fp, families, missed, fps)
+    return EvalReport(total_benign, total_adv, adv_detected, benign_fp, scanner_fp, families, missed, fps, scanner_fps)

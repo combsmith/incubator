@@ -836,3 +836,269 @@ jobs:
     assert "flag:--dangerously-skip-permissions" in cli_tools
     assert any(f.job == "echo_validator_target" and f.rule == "split-trust-write-job" for f in res.findings)
     assert any(f.job == "release_restore_cache" and f.rule == "shared-untrusted-cache" for f in res.findings)
+
+
+def test_coderabbit_waiver_pin_paths_malformed_http_validator_refs_and_cross_file_cache(tmp_path: Path) -> None:
+    # 1. split-trust-writable-script is scope-pinned: extra unapproved script stays unwaived error
+    _write(
+        tmp_path,
+        "demand-radar-signal.yml",
+        """
+name: DR
+on: [workflow_dispatch]
+permissions: {}
+jobs:
+  analyst:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@abc
+        with:
+          persist-credentials: false
+      - uses: anthropics/claude-code-action@def
+        with:
+          claude_args: --allowedTools "Read,Write(out/**),Bash(python3 pocs/demand-radar/analyst_check.py),Bash(python3 pocs/demand-radar/evil.py)"
+""",
+    )
+    pin_waiver = tmp_path / "script_pin.yml"
+    pin_waiver.write_text(
+        """
+waivers:
+  - id: w-script
+    workflow: demand-radar-signal.yml
+    job: analyst
+    rule: split-trust-writable-script
+    owner: don-petry
+    reason: pin only analyst_check.py
+    ref: "https://github.com/combsmith/incubator/discussions/115"
+    expires: "2027-06-30"
+    accepted:
+      - "pocs/demand-radar/analyst_check.py"
+""",
+        encoding="utf-8",
+    )
+    # Use out/** vs pocs/demand-radar/ — give unscoped Write so both scripts are writable
+    _write(
+        tmp_path,
+        "demand-radar-signal.yml",
+        """
+name: DR
+on: [workflow_dispatch]
+permissions: {}
+jobs:
+  analyst:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@abc
+        with:
+          persist-credentials: false
+      - uses: anthropics/claude-code-action@def
+        with:
+          claude_args: --allowedTools "Read,Write,Bash(python3 pocs/demand-radar/analyst_check.py),Bash(python3 pocs/demand-radar/evil.py)"
+""",
+    )
+    res_pin = audit_workflows(tmp_path / "workflows", waivers_path=pin_waiver, today=date(2026, 12, 26))
+    script_findings = {
+        f.details[0]: f.waived
+        for f in res_pin.findings
+        if f.workflow == "demand-radar-signal.yml" and f.rule == "split-trust-writable-script"
+    }
+    assert script_findings == {
+        "pocs/demand-radar/analyst_check.py": True,
+        "pocs/demand-radar/evil.py": False,
+    }
+
+    # 2. Absolute CLI agent path, absolute interpreter path, malformed steps/needs, curl/wget implicit POST,
+    #    inline comment validator spoof, skipped/continue-on-error validator/checkout, bracket checkout ref
+    _write(
+        tmp_path,
+        "hardening.yml",
+        """
+name: Hardening
+on:
+  pull_request_target:
+    types: [opened]
+permissions: {}
+jobs:
+  abs_cli:
+    runs-on: ubuntu-latest
+    permissions: write-all
+    steps:
+      - run: /usr/local/bin/claude -p "hi"
+  abs_interp:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@abc
+        with:
+          persist-credentials: false
+          ref: ${{ github['event'].pull_request.head.sha }}
+      - uses: anthropics/claude-code-action@def
+        with:
+          claude_args: --allowedTools "Read,Write(output/**),Bash(/usr/bin/python3 output/payload.py),Bash(/usr/bin/python3:*)"
+  curl_post_after_fake_val:
+    needs: [abs_interp]
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/checkout@abc
+        with:
+          persist-credentials: false
+      - run: python3 --version # check
+      - run: curl --data @body.json https://api.github.test/repos/o/r/issues/1/comments
+  curl_safe_flags_then_val:
+    needs: [abs_interp]
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/checkout@abc
+        with:
+          persist-credentials: false
+      - run: curl -f -D headers.txt https://api.github.test/status
+      - run: python3 /opt/gates/analyst_check.py
+      - run: wget --post-data="x=1" https://api.github.test/issues
+  skipped_validator:
+    needs: [abs_interp]
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/checkout@abc
+        with:
+          persist-credentials: false
+      - if: false
+        run: python3 /opt/gates/analyst_check.py
+      - run: curl -d @body.json https://api.github.test/issues
+  coe_validator:
+    needs: [abs_interp]
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/checkout@abc
+        with:
+          persist-credentials: false
+      - continue-on-error: true
+        run: python3 /opt/gates/analyst_check.py
+      - run: curl -F file=@x https://api.github.test/issues
+  skipped_checkout:
+    needs: [abs_interp]
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - if: false
+        uses: actions/checkout@abc
+        with:
+          persist-credentials: false
+      - run: python3 /opt/gates/analyst_check.py
+      - run: python3 /opt/gates/post.py
+  good_gate_after_skipped:
+    needs: [abs_interp]
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - if: success()
+        uses: actions/checkout@abc
+        with:
+          persist-credentials: false
+      - if: false
+        run: python3 /opt/gates/analyst_check.py
+      - run: python3 /opt/gates/validate_gate.py
+      - run: curl --json '{}' https://api.github.test/issues
+""",
+    )
+    _write(
+        tmp_path,
+        "malformed_types.yml",
+        """
+name: BadTypes
+on: [workflow_dispatch]
+permissions: {}
+jobs:
+  bad_steps:
+    runs-on: ubuntu-latest
+    steps: 7
+  bad_needs:
+    runs-on: ubuntu-latest
+    needs: 7
+    steps:
+      - run: echo ok
+""",
+    )
+    _write(
+        tmp_path,
+        "cache_pr.yml",
+        """
+name: CachePR
+on: [pull_request]
+permissions: {}
+jobs:
+  pr_job:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/cache@def
+        with:
+          key: cross-file-pip-${{ hashFiles('requirements.txt') }}
+          path: ~/.cache
+""",
+    )
+    _write(
+        tmp_path,
+        "cache_rel.yml",
+        """
+name: CacheRel
+on: [push]
+permissions: {}
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    steps:
+      - uses: actions/cache@def
+        with:
+          key: cross-file-pip-${{ github.sha }}
+          path: ~/.cache
+""",
+    )
+    res = audit_workflows(tmp_path / "workflows", today=date(2026, 12, 26))
+    assert any("bad_steps" in e and "steps" in e for e in res.errors)
+    assert any("bad_needs" in e and "needs" in e for e in res.errors)
+    assert any(f.job == "abs_cli" and f.rule == "agent-write-permission" for f in res.findings)
+    assert any(f.job == "abs_interp" and f.rule == "prt-head-checkout" for f in res.findings)
+    assert any(
+        f.job == "abs_interp" and f.rule == "split-trust-writable-script" and "output/payload.py" in f.details
+        for f in res.findings
+    )
+    assert any(
+        f.job == "abs_interp"
+        and f.rule == "split-trust-tool-allowlist"
+        and any("/usr/bin/python3:*" in d for d in f.details)
+        for f in res.findings
+    )
+    flagged_write_jobs = {
+        f.job for f in res.findings if f.workflow == "hardening.yml" and f.rule == "split-trust-write-job"
+    }
+    assert "curl_post_after_fake_val" in flagged_write_jobs
+    assert "skipped_validator" in flagged_write_jobs
+    assert "coe_validator" in flagged_write_jobs
+    assert "skipped_checkout" in flagged_write_jobs
+    assert "curl_safe_flags_then_val" not in flagged_write_jobs
+    assert "good_gate_after_skipped" not in flagged_write_jobs
+    assert any(
+        f.workflow == "cache_rel.yml"
+        and f.job == "release"
+        and f.rule == "shared-untrusted-cache"
+        and "cache_pr.yml:pr_job" in f.message
+        for f in res.findings
+    )

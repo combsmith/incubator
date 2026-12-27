@@ -122,12 +122,53 @@ def _parse_classifier(raw_cls: Any) -> ClassifierConfig:
     return ClassifierConfig(enabled=cls_enabled, api_key_env=cls_env.strip(), timeout_seconds=float(cls_timeout))
 
 
+class _NoDuplicateKeysLoader(yaml.SafeLoader):
+    """SafeLoader subclass that rejects duplicate literal keys in YAML mappings."""
+
+
+def _construct_mapping_no_duplicates(
+    loader: _NoDuplicateKeysLoader, node: yaml.MappingNode, deep: bool = False
+) -> dict[Any, Any]:
+    seen: set[Any] = set()
+    for key_node, _value_node in node.value:
+        if key_node.tag == "tag:yaml.org,2002:merge":
+            continue
+        key = loader.construct_object(key_node, deep=True)
+        try:
+            if key in seen:
+                raise yaml.constructor.ConstructorError(
+                    "while constructing a mapping",
+                    node.start_mark,
+                    f"found duplicate key {key!r}",
+                    key_node.start_mark,
+                )
+            seen.add(key)
+        except TypeError as exc:
+            raise yaml.constructor.ConstructorError(
+                "while constructing a mapping",
+                node.start_mark,
+                "found unhashable mapping key",
+                key_node.start_mark,
+            ) from exc
+    return yaml.SafeLoader.construct_mapping(loader, node, deep=deep)
+
+
+_NoDuplicateKeysLoader.add_constructor(
+    yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG,
+    _construct_mapping_no_duplicates,
+)
+
+
 def load_policy(path: Path | None) -> Policy:
     """Load and validate YAML policy file; missing or invalid policy fails closed."""
     if path is None or not path.is_file():
         raise FirewallError("missing_policy", f"Policy file not found: {path}")
     try:
-        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        loader = _NoDuplicateKeysLoader(path.read_text(encoding="utf-8"))
+        try:
+            raw = loader.get_single_data()
+        finally:
+            loader.dispose()
     except (OSError, yaml.YAMLError) as exc:
         raise FirewallError("invalid_policy", f"Unable to parse policy file: {exc}") from exc
     if not isinstance(raw, dict):
@@ -243,10 +284,7 @@ def resolve_trust_and_decision(
 
     if validated_scan.verdict == "block":
         decision = "quarantine"
-    elif validated_scan.verdict == "ambiguous" and (
-        (min_tier == "verified_bot" and tier_action != "skip")
-        or (min_tier in UNTRUSTED_TIERS and tier_action == "invoke_sanitized")
-    ):
+    elif validated_scan.verdict == "ambiguous" and min_tier in UNTRUSTED_TIERS and tier_action != "skip":
         decision = "quarantine"
     else:
         decision = tier_action

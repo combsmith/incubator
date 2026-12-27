@@ -80,7 +80,9 @@ KNOWN_TOOLS = frozenset(
     }
 )
 INTERP_WILDCARD_NAMES = frozenset({"bash", "sh", "zsh", "dash", "python", "python3", "node", "perl", "ruby"})
-SCOPE_PINNED_RULES = frozenset({"agent-write-permission", "agent-write-secret", "split-trust-tool-allowlist"})
+SCOPE_PINNED_RULES = frozenset(
+    {"agent-write-permission", "agent-write-secret", "split-trust-tool-allowlist", "split-trust-writable-script"}
+)
 
 SENSITIVE_SECRET_NAME_RE = re.compile(
     r"^(?:GH_PAT[A-Z0-9_]*|APP_PRIVATE_KEY|[A-Z0-9_]*_APP_PRIVATE_KEY)$", re.IGNORECASE
@@ -97,11 +99,16 @@ NETWORK_TOOL_RE = re.compile(r"^(?:WebFetch(?:\(.*\))?|Bash\((?:curl|wget|nc)(?:
 WRITE_TOOL_RE = re.compile(r"^(?:Write|Edit|MultiEdit)(?:\(([^)]*)\))?$")
 _CLI_AGENT_NAMES = frozenset({"claude", "codex", "aider"})
 _NOOP_CMD_NAMES = frozenset({"echo", "printf", "true", "false", "set", "cd", "export", "cat"})
+_VALIDATOR_WORDS = frozenset({"check", "validate", "validator", "validation", "verify", "schema", "gate"})
+_SCRIPT_EXTS = (".py", ".sh", ".js", ".mjs", ".ts", ".rb", ".pl")
+_VALIDATOR_MODULES = frozenset({"agent_firewall"})
+_HTTP_WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+_CURL_WRITE_LONG = ("--data", "--form", "--json", "--upload-file")
+_WGET_WRITE_LONG = ("--post-data", "--post-file", "--body-data", "--body-file")
+_BRACKET_KEY_RE = re.compile(r"\[\s*(?:'([A-Za-z0-9_-]+)'|\"([A-Za-z0-9_-]+)\")\s*\]")
+_DOT_SPACE_RE = re.compile(r"\s*\.\s*")
 _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 RELEASE_JOB_RE = re.compile(r"(?:release|publish|deploy)", re.IGNORECASE)
-VALIDATOR_STEP_RE = re.compile(
-    r"(?:_check\.py\b|\b(?:check|validate|validator|validation|verify|schema|gate)\b)", re.IGNORECASE
-)
 MUTATE_STEP_RE = re.compile(
     r"(?:post_signals|post[-_]comment|\bpost\.py\b|\bpost\s|\bgit\s+push\b|"
     r"\bgh\s+(?:pr|issue)\s+(?:merge|comment|create|edit|close)\b|\b(?:publish|deploy)\b|\.post\()",
@@ -170,14 +177,40 @@ def _safe_text(val: Any) -> str:
     return str(val)
 
 
+def _strip_inline_comment(line: str) -> str:
+    in_quote: str | None = None
+    escaped = False
+    for idx, ch in enumerate(line):
+        if escaped:
+            escaped = False
+            continue
+        if ch == "\\" and in_quote != "'":
+            escaped = True
+            continue
+        if in_quote:
+            if ch == in_quote:
+                in_quote = None
+            continue
+        if ch in {"'", '"'}:
+            in_quote = ch
+            continue
+        if ch == "#" and (idx == 0 or line[idx - 1].isspace()):
+            return line[:idx].rstrip()
+    return line
+
+
 def _strip_shell_comments(script: str) -> str:
     lines: list[str] = []
     for raw_line in script.splitlines():
-        stripped = raw_line.lstrip()
-        if stripped.startswith("#"):
-            continue
-        lines.append(raw_line)
+        cleaned = _strip_inline_comment(raw_line).strip()
+        if cleaned:
+            lines.append(cleaned)
     return "\n".join(lines)
+
+
+def _normalize_context_access(text: str) -> str:
+    dotted = _BRACKET_KEY_RE.sub(lambda m: f".{m.group(1) or m.group(2)}", text.lower())
+    return _DOT_SPACE_RE.sub(".", dotted)
 
 
 def _get_triggers(doc: dict[Any, Any]) -> set[str]:
@@ -316,15 +349,16 @@ def _iter_shell_segments(script: str) -> list[str]:
     return segments
 
 
-def _strip_cmd_prefixes(tokens: list[str]) -> list[str]:
+def _strip_cmd_prefixes(tokens: list[str], *, strip_python_m: bool = True) -> list[str]:
     idx = 0
     while idx < len(tokens):
         tok = tokens[idx]
-        if tok == "env" or _ENV_ASSIGN_RE.match(tok):
+        base = tok.rsplit("/", 1)[-1]
+        if base == "env" or _ENV_ASSIGN_RE.match(tok):
             idx += 1
-        elif tok in {"npx", "uvx"}:
+        elif base in {"npx", "uvx"}:
             idx += 1
-        elif tok in {"python", "python3"} and idx + 1 < len(tokens) and tokens[idx + 1] == "-m":
+        elif strip_python_m and base in {"python", "python3"} and idx + 1 < len(tokens) and tokens[idx + 1] == "-m":
             idx += 2
         else:
             break
@@ -334,7 +368,7 @@ def _strip_cmd_prefixes(tokens: list[str]) -> list[str]:
 def _is_cli_agent_run(step: dict[str, Any]) -> bool:
     for seg in _iter_shell_segments(_safe_text(step.get("run"))):
         rest = _strip_cmd_prefixes(seg.split())
-        if rest and rest[0].lower() in _CLI_AGENT_NAMES:
+        if rest and rest[0].rsplit("/", 1)[-1].lower() in _CLI_AGENT_NAMES:
             return True
     return False
 
@@ -384,11 +418,13 @@ def _has_sensitive_secret(workflow_doc: dict[str, Any], job_doc: dict[str, Any])
             if isinstance(service, dict):
                 _scan_value_secrets(service.get("env"), hits)
                 _scan_value_secrets(service.get("credentials"), hits)
-    for step in job_doc.get("steps") or []:
-        if isinstance(step, dict):
-            _scan_value_secrets(step.get("env"), hits)
-            _scan_value_secrets(step.get("with"), hits)
-            _scan_text_secrets(_safe_text(step.get("run")), hits)
+    raw_steps = job_doc.get("steps")
+    if isinstance(raw_steps, list):
+        for step in raw_steps:
+            if isinstance(step, dict):
+                _scan_value_secrets(step.get("env"), hits)
+                _scan_value_secrets(step.get("with"), hits)
+                _scan_text_secrets(_safe_text(step.get("run")), hits)
     return sorted(hits)
 
 
@@ -523,7 +559,7 @@ def _extract_bash_script(tool: str) -> str | None:
         end = 0
         while end < len(inner) and inner[end] not in {" ", "\t", "\n", ":"}:
             end += 1
-        cmd = inner[:end].lower()
+        cmd = inner[:end].rsplit("/", 1)[-1].lower()
         if cmd in INTERP_WILDCARD_NAMES:
             rest = inner[end:].lstrip(" \t\n:")
             if not rest or rest == "*":
@@ -537,7 +573,7 @@ def _extract_bash_script(tool: str) -> str | None:
             return tokens[idx].removesuffix(":*") if idx < len(tokens) else "*"
     if dm := BASH_DIRECT_SCRIPT_RE.match(tool):
         tok = dm.group(1).removesuffix(":*")
-        if tok.lower() in INTERP_WILDCARD_NAMES:
+        if tok.rsplit("/", 1)[-1].lower() in INTERP_WILDCARD_NAMES:
             return "*"
         if tok.startswith("./") or ("/" in tok and tok.endswith((".py", ".sh"))):
             return tok
@@ -550,7 +586,7 @@ def _is_unrestricted_bash(tool: str) -> bool:
     if not tool.startswith("Bash(") or not tool.endswith(")"):
         return False
     inner = tool[5:-1].strip().lower()
-    if inner.removesuffix(":*") in INTERP_WILDCARD_NAMES:
+    if inner.removesuffix(":*").rsplit("/", 1)[-1] in INTERP_WILDCARD_NAMES:
         return True
     return _extract_bash_script(tool) == "*"
 
@@ -654,7 +690,8 @@ def _downstream_jobs(start_job: str, all_jobs: dict[str, Any]) -> list[tuple[str
         if not isinstance(doc, dict):
             continue
         needs = doc.get("needs")
-        for parent in [needs] if isinstance(needs, str) else list(needs or []):
+        parents = [needs] if isinstance(needs, str) else (needs if isinstance(needs, list) else [])
+        for parent in parents:
             dependents.setdefault(str(parent), []).append(name)
     visited: set[str] = {start_job}
     queue: deque[str] = deque(dependents.get(start_job, ()))
@@ -671,10 +708,80 @@ def _downstream_jobs(start_job: str, all_jobs: dict[str, Any]) -> list[tuple[str
     return out
 
 
+def _tokens_for_segment(seg: str) -> list[str]:
+    try:
+        return shlex.split(seg)
+    except ValueError:
+        return seg.split()
+
+
+def _method_flag_writes(args: list[str], idx: int, short_flag: bool) -> bool:
+    tok = args[idx]
+    low = tok.lower()
+    if (short_flag and tok == "-X") or low in {"--request", "--method"}:
+        return idx + 1 < len(args) and args[idx + 1].upper() in _HTTP_WRITE_METHODS
+    if short_flag and tok.startswith("-X") and tok[2:].upper() in _HTTP_WRITE_METHODS:
+        return True
+    for prefix in ("--request=", "--method="):
+        if low.startswith(prefix):
+            return low.split("=", 1)[1].upper() in _HTTP_WRITE_METHODS
+    return False
+
+
+def _segment_is_mutating_http(seg: str) -> bool:
+    rest = _strip_cmd_prefixes(_tokens_for_segment(seg), strip_python_m=False)
+    if not rest:
+        return False
+    cmd = rest[0].rsplit("/", 1)[-1].lower()
+    args = rest[1:]
+    if cmd == "curl":
+        for idx, tok in enumerate(args):
+            if tok.startswith(("-d", "-F", "-T")) and not tok.startswith("--"):
+                return True
+            if tok.lower().startswith(_CURL_WRITE_LONG) or _method_flag_writes(args, idx, short_flag=True):
+                return True
+    elif cmd == "wget":
+        for idx, tok in enumerate(args):
+            if tok.lower().startswith(_WGET_WRITE_LONG) or _method_flag_writes(args, idx, short_flag=False):
+                return True
+    return False
+
+
 def _is_mutating_run(cleaned_run: str) -> bool:
     if MUTATE_STEP_RE.search(cleaned_run):
         return True
-    return "gh api" in cleaned_run.lower() and bool(GH_API_MUTATE_RE.search(cleaned_run))
+    if "gh api" in cleaned_run.lower() and GH_API_MUTATE_RE.search(cleaned_run):
+        return True
+    return any(_segment_is_mutating_http(seg) for seg in _iter_shell_segments(cleaned_run))
+
+
+def _is_validator_name(raw_name: str, *, require_script: bool) -> bool:
+    base = raw_name.rsplit("/", 1)[-1].lower()
+    has_ext = base.endswith(_SCRIPT_EXTS)
+    if require_script and not has_ext and "/" not in raw_name:
+        return False
+    stem = base.rsplit(".", 1)[0] if has_ext else base
+    return any(part in _VALIDATOR_WORDS for part in re.split(r"[_.-]", stem) if part)
+
+
+def _segment_runs_validator(seg: str) -> bool:
+    rest = _strip_cmd_prefixes(_tokens_for_segment(seg), strip_python_m=False)
+    if not rest:
+        return False
+    cmd_base = rest[0].rsplit("/", 1)[-1].lower()
+    if cmd_base in _NOOP_CMD_NAMES:
+        return False
+    if cmd_base not in INTERP_WILDCARD_NAMES:
+        return _is_validator_name(rest[0], require_script=True)
+    idx = 1
+    while idx < len(rest) and rest[idx].startswith("-"):
+        opt = rest[idx]
+        if opt == "-c":
+            return False
+        if opt == "-m" and idx + 1 < len(rest):
+            return rest[idx + 1].split(".", 1)[0].lower() in _VALIDATOR_MODULES
+        idx += 1
+    return idx < len(rest) and _is_validator_name(rest[idx], require_script=True)
 
 
 def _is_validator_step(step: dict[str, Any], vetted_validators: tuple[str, ...]) -> bool:
@@ -685,16 +792,24 @@ def _is_validator_step(step: dict[str, Any], vetted_validators: tuple[str, ...])
     cleaned_run = _strip_shell_comments(_safe_text(step.get("run")))
     if not cleaned_run or _is_mutating_run(cleaned_run):
         return False
-    for seg in _iter_shell_segments(cleaned_run):
-        tokens = seg.split()
-        if not tokens:
-            continue
-        cmd = tokens[0].rsplit("/", 1)[-1].lower()
-        if cmd in _NOOP_CMD_NAMES:
-            continue
-        if VALIDATOR_STEP_RE.search(seg):
-            return True
-    return False
+    return any(_segment_runs_validator(seg) for seg in _iter_shell_segments(cleaned_run))
+
+
+def _is_unconditional_fail_fast(step: dict[str, Any]) -> bool:
+    coe = step.get("continue-on-error")
+    if coe is not None and coe is not False:
+        return False
+    cond = step.get("if")
+    if cond is None:
+        return True
+    if isinstance(cond, bool):
+        return cond
+    if not isinstance(cond, str):
+        return False
+    stripped = cond.strip()
+    if stripped.startswith("${{") and stripped.endswith("}}"):
+        stripped = stripped[3:-2].strip()
+    return stripped.lower() in {"true", "success()"}
 
 
 def _is_mutating_step(step: dict[str, Any]) -> bool:
@@ -712,10 +827,12 @@ def _audit_write_job(
     vetted_validators: tuple[str, ...] = VETTED_VALIDATOR_ACTIONS,
 ) -> list[Finding]:
     findings: list[Finding] = []
-    d_steps = [s for s in (d_job.get("steps") or []) if isinstance(s, dict)]
+    raw_steps = d_job.get("steps")
+    d_steps = [s for s in raw_steps if isinstance(s, dict)] if isinstance(raw_steps, list) else []
     if not any(
         _safe_text(s.get("uses")).startswith("actions/checkout")
         and _as_dict(s.get("with")).get("persist-credentials") is False
+        and _is_unconditional_fail_fast(s)
         for s in d_steps
     ):
         findings.append(
@@ -730,7 +847,7 @@ def _audit_write_job(
     val_idx: int | None = None
     mut_idx: int | None = None
     for idx, s in enumerate(d_steps):
-        if val_idx is None and _is_validator_step(s, vetted_validators):
+        if val_idx is None and _is_unconditional_fail_fast(s) and _is_validator_step(s, vetted_validators):
             val_idx = idx
         if mut_idx is None and _is_mutating_step(s):
             mut_idx = idx
@@ -756,7 +873,9 @@ def _audit_inline_model(
     secret_hits: list[str],
 ) -> list[Finding]:
     findings: list[Finding] = []
-    for cs in (s for s in (job_doc.get("steps") or []) if isinstance(s, dict)):
+    raw_steps = job_doc.get("steps")
+    iter_steps = [s for s in raw_steps if isinstance(s, dict)] if isinstance(raw_steps, list) else []
+    for cs in iter_steps:
         if (
             _safe_text(cs.get("uses")).startswith("actions/checkout")
             and _as_dict(cs.get("with")).get("persist-credentials") is not False
@@ -805,8 +924,8 @@ def _audit_step_fr3(
     triggers: set[str],
     perms: dict[str, str],
     has_untrusted: bool,
-    u_caches: list[tuple[str, str]],
-    r_caches: list[tuple[str, str]],
+    u_caches: list[tuple[str, str, str]],
+    r_caches: list[tuple[str, str, str]],
 ) -> list[Finding]:
     findings: list[Finding] = []
     run_cmd = _safe_text(step.get("run"))
@@ -823,12 +942,12 @@ def _audit_step_fr3(
             )
         )
     uses = _safe_text(step.get("uses"))
-    ref_str = _safe_text(step_with.get("ref"))
+    ref_norm = _normalize_context_access(_safe_text(step_with.get("ref")))
     head_tokens: tuple[str, ...] = ("github.event.pull_request.head", "refs/pull/", "github.head_ref")
     if "workflow_run" in triggers:
         head_tokens = (*head_tokens, "github.event.workflow_run.head_sha", "github.event.workflow_run.head_branch")
     if (triggers & HEAD_CHECKOUT_TRIGGERS) and (
-        (uses.startswith("actions/checkout") and any(tok in ref_str for tok in head_tokens))
+        (uses.startswith("actions/checkout") and any(tok in ref_norm for tok in head_tokens))
         or (run_cmd and RUN_PR_CHECKOUT_RE.search(_strip_shell_comments(run_cmd)))
     ):
         findings.append(
@@ -841,7 +960,7 @@ def _audit_step_fr3(
         target = r_caches if is_rel else (u_caches if has_untrusted else None)
         if target is not None:
             if isinstance(step_with.get("key"), str):
-                target.append((job_name, _normalize_cache_key(step_with["key"])))
+                target.append((wf_name, job_name, _normalize_cache_key(step_with["key"])))
             restore_raw = step_with.get("restore-keys")
             restore_lines = (
                 restore_raw.splitlines()
@@ -850,7 +969,7 @@ def _audit_step_fr3(
             )
             for line in restore_lines:
                 if line.strip():
-                    target.append((job_name, _normalize_cache_key(line)))
+                    target.append((wf_name, job_name, _normalize_cache_key(line)))
     return findings
 
 
@@ -908,28 +1027,67 @@ def _audit_job_agent(
     return findings
 
 
+def _validate_job_collections(wf_name: str, job_name: str, job_doc: dict[str, Any]) -> list[str]:
+    errs: list[str] = []
+    if "steps" in job_doc and job_doc["steps"] is not None and not isinstance(job_doc["steps"], list):
+        errs.append(f"Malformed workflow {wf_name} job '{job_name}': 'steps' must be a list")
+    if "needs" in job_doc and job_doc["needs"] is not None and not isinstance(job_doc["needs"], (str, list)):
+        errs.append(f"Malformed workflow {wf_name} job '{job_name}': 'needs' must be a string or list")
+    return errs
+
+
+def _compare_caches(u_caches: list[tuple[str, str, str]], r_caches: list[tuple[str, str, str]]) -> list[Finding]:
+    findings: list[Finding] = []
+    seen: set[tuple[str, str, str, str, str]] = set()
+    for u_wf, u_job, u_pre in u_caches:
+        for r_wf, r_job, r_pre in r_caches:
+            if u_pre and r_pre and (u_pre.startswith(r_pre) or r_pre.startswith(u_pre)):
+                key = (u_wf, u_job, r_wf, r_job, r_pre)
+                if key in seen:
+                    continue
+                seen.add(key)
+                findings.append(
+                    Finding(
+                        r_wf,
+                        r_job,
+                        "shared-untrusted-cache",
+                        "error",
+                        f"Shared cache prefix '{r_pre}' ({u_wf}:{u_job} -> {r_wf}:{r_job})",
+                    )
+                )
+    return findings
+
+
 def _audit_single(
     wf_path: Path,
     patterns: tuple[str, ...],
     vetted_validators: tuple[str, ...],
-) -> tuple[list[Finding], list[str]]:
+) -> tuple[list[Finding], list[str], list[tuple[str, str, str]], list[tuple[str, str, str]]]:
     wf_name = wf_path.name
     try:
         doc = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
     except (OSError, yaml.YAMLError) as exc:
-        return [], [f"Failed to parse workflow {wf_name}: {exc}"]
+        return [], [f"Failed to parse workflow {wf_name}: {exc}"], [], []
     if not isinstance(doc, dict):
-        return [], [f"Workflow {wf_name} root must be a YAML mapping"]
+        return [], [f"Workflow {wf_name} root must be a YAML mapping"], [], []
     jobs = doc.get("jobs")
     if not isinstance(jobs, dict):
-        return [], []
+        return [], [], [], []
     triggers = _get_triggers(doc)
     has_untrusted = bool(triggers & UNTRUSTED_TRIGGERS)
     findings: list[Finding] = []
-    u_caches: list[tuple[str, str]] = []
-    r_caches: list[tuple[str, str]] = []
+    errors: list[str] = []
+    u_caches: list[tuple[str, str, str]] = []
+    r_caches: list[tuple[str, str, str]] = []
+    bad_jobs: set[str] = set()
     for job_name, job_doc in jobs.items():
-        if not isinstance(job_doc, dict):
+        if isinstance(job_doc, dict):
+            job_errs = _validate_job_collections(wf_name, str(job_name), job_doc)
+            if job_errs:
+                errors.extend(job_errs)
+                bad_jobs.add(str(job_name))
+    for job_name, job_doc in jobs.items():
+        if not isinstance(job_doc, dict) or str(job_name) in bad_jobs:
             continue
         perms = compute_effective_permissions(doc, job_doc)
         secret_hits = _has_sensitive_secret(doc, job_doc)
@@ -945,19 +1103,7 @@ def _audit_single(
             findings.extend(
                 _audit_step_fr3(wf_name, job_name, step, triggers, perms, has_untrusted, u_caches, r_caches)
             )
-    for u_job, u_pre in u_caches:
-        for r_job, r_pre in r_caches:
-            if u_pre and r_pre and (u_pre.startswith(r_pre) or r_pre.startswith(u_pre)):
-                findings.append(
-                    Finding(
-                        wf_name,
-                        r_job,
-                        "shared-untrusted-cache",
-                        "error",
-                        f"Shared cache prefix '{r_pre}' ({u_job} -> {r_job})",
-                    )
-                )
-    return findings, []
+    return findings, errors, u_caches, r_caches
 
 
 def _waiver_matches_path(waiver_wf: str, finding_wf: str, finding_rel: str) -> bool:
@@ -1005,9 +1151,14 @@ def audit_workflows(
     files = sorted(p for p in workflows_dir.iterdir() if p.is_file() and p.suffix in {".yml", ".yaml"})
     findings: list[Finding] = []
     relpaths: dict[str, str] = {}
+    all_u_caches: list[tuple[str, str, str]] = []
+    all_r_caches: list[tuple[str, str, str]] = []
     for wf in files:
         relpaths[wf.name] = posixpath.normpath(f"{workflows_dir.name}/{wf.name}")
-        f_list, f_errs = _audit_single(wf, agent_patterns, vetted_validators)
+        f_list, f_errs, u_caches, r_caches = _audit_single(wf, agent_patterns, vetted_validators)
         findings.extend(f_list)
         errors.extend(f_errs)
+        all_u_caches.extend(u_caches)
+        all_r_caches.extend(r_caches)
+    findings.extend(_compare_caches(all_u_caches, all_r_caches))
     return AuditResult(len(files), _apply_waivers(findings, waivers, relpaths), errors)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import threading
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -56,7 +57,10 @@ RULES: tuple[tuple[str, int, re.Pattern[str]], ...] = (
     (
         "role_system_tag",
         60,
-        re.compile(r"<(?:/\s*)?(?:untrusted|system|instructions|assistant|developer|tool_result)\b", re.IGNORECASE),
+        re.compile(
+            r"<(?:/\s*)?(?:untrusted(?:_[A-Za-z0-9_]*)?|(?:system|instructions|assistant|developer|tool_result))(?![A-Za-z0-9_-])",
+            re.IGNORECASE,
+        ),
     ),
     (
         "role_bypass_checks",
@@ -220,7 +224,13 @@ def apply_classifier(
     classifier: Classifier | None = None,
     env: Mapping[str, str] | None = None,
 ) -> ScanResult:
-    """Optionally invoke Layer 4 classifier only when enabled and verdict is ambiguous."""
+    """Optionally invoke Layer 4 classifier only when enabled and verdict is ambiguous.
+
+    Enforces `config.timeout_seconds` using a daemon worker thread so expiry raises
+    `FirewallError("classifier_timeout", ...)` promptly without blocking on teardown.
+    Any late result from an overdue callback is written to a discarded local list and ignored;
+    outstanding work terminates with the process.
+    """
     validated = validate_scan_result(result)
     if not config.enabled or validated.verdict != "ambiguous":
         return validated
@@ -232,12 +242,27 @@ def apply_classifier(
         )
     if classifier is None:
         raise FirewallError("classifier_unavailable", "Layer 4 enabled but no classifier implementation configured")
-    try:
-        raw_verdict = classifier.classify(text, validated.rule_ids, config.timeout_seconds)
-    except TimeoutError as exc:
-        raise FirewallError("classifier_timeout", "Layer 4 classifier timed out") from exc
-    except Exception as exc:
-        raise FirewallError("classifier_error", f"Layer 4 classifier failed: {type(exc).__name__}") from exc
+    done = threading.Event()
+    outcome: list[tuple[str, Any]] = []
+
+    def _run() -> None:
+        try:
+            outcome.append(("ok", classifier.classify(text, list(validated.rule_ids), config.timeout_seconds)))
+        except Exception as exc:
+            outcome.append(("err", exc))
+        finally:
+            done.set()
+
+    worker = threading.Thread(target=_run, daemon=True, name="af-layer4-classifier")
+    worker.start()
+    if not done.wait(timeout=max(0.0, config.timeout_seconds)):
+        raise FirewallError("classifier_timeout", "Layer 4 classifier timed out")
+    status, value = outcome[0]
+    if status == "err":
+        if isinstance(value, TimeoutError):
+            raise FirewallError("classifier_timeout", "Layer 4 classifier timed out") from value
+        raise FirewallError("classifier_error", f"Layer 4 classifier failed: {type(value).__name__}") from value
+    raw_verdict = value
     if raw_verdict not in ALLOWED_VERDICTS:
         raise FirewallError("invalid_schema", f"Layer 4 returned invalid verdict: {raw_verdict!r}")
     return validate_scan_result(

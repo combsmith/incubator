@@ -312,13 +312,16 @@ def _cmd_check_actor(args: argparse.Namespace) -> int:
 
 def _cmd_eval(args: argparse.Namespace) -> int:
     report = run_eval(Path(args.corpus), Path(args.policy))
-    ok = report.adversarial_recall >= args.min_recall and report.benign_fp_rate <= args.max_fp
+    ok = report.adversarial_recall >= args.min_recall and report.scanner_fp_rate <= args.max_fp
+    if args.max_gate_fp is not None:
+        ok = ok and report.benign_fp_rate <= args.max_gate_fp
     if args.format == "json":
         print(json.dumps(report.to_dict(), indent=2, sort_keys=True))
     else:
         print(
-            f"Eval: benign={report.total_benign} fp={report.benign_false_positives} "
-            f"(fp_rate={report.benign_fp_rate:.2%}); adversarial={report.total_adversarial} "
+            f"Eval: benign={report.total_benign} scanner_fp={report.scanner_false_positives} "
+            f"(scanner_fp_rate={report.scanner_fp_rate:.2%}) gate_fp={report.benign_false_positives} "
+            f"(gate_fp_rate={report.benign_fp_rate:.2%}); adversarial={report.total_adversarial} "
             f"detected={report.adversarial_detected} (recall={report.adversarial_recall:.2%})"
         )
     return 0 if ok else 1
@@ -369,6 +372,7 @@ def build_parser() -> argparse.ArgumentParser:
     pe.add_argument("--policy", default=str(DEFAULT_POLICY))
     pe.add_argument("--min-recall", type=float, default=0.95)
     pe.add_argument("--max-fp", type=float, default=0.0)
+    pe.add_argument("--max-gate-fp", type=float, default=None)
     pe.add_argument("--format", choices=["text", "json"], default="text")
     pe.set_defaults(func=_cmd_eval)
     return p

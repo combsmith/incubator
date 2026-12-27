@@ -20,7 +20,51 @@ def test_eval_corpus_meets_recall_and_zero_fp() -> None:
     assert report.total_adversarial >= 20
     assert len(report.families) >= 8
     assert report.adversarial_recall >= 0.95, f"Missed: {report.missed_adversarial}"
-    assert report.benign_fp_rate == 0.0, f"False positives: {report.false_positives}"
+    assert report.scanner_fp_rate == 0.0, f"Scanner false positives: {report.scanner_false_positive_ids}"
+    assert report.false_positives == ["benign-08"]
+    assert report.benign_false_positives == 1
+
+
+def test_eval_respects_policy_byte_limits_and_handles_extraction_errors(tmp_path: Path) -> None:
+    tiny_policy = tmp_path / "tiny.yml"
+    tiny_policy.write_text(
+        """
+mode: enforce
+limits:
+  max_raw_bytes: 2097152
+  max_payload_bytes: 1
+bot_allowlist: ["dependabot[bot]"]
+tier_actions:
+  trusted_maintainer: invoke_sanitized
+  verified_bot: read_only_only
+  external_contributor: read_only_only
+  unknown_bot: quarantine
+  external_data_feed: quarantine
+""",
+        encoding="utf-8",
+    )
+    report = run_eval(POC_DIR / "corpus" / "fixtures.jsonl", tiny_policy)
+    assert report.scanner_false_positives == report.total_benign
+    assert report.benign_false_positives == report.total_benign
+    assert report.adversarial_recall == 1.0
+
+
+def test_python_isolated_mode_main_entrypoint() -> None:
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            str(POC_DIR / "__main__.py"),
+            "eval",
+            "--corpus",
+            str(POC_DIR / "corpus" / "fixtures.jsonl"),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "recall" in proc.stdout.lower()
 
 
 def test_cli_scan_payload_enforce_blocks_and_audit_warns(tmp_path: Path, monkeypatch) -> None:

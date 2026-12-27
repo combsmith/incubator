@@ -52,7 +52,8 @@ EVENT_SPECS: dict[str, tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]]
 SUPPORTED_EVENTS = frozenset({*EVENT_SPECS, "workflow_run", "check_suite"})
 OWNER_REPO_RE = re.compile(r"^(?!\.{1,2}$)[A-Za-z0-9._-]+$")
 TAG_DELIMITER_RE = re.compile(
-    r"<(?:/\s*)?(?:untrusted|system|instructions|assistant|developer|tool_result)", re.IGNORECASE
+    r"<(?:/\s*)?(?:untrusted(?:_[A-Za-z0-9_]*)?|(?:system|instructions|assistant|developer|tool_result))(?![A-Za-z0-9_-])",
+    re.IGNORECASE,
 )
 _ROLE_FENCE_WORDS = frozenset({"system", "assistant", "instructions", "developer"})
 MAX_COMMENT_PASSES = 16
@@ -122,6 +123,20 @@ def sha256_hex(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _read_stream_capped(stream: BinaryIO, max_bytes: int) -> bytes:
+    """Accumulate bounded reads until EOF or max_bytes + 1 bytes are collected."""
+    chunks: list[bytes] = []
+    total = 0
+    limit = max_bytes + 1
+    while total < limit:
+        chunk = stream.read(limit - total)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        total += len(chunk)
+    return b"".join(chunks)
+
+
 def read_bytes_capped(source: Path | BinaryIO, max_bytes: int = DEFAULT_MAX_RAW_BYTES) -> bytes:
     """Read raw input enforcing a strict pre-parse cap; oversized inputs fail closed without truncation."""
     if max_bytes <= 0:
@@ -130,9 +145,9 @@ def read_bytes_capped(source: Path | BinaryIO, max_bytes: int = DEFAULT_MAX_RAW_
         if source.stat().st_size > max_bytes:
             raise FirewallError("oversized_raw", f"Raw input exceeds {max_bytes} bytes")
         with source.open("rb") as fh:
-            data = fh.read(max_bytes + 1)
+            data = _read_stream_capped(fh, max_bytes)
     else:
-        data = source.read(max_bytes + 1)
+        data = _read_stream_capped(source, max_bytes)
     if len(data) > max_bytes:
         raise FirewallError("oversized_raw", f"Raw input exceeds {max_bytes} bytes")
     return data

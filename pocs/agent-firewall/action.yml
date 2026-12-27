@@ -35,15 +35,15 @@ inputs:
     required: false
     default: .github/workflows
   waivers_path:
-    description: "External expiring waivers YAML for audit-workflows."
+    description: "External expiring waivers YAML for audit-workflows (CI gates should load this from the trusted base branch)."
     required: false
     default: .github/agent-firewall-waivers.yml
   sanitized_path:
-    description: "Output path for nonce-enveloped sanitized payload text (not written on skip or enforce quarantine)."
+    description: "Output path for nonce-enveloped sanitized payload text (use distinct paths if running multiple scans per job; not written on skip or enforce quarantine)."
     required: false
     default: agent-firewall-sanitized.txt
   report_path:
-    description: "Output path for secret-safe JSON report/quarantine record."
+    description: "Output path for secret-safe JSON report/quarantine record (use distinct paths if running multiple scans per job)."
     required: false
     default: agent-firewall-report.json
   actor:
@@ -95,14 +95,14 @@ runs:
         AF_ACTOR_TYPE: ${{ inputs.actor_type }}
       run: |
         set -euo pipefail
-        if ! python3 -c "import yaml" >/dev/null 2>&1; then
+        if ! python3 -I -c "import yaml" >/dev/null 2>&1; then
           retry() {
             "$@" && return 0
             echo "::warning::'$*' failed — retrying once in 15s"
             sleep 15
             "$@"
           }
-          retry python3 -m pip install -q --only-binary :all: --require-hashes -r "${AF_ACTION_PATH}/requirements.txt"
+          retry python3 -I -m pip install -q --only-binary :all: --require-hashes -r "${AF_ACTION_PATH}/requirements.txt"
         fi
         POLICY="${AF_POLICY_PATH:-${AF_ACTION_PATH}/policy.default.yml}"
         MODE_ARGS=()
@@ -111,7 +111,7 @@ runs:
         fi
         case "${AF_COMMAND}" in
           audit-workflows)
-            python3 "${AF_ACTION_PATH}" audit-workflows \
+            python3 -I "${AF_ACTION_PATH}/__main__.py" audit-workflows \
               --workflows-dir "${AF_WORKFLOWS_DIR}" \
               --waivers "${AF_WAIVERS_PATH}"
             ;;
@@ -131,10 +131,10 @@ runs:
                 ARGS+=(--event-name "${AF_EVENT_NAME}")
               fi
             fi
-            python3 "${AF_ACTION_PATH}" "${ARGS[@]}"
+            python3 -I "${AF_ACTION_PATH}/__main__.py" "${ARGS[@]}"
             ;;
           check-actor)
-            python3 "${AF_ACTION_PATH}" check-actor \
+            python3 -I "${AF_ACTION_PATH}/__main__.py" check-actor \
               --actor "${AF_ACTOR:-${GITHUB_ACTOR:-}}" \
               --actor-type "${AF_ACTOR_TYPE}" \
               --policy "${POLICY}" \
@@ -142,7 +142,7 @@ runs:
               --report-path "${AF_REPORT_PATH}"
             ;;
           eval)
-            python3 "${AF_ACTION_PATH}" eval \
+            python3 -I "${AF_ACTION_PATH}/__main__.py" eval \
               --corpus "${AF_ACTION_PATH}/corpus/fixtures.jsonl" \
               --policy "${POLICY}"
             ;;
