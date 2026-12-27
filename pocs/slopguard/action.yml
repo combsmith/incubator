@@ -1,0 +1,137 @@
+name: "SlopGuard Dependency & Resource Gate"
+description: "Verify added dependencies, GitHub Actions uses: refs, and HalluSquatting install URLs with zero required secrets."
+inputs:
+  base:
+    description: "Base git ref for diff scanning (required unless full=true)."
+    required: false
+    default: ""
+  head:
+    description: "Head git ref for diff scanning (required unless full=true)."
+    required: false
+    default: ""
+  full:
+    description: "Scan full manifests/workflows/docs instead of a diff ('true' or 'false')."
+    required: false
+    default: "false"
+  policy:
+    description: "Optional path to .slopguard.yml."
+    required: false
+    default: ""
+  cache_dir:
+    description: "Optional directory for positive-only HTTP disk cache."
+    required: false
+    default: ""
+  fail_on_registry_error:
+    description: "Exit 3 when unverified registry errors occur without hard blocks ('true' or 'false')."
+    required: false
+    default: "false"
+  sarif_file:
+    description: "Optional output path for SARIF v2.1.0 report."
+    required: false
+    default: "slopguard.sarif"
+  json_file:
+    description: "Optional output path for JSON report."
+    required: false
+    default: "slopguard.json"
+  markdown_file:
+    description: "Optional output path for Markdown report."
+    required: false
+    default: "slopguard.md"
+  working_directory:
+    description: "Repository root directory to scan."
+    required: false
+    default: "."
+  github_token:
+    description: "Optional caller-supplied GITHUB_TOKEN solely for higher GitHub API rate limits."
+    required: false
+    default: ""
+outputs:
+  exit_code:
+    description: "SlopGuard exit code (0 clean/warn, 1 error, 2 hard block, 3 unverified outage)."
+    value: ${{ steps.scan.outputs.exit_code }}
+  sarif_file:
+    description: "Path to generated SARIF v2.1.0 report."
+    value: ${{ inputs.sarif_file }}
+  json_file:
+    description: "Path to generated JSON report."
+    value: ${{ inputs.json_file }}
+  markdown_file:
+    description: "Path to generated Markdown report."
+    value: ${{ inputs.markdown_file }}
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+      with:
+        python-version: "3.11"
+    - name: Install PyYAML (hash-pinned, wheels only)
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      env:
+        SLOPGUARD_DIR: ${{ github.action_path }}
+      run: |
+        deps_dir="${RUNNER_TEMP:-/tmp}/slopguard-deps"
+        rm -rf "$deps_dir"
+        mkdir -p "$deps_dir"
+        retry() {
+          "$@" && return 0
+          echo "::warning::'$*' failed (momentary network blip) — retrying once in 15s"
+          sleep 15
+          "$@"
+        }
+        retry python3 -I -m pip install -q --only-binary :all: --require-hashes --target "$deps_dir" -r "${SLOPGUARD_DIR}/requirements.txt"
+    - name: Run SlopGuard
+      id: scan
+      shell: bash
+      env:
+        SLOPGUARD_DIR: ${{ github.action_path }}
+        INPUT_BASE: ${{ inputs.base }}
+        INPUT_HEAD: ${{ inputs.head }}
+        INPUT_FULL: ${{ inputs.full }}
+        INPUT_POLICY: ${{ inputs.policy }}
+        INPUT_CACHE_DIR: ${{ inputs.cache_dir }}
+        INPUT_FAIL_ON_REGISTRY_ERROR: ${{ inputs.fail_on_registry_error }}
+        INPUT_SARIF_FILE: ${{ inputs.sarif_file }}
+        INPUT_JSON_FILE: ${{ inputs.json_file }}
+        INPUT_MARKDOWN_FILE: ${{ inputs.markdown_file }}
+        INPUT_WORKDIR: ${{ inputs.working_directory }}
+        GITHUB_TOKEN: ${{ inputs.github_token }}
+      run: |
+        set +e
+        md_target="$INPUT_MARKDOWN_FILE"
+        md_temp=""
+        if [ -z "$md_target" ]; then
+          md_temp=$(mktemp)
+          md_target="$md_temp"
+          trap 'rm -f "$md_temp"' EXIT
+        fi
+        args=(--repo-root "$INPUT_WORKDIR" --format markdown --annotations)
+        if [ "$INPUT_FULL" = "true" ]; then
+          args+=(--full)
+        else
+          args+=(--base "$INPUT_BASE" --head "$INPUT_HEAD")
+        fi
+        if [ -n "$INPUT_POLICY" ]; then
+          args+=(--policy "$INPUT_POLICY")
+        fi
+        if [ -n "$INPUT_CACHE_DIR" ]; then
+          args+=(--cache-dir "$INPUT_CACHE_DIR")
+        fi
+        if [ "$INPUT_FAIL_ON_REGISTRY_ERROR" = "true" ]; then
+          args+=(--fail-on-registry-error)
+        fi
+        if [ -n "$INPUT_SARIF_FILE" ]; then
+          args+=(--sarif-out "$INPUT_SARIF_FILE")
+        fi
+        if [ -n "$INPUT_JSON_FILE" ]; then
+          args+=(--json-out "$INPUT_JSON_FILE")
+        fi
+        args+=(--markdown-out "$md_target")
+        SLOPGUARD_DEPS_DIR="${RUNNER_TEMP:-/tmp}/slopguard-deps" python3 -I "${SLOPGUARD_DIR}/__main__.py" "${args[@]}"
+        rc=$?
+        echo "exit_code=${rc}" >> "$GITHUB_OUTPUT"
+        if [ "$rc" -ne 1 ] && [ -n "$GITHUB_STEP_SUMMARY" ] && [ -f "$md_target" ] && [ ! -L "$md_target" ]; then
+          cat "$md_target" >> "$GITHUB_STEP_SUMMARY"
+        fi
+        exit "$rc"
