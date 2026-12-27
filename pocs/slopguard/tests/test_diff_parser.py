@@ -484,3 +484,127 @@ def test_codeant_pyproject_meta_arrays_and_pkgjson_closing_line() -> None:
     )
     got = [(d.ecosystem, d.name, d.version) for d in extract_from_diff(pkg_diff)]
     assert got == [("npm", "lodash", "^4.17.21"), ("npm", "vitest", "^2.0.0")]
+
+
+def test_cycle3_comments_bom_parse_failure_lf_build_system_and_spellings(tmp_path: Path) -> None:
+    # Major #2: trailing # comments must not trigger path/git/workspace skips (all 3 forms in context mode).
+    c_kv_file = '[dependencies]\nghost-crate = "1.0" # path = "../ghost"\n'
+    c_kv_diff = 'diff --git a/Cargo.toml b/Cargo.toml\n+++ b/Cargo.toml\n@@ -1,0 +2,1 @@\n+ghost-crate = "1.0" # path = "../ghost"\n'
+    assert [(d.ecosystem, d.name) for d in extract_from_diff(c_kv_diff, file_reader=lambda _p: c_kv_file)] == [
+        ("cargo", "ghost-crate")
+    ]
+
+    p_kv_file = '[tool.poetry.dependencies]\npython = "^3.11"\nghost-py = "^1.0" # git = "https://github.com/o/r"\n'
+    p_kv_diff = (
+        "diff --git a/pyproject.toml b/pyproject.toml\n+++ b/pyproject.toml\n@@ -1,0 +3,1 @@\n"
+        '+ghost-py = "^1.0" # git = "https://github.com/o/r"\n'
+    )
+    assert [(d.ecosystem, d.name) for d in extract_from_diff(p_kv_diff, file_reader=lambda _p: p_kv_file)] == [
+        ("pip", "ghost-py")
+    ]
+
+    c_sub_file = '[dependencies.ghost-sub]\nversion = "0.1"\n# path = "../ghost"\n'
+    c_sub_diff = (
+        "diff --git a/Cargo.toml b/Cargo.toml\n+++ b/Cargo.toml\n@@ -1,0 +1,3 @@\n"
+        "+[dependencies.ghost-sub]\n"
+        '+version = "0.1"\n'
+        '+# path = "../ghost"\n'
+    )
+    assert [(d.ecosystem, d.name) for d in extract_from_diff(c_sub_diff, file_reader=lambda _p: c_sub_file)] == [
+        ("cargo", "ghost-sub")
+    ]
+
+    # Major #3: UTF-8 BOM and malformed manifest parse failure must not drop dependencies.
+    bom_pkg = '\ufeff{\n  "dependencies": {\n    "bom-dep": "^1.0.0"\n  }\n}\n'
+    bom_diff = (
+        'diff --git a/package.json b/package.json\n+++ b/package.json\n@@ -1,0 +3,1 @@\n+    "bom-dep": "^1.0.0"\n'
+    )
+    assert [(d.ecosystem, d.name) for d in extract_from_diff(bom_diff, file_reader=lambda _p: bom_pkg)] == [
+        ("npm", "bom-dep")
+    ]
+    bom_dir = tmp_path / "bom_repo"
+    bom_dir.mkdir()
+    (bom_dir / "package.json").write_text(bom_pkg, encoding="utf-8")
+    assert {(d.ecosystem, d.name) for d in extract_from_directory(bom_dir)} == {("npm", "bom-dep")}
+
+    bad_pkg = '{\n  "dependencies": {\n    "surviving-npm": "^1.0.0",\n  }\n'
+    bad_pkg_diff = 'diff --git a/package.json b/package.json\n+++ b/package.json\n@@ -1,0 +3,1 @@\n+    "surviving-npm": "^1.0.0",\n'
+    assert [(d.ecosystem, d.name) for d in extract_from_diff(bad_pkg_diff, file_reader=lambda _p: bad_pkg)] == [
+        ("npm", "surviving-npm")
+    ]
+
+    bad_py = '<<<<<<< HEAD\n[project]\ndependencies = [\n  "surviving-py>=1.0",\n]\n'
+    bad_py_diff = (
+        'diff --git a/pyproject.toml b/pyproject.toml\n+++ b/pyproject.toml\n@@ -1,0 +4,1 @@\n+  "surviving-py>=1.0",\n'
+    )
+    assert [(d.ecosystem, d.name) for d in extract_from_diff(bad_py_diff, file_reader=lambda _p: bad_py)] == [
+        ("pip", "surviving-py")
+    ]
+
+    bad_cargo = '<<<<<<< HEAD\n[dependencies]\nsurviving-rs = "1.0"\n'
+    bad_cargo_diff = 'diff --git a/Cargo.toml b/Cargo.toml\n+++ b/Cargo.toml\n@@ -1,0 +3,1 @@\n+surviving-rs = "1.0"\n'
+    assert [(d.ecosystem, d.name) for d in extract_from_diff(bad_cargo_diff, file_reader=lambda _p: bad_cargo)] == [
+        ("cargo", "surviving-rs")
+    ]
+
+    # Major #4: U+2028 / U+0085 inside comments or JSON strings must not shift section maps.
+    py_ls = '# comment \u2028\u0085 here\n[project]\ndependencies = [\n  "ls-py>=1.0",\n]\n'
+    py_ls_diff = (
+        'diff --git a/pyproject.toml b/pyproject.toml\n+++ b/pyproject.toml\n@@ -1,0 +4,1 @@\n+  "ls-py>=1.0",\n'
+    )
+    assert [(d.ecosystem, d.name) for d in extract_from_diff(py_ls_diff, file_reader=lambda _p: py_ls)] == [
+        ("pip", "ls-py")
+    ]
+
+    pkg_ls = '{\n  "description": "a\u2028b\u0085c",\n  "dependencies": {\n    "ls-npm": "^1.0.0"\n  }\n}\n'
+    pkg_ls_diff = (
+        'diff --git a/package.json b/package.json\n+++ b/package.json\n@@ -1,0 +4,1 @@\n+    "ls-npm": "^1.0.0"\n'
+    )
+    assert [(d.ecosystem, d.name) for d in extract_from_diff(pkg_ls_diff, file_reader=lambda _p: pkg_ls)] == [
+        ("npm", "ls-npm")
+    ]
+    ls_dir = tmp_path / "ls_repo"
+    ls_dir.mkdir()
+    (ls_dir / "package.json").write_text(pkg_ls, encoding="utf-8")
+    assert {(d.ecosystem, d.name) for d in extract_from_directory(ls_dir)} == {("npm", "ls-npm")}
+
+    go_ls = "module example.test/app\n// \u2028\u0085\nrequire (\n  example.invalid/ls-go v1.0.0\n)\n"
+    go_ls_diff = "diff --git a/go.mod b/go.mod\n+++ b/go.mod\n@@ -1,0 +4,1 @@\n+  example.invalid/ls-go v1.0.0\n"
+    assert [(d.ecosystem, d.name) for d in extract_from_diff(go_ls_diff, file_reader=lambda _p: go_ls)] == [
+        ("go", "example.invalid/ls-go")
+    ]
+
+    # Minor #4: [build-system] requires in context mode.
+    bs_file = '[build-system]\nrequires = [\n  "phantom-build>=1.0",\n]\nbuild-backend = "hatchling.build"\n'
+    bs_diff = 'diff --git a/pyproject.toml b/pyproject.toml\n+++ b/pyproject.toml\n@@ -1,0 +3,1 @@\n+  "phantom-build>=1.0",\n'
+    assert [(d.ecosystem, d.name) for d in extract_from_diff(bs_diff, file_reader=lambda _p: bs_file)] == [
+        ("pip", "phantom-build")
+    ]
+
+    # Minor #5: quoted/dotted Cargo keys, JSON unicode escapes, flow-style workflow steps.
+    sp_diff = (
+        "diff --git a/Cargo.toml b/Cargo.toml\n+++ b/Cargo.toml\n@@ -1,0 +1,6 @@\n"
+        "+[dependencies]\n"
+        '+"quoted-crate" = "1.0"\n'
+        '+dotted-crate.version = "1.0"\n'
+        '+local-dotted.path = "../local"\n'
+        '+[dependencies."sub-quoted"]\n'
+        '+version = "0.2"\n'
+        "diff --git a/package.json b/package.json\n+++ b/package.json\n@@ -1,0 +1,3 @@\n"
+        '+  "dependencies": {\n'
+        '+    "\\u0067host-esc": "^1.0.0"\n'
+        "+  }\n"
+        "diff --git a/.github/workflows/flow.yml b/.github/workflows/flow.yml\n+++ b/.github/workflows/flow.yml\n@@ -1,0 +1,2 @@\n"
+        "+  - {name: run, uses: acme/flow-act@v1}\n"
+        "+  - {uses: acme/flow2@v2}\n"
+    )
+    sp_got = {(d.ecosystem, d.name) for d in extract_from_diff(sp_diff)}
+    assert {
+        ("cargo", "quoted-crate"),
+        ("cargo", "dotted-crate"),
+        ("cargo", "sub-quoted"),
+        ("npm", "ghost-esc"),
+        ("github_actions", "acme/flow-act"),
+        ("github_actions", "acme/flow2"),
+    } <= sp_got
+    assert ("cargo", "local-dotted") not in sp_got

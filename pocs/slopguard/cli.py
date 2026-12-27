@@ -60,7 +60,7 @@ def _git_diff(repo_root: Path, base: str, head: str) -> str:
     if git_bin is None:
         raise ValueError("git not found on PATH")
     proc = subprocess.run(
-        [git_bin, "diff", "--no-ext-diff", "--text", "--unified=0", f"{base}...{head}", "--"],
+        [git_bin, "diff", "--no-ext-diff", "--no-renames", "--text", "--unified=0", f"{base}...{head}", "--"],
         cwd=str(root),
         check=False,
         capture_output=True,
@@ -106,12 +106,32 @@ def _read_repo_file(repo_root: Path, rel: str) -> str | None:
         return None
 
 
-def _write(path: Path, text: str) -> None:
-    if "\x00" in str(path) or path.is_dir():
-        raise OSError(f"invalid output path: {path}")
-    path = Path(os.path.realpath(path))
+def _write(path: Path, text: str, repo_root: Path | None = None) -> None:
+    if "\x00" in str(path) or path.is_symlink() or path.is_dir():
+        raise OSError(f"invalid or symlinked output path: {path}")
+    if repo_root is not None:
+        root_abs = Path(os.path.abspath(repo_root))
+        target_abs = Path(os.path.abspath(path))
+        try:
+            rel = target_abs.relative_to(root_abs)
+        except ValueError:
+            rel = None
+        if rel is not None:
+            cur = root_abs
+            for part in rel.parts:
+                cur = cur / part
+                if cur.is_symlink():
+                    raise OSError(f"refusing to write through symlink: {path}")
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags, 0o644)
+    try:
+        fh = os.fdopen(fd, "w", encoding="utf-8")
+    except Exception:
+        os.close(fd)
+        raise
+    with fh:
+        fh.write(text)
 
 
 def _run_cli(
@@ -183,7 +203,7 @@ def _run_cli(
     primary = render[args.format](report)
     try:
         if args.output:
-            _write(args.output, primary)
+            _write(args.output, primary, repo_root=args.repo_root)
         else:
             out_s.write(primary)
         for opt, fn in (
@@ -192,7 +212,7 @@ def _run_cli(
             (args.markdown_out, format_markdown),
         ):
             if opt:
-                _write(opt, fn(report))
+                _write(opt, fn(report), repo_root=args.repo_root)
     except OSError as exc:
         err_s.write(f"slopguard: failed to write output: {exc}\n")
         return 1

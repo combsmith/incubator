@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 import yaml
@@ -199,6 +200,12 @@ def test_action_yml_security_and_hygiene() -> None:
     assert "--require-hashes" in raw and "mktemp" in raw
     assert "${SLOPGUARD_DIR}/requirements.txt" in raw
     assert "requirements-ci.txt" not in raw
+    assert "python3 -I -m pip install" in raw
+    assert "--target" in raw and "SLOPGUARD_DEPS_DIR" in raw
+    assert 'python3 -I "${SLOPGUARD_DIR}/__main__.py"' in raw
+    assert '[ ! -L "$md_target" ]' in raw and 'rm -f "$md_target"' not in raw
+    install_step = next(s for s in data["runs"]["steps"] if "pip install" in s.get("run", ""))
+    assert install_step.get("working-directory") == "${{ github.action_path }}"
     req_path = Path(__file__).resolve().parent.parent / "requirements.txt"
     assert req_path.is_file()
     req_text = req_path.read_text(encoding="utf-8")
@@ -210,3 +217,71 @@ def test_action_yml_security_and_hygiene() -> None:
             assert len(ref) == 40 and all(c in "0123456789abcdef" for c in ref)
         if "run" in step:
             assert "${{ inputs." not in step["run"]
+
+
+def test_main_isolated_mode_blocks_repo_shadow_module(tmp_path: Path) -> None:
+    (tmp_path / "json.py").write_text('raise RuntimeError("untrusted shadow module")\n', encoding="utf-8")
+    entry = Path(__file__).resolve().parent.parent / "__main__.py"
+    proc = subprocess.run(
+        [sys.executable, "-I", str(entry), "--help"],
+        cwd=tmp_path,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "slopguard" in proc.stdout
+
+
+def test_cli_refuses_symlink_output_and_scans_renamed_file(tmp_path: Path) -> None:
+    cl404 = RegistryClient(transport=lambda u, h, t: HttpResponse(404, {}, b"{}"), max_retries=0)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    victim = outside / "victim.txt"
+    victim.write_text("keep", encoding="utf-8")
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    leaf_link = repo / "slopguard.json"
+    leaf_link.symlink_to(victim)
+    (repo / "requirements.txt").write_text("ghost-sym==1.0\n", encoding="utf-8")
+    err1 = io.StringIO()
+    assert main(["--repo-root", str(repo), "--full", "--output", str(leaf_link)], client=cl404, stderr=err1) == 1
+    assert "symlink" in err1.getvalue().lower()
+    assert victim.read_text(encoding="utf-8") == "keep"
+
+    dir_link = repo / "linked_dir"
+    dir_link.symlink_to(outside)
+    err2 = io.StringIO()
+    assert (
+        main(["--repo-root", str(repo), "--full", "--output", str(dir_link / "new.json")], client=cl404, stderr=err2)
+        == 1
+    )
+    assert "symlink" in err2.getvalue().lower()
+    assert not (outside / "new.json").exists()
+
+    # Pure rename notes.txt -> requirements.txt must still be scanned via --no-renames.
+    for cmd in [
+        ["init", "-q"],
+        ["config", "user.email", "t@example.test"],
+        ["config", "user.name", "T"],
+    ]:
+        subprocess.run(["git", "-C", str(repo), *cmd], check=True)
+    leaf_link.unlink()
+    dir_link.unlink()
+    (repo / "requirements.txt").unlink()
+    (repo / "notes.txt").write_text("phantom-renamed==1.0\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "notes"], check=True)
+    subprocess.run(["git", "-C", str(repo), "mv", "notes.txt", "requirements.txt"], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "rename"], check=True)
+    out = io.StringIO()
+    assert (
+        main(
+            ["--repo-root", str(repo), "--base", "HEAD~1", "--head", "HEAD", "--format", "json"],
+            client=cl404,
+            stdout=out,
+        )
+        == 2
+    )
+    assert [f["name"] for f in json.loads(out.getvalue())["findings"]] == ["phantom-renamed"]

@@ -7,7 +7,7 @@ import json
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 import yaml
@@ -111,6 +111,26 @@ def _parse_rules(raw: Any) -> dict[str, str]:
             raise PolicyError(f"Rule SG008 severity must be 'warn', got {sev!r}")
         out[rid] = sev
     return out
+
+
+def _normalize_bl_rel(entry: str) -> str:
+    if "\x00" in entry:
+        raise PolicyError("Null byte in blocklist_paths")
+    if entry.startswith(("/", "\\")) or PurePosixPath(entry).is_absolute() or PureWindowsPath(entry).is_absolute():
+        raise PolicyError(f"Absolute paths are not allowed for blocklist_paths: {entry}")
+    parts: list[str] = []
+    for part in entry.replace("\\", "/").split("/"):
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if not parts:
+                raise PolicyError(f"Blocklist path outside repo root: {entry}")
+            parts.pop()
+            continue
+        parts.append(part)
+    if not parts:
+        raise PolicyError(f"Invalid blocklist path: {entry}")
+    return "/".join(parts)
 
 
 def _resolve_bl(entry: str, root: Path) -> Path:
@@ -225,15 +245,14 @@ def _parse_policy_data(
         else frozenset()
     )
     for entry in _str_list(data.get("blocklist_paths", []), "blocklist_paths"):
-        resolved = _resolve_bl(entry, root)
         if blocklist_reader is not None:
-            rel = resolved.relative_to(root).as_posix()
+            rel = _normalize_bl_rel(entry)
             raw_bl = blocklist_reader(rel)
             if raw_bl is None:
                 raise PolicyError(f"Blocklist not found in base ref: {entry}")
             bl.update(load_blocklist_from_text(raw_bl, source=rel))
         else:
-            bl.update(load_blocklist(resolved))
+            bl.update(load_blocklist(_resolve_bl(entry, root)))
     skip_local = data.get("skip_local_actions", True)
     skip_docker = data.get("skip_docker_actions", True)
     if not isinstance(skip_local, bool) or not isinstance(skip_docker, bool):

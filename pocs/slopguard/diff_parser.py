@@ -21,7 +21,7 @@ _GHURL = re.compile(r"(https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)")
 _SEG_SPLIT = re.compile(r"[|;&]+")
 _CMD_TOK = re.compile(r"\b(npx|uvx)\s+([^`'\"]+)")
 _CRG_SUB_RE = re.compile(
-    r"^(?:workspace\.|target\.[^.]+\.)?(?:dependencies|dev-dependencies|build-dependencies)\.([A-Za-z0-9_-]+)$"
+    r"""^(?:workspace\.|target\.[^.]+\.)?(?:dependencies|dev-dependencies|build-dependencies)\.("[^"]+"|'[^']+'|[A-Za-z0-9_-]+)$"""
 )
 _HINTS = frozenset({"install", "skill", "clone", "curl", "wget", "download"})
 _NPM_SECS = frozenset({"dependencies", "devDependencies", "peerDependencies", "optionalDependencies"})
@@ -143,6 +143,10 @@ class AddedLine:
 # Linear string parsers (avoid backtracking regexes).
 
 
+def _strip_bom(text: str) -> str:
+    return text.removeprefix("\ufeff")
+
+
 def _split_lf(text: str) -> list[str]:
     """Split text strictly on LF (`\\n`), stripping optional trailing CR per line."""
     lines = [ln.removesuffix("\r") for ln in text.split("\n")]
@@ -185,16 +189,17 @@ def _read_json_str(s: str, start: int) -> tuple[str, int] | None:
     if start >= len(s) or s[start] != '"':
         return None
     i = start + 1
-    buf: list[str] = []
     while i < len(s):
         c = s[i]
-        if c == "\\" and i + 1 < len(s):
-            buf.append(s[i + 1])
+        if c == "\\":
             i += 2
             continue
         if c == '"':
-            return "".join(buf), i + 1
-        buf.append(c)
+            try:
+                val = json.loads(s[start : i + 1])
+            except json.JSONDecodeError:
+                return None
+            return (val, i + 1) if isinstance(val, str) else None
         i += 1
     return None
 
@@ -245,6 +250,15 @@ def _leading_quoted(line: str) -> str | None:
 
 def _toml_kv(line: str) -> tuple[str, str] | None:
     s = line.strip()
+    if s.startswith(('"', "'")):
+        q = s[0]
+        end_k = s.find(q, 1)
+        if end_k <= 1:
+            return None
+        rest = s[end_k + 1 :].lstrip()
+        if not rest.startswith("="):
+            return None
+        return s[1:end_k], rest[1:].strip()
     key, sep, rhs = s.partition("=")
     if not sep:
         return None
@@ -257,7 +271,7 @@ def _toml_kv(line: str) -> tuple[str, str] | None:
 def _toml_str_field(text: str, field_name: str) -> str | None:
     needle = field_name + " ="
     alt = field_name + "="
-    for chunk in text.replace(",", "\n").splitlines():
+    for chunk in _split_lf(text.replace(",", "\n")):
         kv = _toml_kv(chunk)
         if kv and kv[0] == field_name:
             val = _leading_quoted(kv[1])
@@ -275,29 +289,30 @@ def _toml_str_field(text: str, field_name: str) -> str | None:
 
 def _json_kv(line: str) -> tuple[str, str] | None:
     s = line.strip().rstrip(",").strip()
-    if not s.startswith('"'):
+    k_res = _read_json_str(s, 0)
+    if k_res is None:
         return None
-    end_k = s.find('"', 1)
-    if end_k < 0:
-        return None
-    rest = s[end_k + 1 :].lstrip()
+    key, idx = k_res
+    rest = s[idx:].lstrip()
     if not rest.startswith(":"):
         return None
     val_s = rest[1:].lstrip()
-    if not (val_s.startswith('"') and val_s.endswith('"') and len(val_s) >= 2):
+    v_res = _read_json_str(val_s, 0)
+    if v_res is None or val_s[v_res[1] :].strip():
         return None
-    return s[1:end_k], val_s[1:-1]
+    return key, v_res[0]
 
 
 def _json_sec_open(line: str) -> str | None:
     s = line.strip()
-    if not (s.startswith('"') and s.endswith("{")):
+    if not s.endswith("{"):
         return None
-    end_k = s.find('"', 1)
-    if end_k < 0:
+    k_res = _read_json_str(s, 0)
+    if k_res is None:
         return None
-    rest = s[end_k + 1 :].strip()
-    return s[1:end_k] if rest == ": {" or (rest.startswith(":") and rest[1:].strip() == "{") else None
+    key, idx = k_res
+    rest = s[idx:].strip()
+    return key if rest == ": {" or (rest.startswith(":") and rest[1:].strip() == "{") else None
 
 
 def _json_inline_pairs(content: str) -> list[tuple[str, str]] | None:
@@ -340,13 +355,13 @@ def _is_registry_resolved(resolved: str) -> bool:
     return not resolved or resolved.startswith(("https://", "ht" + "tp://"))
 
 
-def _package_lock_map(text: str) -> dict[str, str | None]:
+def _package_lock_map(text: str) -> dict[str, str | None] | None:
     try:
-        data = json.loads(text)
+        data = json.loads(_strip_bom(text))
     except json.JSONDecodeError:
-        return {}
+        return None
     if not isinstance(data, dict) or not isinstance(pkgs := data.get("packages"), dict):
-        return {}
+        return None
     out: dict[str, str | None] = {}
     for pkg_key, meta in pkgs.items():
         if not isinstance(pkg_key, str) or "node_modules/" not in pkg_key or not isinstance(meta, dict):
@@ -395,16 +410,7 @@ def _strip_hash_comment(line: str) -> str:
     return line
 
 
-def _parse_uses(line: str) -> str | None:
-    s = line.lstrip()
-    if s.startswith("-"):
-        rest = s[1:]
-        if not rest or not rest[0].isspace():
-            return None
-        s = rest.lstrip()
-    key, sep, rhs = s.partition(":")
-    if not sep or key.strip() != "uses":
-        return None
+def _extract_uses_val(rhs: str) -> str | None:
     val = rhs.strip()
     if not val:
         return None
@@ -414,6 +420,26 @@ def _parse_uses(line: str) -> str | None:
         return val[1:end] if end > 1 else None
     tok = val.split("#", 1)[0].strip()
     return tok.split()[0] if tok else None
+
+
+def _parse_uses(line: str) -> str | None:
+    s = line.lstrip()
+    if s.startswith("-"):
+        rest = s[1:]
+        if not rest or not rest[0].isspace():
+            return None
+        s = rest.lstrip()
+    if s.startswith("{"):
+        inner = s[1:].split("}", 1)[0]
+        for part in inner.split(","):
+            key, sep, rhs = part.partition(":")
+            if sep and key.strip().strip("\"'") == "uses":
+                return _extract_uses_val(rhs)
+        return None
+    key, sep, rhs = s.partition(":")
+    if not sep or key.strip() != "uses":
+        return None
+    return _extract_uses_val(rhs)
 
 
 def _parse_pep508(base: str) -> tuple[str, str] | None:
@@ -637,17 +663,17 @@ def _split_npm_alias(target: str) -> tuple[str, str | None]:
     return (target[:idx], target[idx + 1 :] or None) if idx > 0 else (target, None)
 
 
-def _toml(text: str) -> dict[str, Any]:
+def _toml(text: str) -> dict[str, Any] | None:
     try:
-        d = tomllib.loads(text)
+        d = tomllib.loads(_strip_bom(text))
     except tomllib.TOMLDecodeError:
-        return {}
-    return d if isinstance(d, dict) else {}
+        return None
+    return d if isinstance(d, dict) else None
 
 
 def _t_secs(text: str) -> dict[int, str]:
     sec, out = "", {}
-    for i, ln in enumerate(text.splitlines(), 1):
+    for i, ln in enumerate(_split_lf(_strip_bom(text)), 1):
         if (found := _toml_section(ln)) is not None:
             sec = found
         out[i] = sec
@@ -656,7 +682,7 @@ def _t_secs(text: str) -> dict[int, str]:
 
 def _j_secs(text: str) -> dict[int, str]:
     depth, cur, out = 0, "", {}
-    for i, ln in enumerate(text.splitlines(), 1):
+    for i, ln in enumerate(_split_lf(_strip_bom(text)), 1):
         if depth == 1 and (found := _json_sec_open(ln)) is not None:
             cur = found
         out[i] = cur
@@ -668,7 +694,7 @@ def _j_secs(text: str) -> dict[int, str]:
 
 def _go_secs(text: str) -> dict[int, str]:
     cur, out = "", {}
-    for i, ln in enumerate(text.splitlines(), 1):
+    for i, ln in enumerate(_split_lf(_strip_bom(text)), 1):
         st = ln.split("//", 1)[0].strip()
         if (blk := _go_block_name(st)) is not None:
             cur = blk
@@ -682,11 +708,16 @@ def _go_secs(text: str) -> dict[int, str]:
     return out
 
 
-def _py_names(text: str) -> set[str]:
-    d, names = _toml(text), set()
+def _py_names(text: str) -> set[str] | None:
+    d = _toml(text)
+    if d is None:
+        return None
+    names: set[str] = set()
     raw_proj = d.get("project")
     proj: dict[str, Any] = raw_proj if isinstance(raw_proj, dict) else {}
     lists: list[Any] = [proj.get("dependencies", [])]
+    if isinstance(bs := d.get("build-system"), dict):
+        lists.append(bs.get("requires", []))
     for grp in (proj.get("optional-dependencies"), d.get("dependency-groups")):
         if isinstance(grp, dict):
             lists.extend(grp.values())
@@ -710,8 +741,10 @@ def _py_names(text: str) -> set[str]:
     return names
 
 
-def _cargo_deps(text: str) -> dict[str, str | None]:
+def _cargo_deps(text: str) -> dict[str, str | None] | None:
     d = _toml(text)
+    if d is None:
+        return None
     out: dict[str, str | None] = {}
 
     def _add(t: Any) -> None:
@@ -741,13 +774,13 @@ def _cargo_deps(text: str) -> dict[str, str | None]:
     return out
 
 
-def _npm_names(text: str) -> set[str]:
+def _npm_names(text: str) -> set[str] | None:
     try:
-        d = json.loads(text)
+        d = json.loads(_strip_bom(text))
     except json.JSONDecodeError:
-        return set()
+        return None
     if not isinstance(d, dict):
-        return set()
+        return None
     out: set[str] = set()
     for s in _NPM_SECS:
         if isinstance(b := d.get(s), dict):
@@ -764,6 +797,7 @@ def _py_sec(s: str) -> bool:
         s
         in {
             "project",
+            "build-system",
             "project.optional-dependencies",
             "dependency-groups",
             "tool.poetry.dependencies",
@@ -791,7 +825,11 @@ def _structured(it: AddedLine, kind: str, ctx: dict[str, Any], sec_override: str
         kv = _toml_kv(it.content)
         rhs_val = kv[1].lstrip() if kv else ""
         if kv and rhs_val.startswith("["):
-            if (sec is None and kv[0].lower() in _PY_META) or (sec == "project" and kv[0].lower() != "dependencies"):
+            if (
+                (sec is None and kv[0].lower() in _PY_META)
+                or (sec == "project" and kv[0].lower() != "dependencies")
+                or (sec == "build-system" and kv[0].lower() != "requires")
+            ):
                 return []
             quote: str | None = None
             end_idx = len(rhs_val)
@@ -819,16 +857,17 @@ def _structured(it: AddedLine, kind: str, ctx: dict[str, Any], sec_override: str
                 if d and (kn is None or d.name.lower() in kn):
                     out_multi.append(d)
             return out_multi
-        if kv and kv[0].lower() != "python" and not _NON_REG_PATH_RE.search(rhs_val):
+        rhs_clean = _strip_hash_comment(rhs_val).strip()
+        if kv and kv[0].lower() != "python" and not _NON_REG_PATH_RE.search(rhs_clean):
             if sec is None and kv[0].lower() in _PY_META:
                 return []
             if sec is not None and "poetry" not in sec:
                 return []
-            if rhs_val.startswith("{"):
-                ver = _toml_str_field(rhs_val, "version")
+            if rhs_clean.startswith("{"):
+                ver = _toml_str_field(rhs_clean, "version")
                 if ver is None:
                     return []
-            elif (q_ver := _leading_quoted(rhs_val)) is not None:
+            elif (q_ver := _leading_quoted(rhs_clean)) is not None:
                 if sec is None and not (q_ver and q_ver[0] in "0123456789^~><=*"):
                     return []
                 ver = q_ver
@@ -871,19 +910,35 @@ def _structured(it: AddedLine, kind: str, ctx: dict[str, Any], sec_override: str
     if sec is not None and _CRG_SUB_RE.match(sec):
         return []
     kv_c = _toml_kv(it.content)
+    if (sec is not None and not _crg_sec(sec)) or kv_c is None:
+        return []
+    cargo_key, raw_cargo_rhs = kv_c
+    cargo_rhs = _strip_hash_comment(raw_cargo_rhs).strip()
+    if "." in cargo_key:
+        parts = cargo_key.split(".")
+        if sec in (None, "") and parts[0] in _CRG_SECS and len(parts) >= 2:
+            cargo_key = parts[1]
+            leaf = parts[-1] if len(parts) >= 3 else ""
+        else:
+            cargo_key = parts[0]
+            leaf = parts[-1]
+        if leaf in {"path", "git", "url", "file"} or (leaf == "workspace" and cargo_rhs.lower() == "true"):
+            return []
+        if leaf and leaf != "version":
+            return []
     if (
-        (sec is not None and not _crg_sec(sec))
-        or kv_c is None
-        or (sec is None and kv_c[0].lower() in _CRG_META)
-        or _NON_REG_PATH_RE.search(kv_c[1])
-        or _WS_TRUE_RE.search(kv_c[1])
+        (sec is None and cargo_key.lower() in _CRG_META)
+        or _NON_REG_PATH_RE.search(cargo_rhs)
+        or _WS_TRUE_RE.search(cargo_rhs)
     ):
         return []
-    crate_name = _toml_str_field(kv_c[1], "package") or kv_c[0]
+    crate_name = _toml_str_field(cargo_rhs, "package") or cargo_key
     kd: dict[str, str | None] | None = ctx.get("deps")
     if kd is not None and crate_name not in kd:
         return []
-    cargo_ver = kd[crate_name] if kd is not None else (_toml_str_field(kv_c[1], "version") or kv_c[1].strip("\"', "))
+    cargo_ver = (
+        kd[crate_name] if kd is not None else (_toml_str_field(cargo_rhs, "version") or cargo_rhs.strip("\"', "))
+    )
     return [Dependency("cargo", crate_name, cargo_ver, it.path, it.line, it.content.strip(), "manifest")]
 
 
@@ -897,7 +952,7 @@ def _cargo_subtables(items: list[AddedLine], known: dict[str, str | None] | None
     def _flush() -> None:
         if cur_crate is None:
             return
-        body = "\n".join(buf)
+        body = "\n".join(_strip_hash_comment(ln) for ln in buf)
         if _NON_REG_PATH_RE.search(body) or _WS_TRUE_RE.search(body):
             return
         name = _toml_str_field(body, "package") or cur_crate
@@ -910,7 +965,7 @@ def _cargo_subtables(items: list[AddedLine], known: dict[str, str | None] | None
         if (found := _toml_section(it.content)) is not None:
             _flush()
             sm = _CRG_SUB_RE.match(found)
-            cur_crate, cur_line, buf = (sm[1], it.line, []) if sm else (None, 1, [])
+            cur_crate, cur_line, buf = (sm[1].strip("\"'"), it.line, []) if sm else (None, 1, [])
         elif cur_crate is not None:
             buf.append(it.content)
     _flush()
@@ -1068,15 +1123,19 @@ def _ctx(path: str, kind: str | None, reader: Callable[[str], str | None] | None
     if text is None:
         return {}
     if kind == "pyproject":
-        return {"sections": _t_secs(text), "names": _py_names(text), "raw": text}
+        py_names = _py_names(text)
+        return {} if py_names is None else {"sections": _t_secs(text), "names": py_names, "raw": text}
     if kind == "package_json":
-        return {"sections": _j_secs(text), "names": _npm_names(text), "raw": text}
+        npm_names = _npm_names(text)
+        return {} if npm_names is None else {"sections": _j_secs(text), "names": npm_names, "raw": text}
     if kind == "cargo_toml":
-        return {"sections": _t_secs(text), "deps": _cargo_deps(text), "raw": text}
+        cargo_deps = _cargo_deps(text)
+        return {} if cargo_deps is None else {"sections": _t_secs(text), "deps": cargo_deps, "raw": text}
     if kind == "go_mod":
         return {"sections": _go_secs(text), "raw": text}
     if kind == "package_lock":
-        return {"raw": text, "lock_pkgs": _package_lock_map(text)}
+        lock_map = _package_lock_map(text)
+        return {} if lock_map is None else {"raw": text, "lock_pkgs": lock_map}
     if kind == "cargo_lock":
         return {"raw": text, "cargo_lock_lines": _cargo_lock_allowed_lines(text)}
     return {}
@@ -1296,12 +1355,13 @@ def extract_from_directory(
                 return c
 
             if k == "package_json":
+                clean_text = _strip_bom(text)
                 try:
-                    data = json.loads(text)
+                    data = json.loads(clean_text)
                 except json.JSONDecodeError:
                     data = None
                 if isinstance(data, dict):
-                    sm, lns = _j_secs(text), text.splitlines()
+                    sm, lns = _j_secs(clean_text), _split_lf(clean_text)
                     for s in _NPM_SECS:
                         b = data.get(s)
                         for n, v in b.items() if isinstance(b, dict) else ():
@@ -1318,6 +1378,6 @@ def extract_from_directory(
                                 if dep:
                                     deps.append(dep)
                     continue
-            items = [AddedLine(rel, i, line) for i, line in enumerate(text.splitlines(), 1)]
+            items = [AddedLine(rel, i, line) for i, line in enumerate(_split_lf(_strip_bom(text)), 1)]
             deps.extend(_process_file_lines(items, k, _ctx(rel, k, _r), skip_local_actions, skip_docker_actions))
     return _dedupe(deps)

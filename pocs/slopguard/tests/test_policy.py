@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from policy import PolicyError, default_policy, load_blocklist, load_policy
+from policy import PolicyError, default_policy, load_blocklist, load_policy, load_policy_from_text
 
 
 def test_default_policy_loads_bundled_blocklist() -> None:
@@ -90,3 +90,25 @@ def test_load_blocklist_errors(tmp_path: Path) -> None:
     bad2.write_text(json.dumps({"entries": [{"ecosystem": "pip"}]}), encoding="utf-8")
     with pytest.raises(PolicyError, match="entry"):
         load_blocklist(bad2)
+
+
+def test_load_policy_from_text_lexical_blocklist_ignores_worktree_symlink(tmp_path: Path) -> None:
+    (tmp_path / "other.json").write_text(json.dumps({"entries": []}), encoding="utf-8")
+    (tmp_path / "custom-bl.json").symlink_to(tmp_path / "other.json")
+    seen: list[str] = []
+
+    def _reader(rel: str) -> str | None:
+        seen.append(rel)
+        return json.dumps({"entries": [{"ecosystem": "pip", "name": "from-base-bl"}]})
+
+    p = load_policy_from_text(
+        "blocklist_paths: [custom-bl.json, sub/../real.json]\n",
+        repo_root=tmp_path,
+        blocklist_reader=_reader,
+    )
+    assert seen == ["custom-bl.json", "real.json"]
+    assert p.is_blocklisted("pip", "from-base-bl")
+
+    for bad in ("../escape.json", "sub/../../escape.json", "/etc/passwd"):
+        with pytest.raises(PolicyError):
+            load_policy_from_text(f"blocklist_paths: ['{bad}']\n", repo_root=tmp_path, blocklist_reader=_reader)

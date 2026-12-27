@@ -67,16 +67,20 @@ runs:
         python-version: "3.11"
     - name: Install PyYAML (hash-pinned, wheels only)
       shell: bash
+      working-directory: ${{ github.action_path }}
       env:
         SLOPGUARD_DIR: ${{ github.action_path }}
       run: |
+        deps_dir="${RUNNER_TEMP:-/tmp}/slopguard-deps"
+        rm -rf "$deps_dir"
+        mkdir -p "$deps_dir"
         retry() {
           "$@" && return 0
           echo "::warning::'$*' failed (momentary network blip) — retrying once in 15s"
           sleep 15
           "$@"
         }
-        retry python3 -m pip install -q --only-binary :all: --require-hashes -r "${SLOPGUARD_DIR}/requirements.txt"
+        retry python3 -I -m pip install -q --only-binary :all: --require-hashes --target "$deps_dir" -r "${SLOPGUARD_DIR}/requirements.txt"
     - name: Run SlopGuard
       id: scan
       shell: bash
@@ -101,8 +105,6 @@ runs:
           md_temp=$(mktemp)
           md_target="$md_temp"
           trap 'rm -f "$md_temp"' EXIT
-        else
-          rm -f "$md_target"
         fi
         args=(--repo-root "$INPUT_WORKDIR" --format markdown --annotations)
         if [ "$INPUT_FULL" = "true" ]; then
@@ -126,10 +128,10 @@ runs:
           args+=(--json-out "$INPUT_JSON_FILE")
         fi
         args+=(--markdown-out "$md_target")
-        python3 "$SLOPGUARD_DIR" "${args[@]}"
+        SLOPGUARD_DEPS_DIR="${RUNNER_TEMP:-/tmp}/slopguard-deps" python3 -I "${SLOPGUARD_DIR}/__main__.py" "${args[@]}"
         rc=$?
         echo "exit_code=${rc}" >> "$GITHUB_OUTPUT"
-        if [ "$rc" -ne 1 ] && [ -n "$GITHUB_STEP_SUMMARY" ] && [ -f "$md_target" ]; then
+        if [ "$rc" -ne 1 ] && [ -n "$GITHUB_STEP_SUMMARY" ] && [ -f "$md_target" ] && [ ! -L "$md_target" ]; then
           cat "$md_target" >> "$GITHUB_STEP_SUMMARY"
         fi
         exit "$rc"
