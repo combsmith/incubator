@@ -124,7 +124,7 @@ def _write(path: Path, text: str, repo_root: Path | None = None) -> None:
                     raise OSError(f"refusing to write through symlink: {path}")
     path.parent.mkdir(parents=True, exist_ok=True)
     flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(path, flags, 0o644)
+    fd = os.open(path, flags, 0o600)
     try:
         fh = os.fdopen(fd, "w", encoding="utf-8")
     except Exception:
