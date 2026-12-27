@@ -111,7 +111,7 @@ def _finalize(
         target=gh_output,
     )
     print(json.dumps(rec, sort_keys=True))
-    flagged = rec["decision"] == "quarantine" or rec["error_class"] != "none" or not wrote_report
+    flagged = rec["decision"] in {"quarantine", "skip"} or rec["error_class"] != "none" or not wrote_report
     if rec["mode"] == "audit":
         if flagged:
             print(f"::warning title=AgentFirewall (audit)::decision={rec['decision']} error_class={rec['error_class']}")
@@ -246,7 +246,12 @@ def _cmd_scan_payload(args: argparse.Namespace) -> int:
         if report_path is not None:
             _refuse_symlink(report_path)
         trust_tier = gate.trust_tier
-        err_cls = "blocked_payload" if gate.decision == "quarantine" else "none"
+        if gate.decision == "quarantine":
+            err_cls = "blocked_payload"
+        elif gate.decision == "skip":
+            err_cls = "policy_skip"
+        else:
+            err_cls = "none"
         rec = build_quarantine_record(
             run_id=run_id,
             raw_sha256=raw_hash,
@@ -302,7 +307,12 @@ def _cmd_check_actor(args: argparse.Namespace) -> int:
             owner=owner,
             repo=repo,
         )
-        err_cls = "untrusted_actor" if gate.decision == "quarantine" else "none"
+        if gate.decision == "quarantine":
+            err_cls = "untrusted_actor"
+        elif gate.decision == "skip":
+            err_cls = "policy_skip"
+        else:
+            err_cls = "none"
         rec = build_quarantine_record(
             run_id=run_id,
             raw_sha256=actor_hash,

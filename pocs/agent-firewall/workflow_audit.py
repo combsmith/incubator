@@ -1352,6 +1352,181 @@ def _audit_checkout_ref(
     return bool(run_cmd and RUN_PR_CHECKOUT_RE.search(_strip_shell_comments(run_cmd)))
 
 
+def _is_inline_firewall_step(step: dict[str, Any], vetted_validators: tuple[str, ...]) -> bool:
+    uses = _safe_text(step.get("uses")).strip()
+    if not uses:
+        return False
+    base = uses.split("@", 1)[0].rstrip("/").lower()
+    if not any(base == v.rstrip("/").lower() for v in vetted_validators):
+        return False
+    step_with = _as_dict(step.get("with"))
+    cmd = _safe_text(step_with.get("command")).strip()
+    return cmd in {"", "scan-payload"}
+
+
+_ALLOWED_DECISIONS = frozenset({"'invoke_sanitized'", "'read_only_only'"})
+
+
+def _tokenize_gha_expr(expr: str) -> list[str] | None:
+    """Linearly tokenize a GitHub Actions boolean expression (no backtracking regex)."""
+    tokens: list[str] = []
+    i = 0
+    n = len(expr)
+    while i < n:
+        ch = expr[i]
+        if ch.isspace():
+            i += 1
+            continue
+        two = expr[i : i + 2]
+        if two in {"&&", "||", "==", "!="}:
+            tokens.append(two)
+            i += 2
+            continue
+        if ch in {"(", ")", "!"}:
+            tokens.append(ch)
+            i += 1
+            continue
+        if ch == "'":
+            j = i + 1
+            while j < n:
+                if expr[j] == "'":
+                    if j + 1 < n and expr[j + 1] == "'":
+                        j += 2
+                        continue
+                    break
+                j += 1
+            if j >= n:
+                return None
+            tokens.append(expr[i : j + 1])
+            i = j + 1
+            continue
+        j = i
+        while j < n and not expr[j].isspace() and expr[j] not in {"(", ")", "!", "&", "|", "=", "'"}:
+            j += 1
+        if j == i:
+            return None
+        tokens.append(expr[i:j])
+        i = j
+    return tokens
+
+
+def _parse_and_check_decision(tokens: list[str], fw_id: str) -> bool:
+    """Return True iff the parsed boolean expression guarantees decision in {invoke_sanitized, read_only_only}."""
+    target = f"steps.{fw_id.lower()}.outputs.decision"
+    pos = 0
+
+    def parse_or() -> bool | None:
+        nonlocal pos
+        left = parse_and()
+        if left is None:
+            return None
+        ok = left
+        while pos < len(tokens) and tokens[pos] == "||":
+            pos += 1
+            right = parse_and()
+            if right is None:
+                return None
+            ok = ok and right
+        return ok
+
+    def parse_and() -> bool | None:
+        nonlocal pos
+        left = parse_unary()
+        if left is None:
+            return None
+        ok = left
+        while pos < len(tokens) and tokens[pos] == "&&":
+            pos += 1
+            right = parse_unary()
+            if right is None:
+                return None
+            ok = ok or right
+        return ok
+
+    def parse_unary() -> bool | None:
+        nonlocal pos
+        if pos >= len(tokens):
+            return None
+        tok = tokens[pos]
+        if tok == "!":
+            pos += 1
+            inner = parse_unary()
+            return None if inner is None else False
+        if tok == "(":
+            pos += 1
+            inner = parse_or()
+            if inner is None or pos >= len(tokens) or tokens[pos] != ")":
+                return None
+            pos += 1
+            return inner
+        start = pos
+        while pos < len(tokens) and tokens[pos] not in {"||", "&&", ")"}:
+            if tokens[pos] == "(":
+                depth = 1
+                pos += 1
+                while pos < len(tokens) and depth > 0:
+                    depth += (tokens[pos] == "(") - (tokens[pos] == ")")
+                    pos += 1
+                if depth != 0:
+                    return None
+                continue
+            pos += 1
+        atom = tokens[start:pos]
+        if not atom:
+            return None
+        if len(atom) == 3 and atom[1] == "==":
+            lhs, rhs = atom[0].lower(), atom[2].lower()
+            return (lhs == target and rhs in _ALLOWED_DECISIONS) or (rhs == target and lhs in _ALLOWED_DECISIONS)
+        return False
+
+    result = parse_or()
+    return bool(result) and pos == len(tokens)
+
+
+def _if_gates_decision(cond: Any, fw_id: str) -> bool:
+    if not isinstance(cond, str):
+        return False
+    expr = cond.strip()
+    if expr.startswith("${{") and expr.endswith("}}") and expr.find("}}") == len(expr) - 2:
+        expr = expr[3:-2].strip()
+    if not expr:
+        return False
+    tokens = _tokenize_gha_expr(expr)
+    if not tokens:
+        return False
+    for idx in range(len(tokens) - 1):
+        if tokens[idx].lower() == "always" and tokens[idx + 1] == "(":
+            return False
+    return _parse_and_check_decision(tokens, fw_id)
+
+
+def _audit_inline_decision_gates(
+    wf_name: str,
+    job_name: str,
+    steps: list[dict[str, Any]],
+    patterns: tuple[str, ...],
+    vetted_validators: tuple[str, ...],
+) -> list[Finding]:
+    findings: list[Finding] = []
+    fw_ids: list[str] = []
+    for step in steps:
+        if _is_inline_firewall_step(step, vetted_validators):
+            fw_ids.append(_safe_text(step.get("id")).strip())
+            continue
+        if fw_ids and (_matches_agent(_safe_text(step.get("uses")), patterns) or _is_cli_agent_run(step)):
+            if not all(fid and _if_gates_decision(step.get("if"), fid) for fid in fw_ids):
+                findings.append(
+                    Finding(
+                        wf_name,
+                        job_name,
+                        "missing-decision-gate",
+                        "error",
+                        "Inline agent step after AgentFirewall must gate 'if:' on steps.<id>.outputs.decision",
+                    )
+                )
+    return findings
+
+
 def _audit_step_fr3(
     wf_name: str,
     job_name: str,
@@ -1384,8 +1559,10 @@ def _audit_step_fr3(
         findings.append(
             Finding(wf_name, job_name, "prt-head-checkout", "error", "Untrusted trigger checks out PR head ref")
         )
-    is_rel = bool(RELEASE_JOB_RE.search(job_name)) or any(
-        perms.get(sc) == "write" for sc in ("packages", "contents", "id-token", "pages")
+    is_rel = (
+        bool(RELEASE_JOB_RE.search(job_name))
+        or "__default__" in perms
+        or any(perms.get(sc) == "write" for sc in ("packages", "contents", "id-token", "pages"))
     )
     if uses_low.startswith("actions/cache"):
         if isinstance(step_with.get("key"), str):
@@ -1557,6 +1734,7 @@ def _audit_single(
                     wf_name, doc, job_name, job_doc, perms, secret_hits, agent_steps, jobs, vetted_validators
                 )
             )
+        findings.extend(_audit_inline_decision_gates(wf_name, job_name, steps, patterns, vetted_validators))
         job_tainted = _collect_tainted_env_vars(doc, job_doc)
         for step in steps:
             step_env = step.get("env")

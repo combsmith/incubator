@@ -1427,3 +1427,218 @@ jobs:
     assert ("fr3_other_write", "shared-untrusted-cache") in fr3_rules
     fr3_sec = {d for f in res.findings if f.job == "fr3_ext" and f.rule == "agent-write-secret" for d in f.details}
     assert "secrets[<dynamic>]" in fr3_sec and "format(secrets)" in fr3_sec
+
+
+def test_omitted_permissions_fail_closed_for_agent_and_shared_cache(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        "omitted_perms.yml",
+        """
+name: OmittedPerms
+on: [pull_request]
+jobs:
+  agent_default:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@abc
+        with:
+          persist-credentials: false
+      - uses: anthropics/claude-code-action@def
+        with:
+          claude_args: --allowedTools "Read"
+  cache_default:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/cache@def
+        with:
+          key: shared-default-v1
+          path: ~/.cache
+  untrusted_writer:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/cache@def
+        with:
+          key: shared-default-v1
+          path: ~/.cache
+""",
+    )
+    res = audit_workflows(tmp_path / "workflows", today=date(2026, 12, 27))
+    assert not res.ok
+    assert any(
+        f.job == "agent_default" and f.rule == "agent-write-permission" and f.severity == "error" for f in res.findings
+    )
+    assert any(
+        f.job == "cache_default" and f.rule == "shared-untrusted-cache" and f.severity == "error" for f in res.findings
+    )
+
+
+def test_private_repo_pull_requests_read_allowed_without_waiver(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        "private_ro.yml",
+        """
+name: PrivateReadOnly
+on: [workflow_run]
+permissions: {}
+jobs:
+  reviewer:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@abc
+        with:
+          persist-credentials: false
+      - uses: anthropics/claude-code-action@def
+        with:
+          claude_args: --allowedTools "Read,Grep"
+""",
+    )
+    res = audit_workflows(tmp_path / "workflows", today=date(2026, 12, 27))
+    assert res.errors == []
+    assert res.ok
+    assert res.waived_count == 0
+    assert not any(f.rule == "agent-write-permission" for f in res.findings)
+
+
+def test_inline_agent_missing_decision_gate(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        "inline_gates.yml",
+        """
+name: InlineGates
+on: [issues]
+permissions: {}
+jobs:
+  missing_id:
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@abc
+        with:
+          persist-credentials: false
+      - uses: ./pocs/agent-firewall
+        with:
+          command: scan-payload
+      - if: steps.fw.outputs.decision == 'invoke_sanitized'
+        uses: anthropics/claude-code-action@def
+        with:
+          claude_args: --allowedTools "Read"
+  missing_if:
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@abc
+        with:
+          persist-credentials: false
+      - id: fw
+        uses: ./pocs/agent-firewall
+        with:
+          command: scan-payload
+      - uses: anthropics/claude-code-action@def
+        with:
+          claude_args: --allowedTools "Read"
+  always_only:
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@abc
+        with:
+          persist-credentials: false
+      - id: fw
+        uses: ./pocs/agent-firewall
+      - if: always()
+        uses: anthropics/claude-code-action@def
+        with:
+          claude_args: --allowedTools "Read"
+  wrong_decision:
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@abc
+        with:
+          persist-credentials: false
+      - id: fw
+        uses: ./pocs/agent-firewall
+      - if: steps.fw.outputs.decision == 'skip'
+        uses: anthropics/claude-code-action@def
+        with:
+          claude_args: --allowedTools "Read"
+  bypass_or:
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@abc
+        with:
+          persist-credentials: false
+      - id: fw
+        uses: ./pocs/agent-firewall
+      - if: steps.fw.outputs.decision == 'invoke_sanitized' || github.event_name == 'issues'
+        uses: anthropics/claude-code-action@def
+        with:
+          claude_args: --allowedTools "Read"
+  always_and_decision:
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@abc
+        with:
+          persist-credentials: false
+      - id: fw
+        uses: ./pocs/agent-firewall
+      - if: always() && (steps.fw.outputs.decision == 'invoke_sanitized' || steps.fw.outputs.decision == 'read_only_only')
+        uses: anthropics/claude-code-action@def
+        with:
+          claude_args: --allowedTools "Read"
+  valid_gate:
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@abc
+        with:
+          persist-credentials: false
+      - id: fw
+        uses: ./pocs/agent-firewall
+        with:
+          command: scan-payload
+      - if: steps.fw.outputs.decision == 'invoke_sanitized' || steps.fw.outputs.decision == 'read_only_only'
+        uses: anthropics/claude-code-action@def
+        with:
+          claude_args: --allowedTools "Read"
+  valid_wrapped_expr:
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@abc
+        with:
+          persist-credentials: false
+      - id: fw
+        uses: combsmith/incubator/pocs/agent-firewall@abc
+      - if: ${{ success() && (steps.fw.outputs.decision == 'invoke_sanitized' || 'read_only_only' == steps.fw.outputs.decision) }}
+        run: claude -p "review"
+  no_firewall_step:
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@abc
+        with:
+          persist-credentials: false
+      - uses: anthropics/claude-code-action@def
+        with:
+          claude_args: --allowedTools "Read"
+""",
+    )
+    res = audit_workflows(tmp_path / "workflows", today=date(2026, 12, 27))
+    flagged = {f.job for f in res.findings if f.rule == "missing-decision-gate"}
+    assert flagged == {
+        "missing_id",
+        "missing_if",
+        "always_only",
+        "wrong_decision",
+        "bypass_or",
+        "always_and_decision",
+    }
+    assert all(f.severity == "error" for f in res.findings if f.rule == "missing-decision-gate")

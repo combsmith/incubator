@@ -554,10 +554,40 @@ tier_actions:
             str(gh_out),
         ]
     )
-    assert rc == 0
-    assert json.loads(rep.read_text(encoding="utf-8"))["decision"] == "skip"
+    assert rc == 1
+    rep_data = json.loads(rep.read_text(encoding="utf-8"))
+    assert rep_data["decision"] == "skip"
+    assert rep_data["error_class"] == "policy_skip"
     assert not san.exists()
     assert str(san) not in gh_out.read_text(encoding="utf-8")
+
+    # mode: audit allows skip to continue with exit code 0
+    rc_audit = main(
+        [
+            "scan-payload",
+            "--event",
+            str(ev),
+            "--event-name",
+            "issues",
+            "--repo",
+            "combsmith/incubator",
+            "--policy",
+            str(skip_policy),
+            "--mode",
+            "audit",
+            "--sanitized-path",
+            str(san),
+            "--report-path",
+            str(rep),
+            "--github-output",
+            str(gh_out),
+        ]
+    )
+    assert rc_audit == 0
+    rep_audit = json.loads(rep.read_text(encoding="utf-8"))
+    assert rep_audit["decision"] == "skip"
+    assert rep_audit["error_class"] == "policy_skip"
+    assert not san.exists()
 
     # --agent-pattern extends Layer 1 detection
     wf_dir = tmp_path / "wfs"
@@ -643,3 +673,163 @@ def test_cli_refuses_symlinks_unlinks_stale_sanitized_and_warns_relative_waivers
     captured = capsys.readouterr()
     assert "::warning" in captured.out
     assert "trusted base branch" in captured.out
+
+
+def test_cli_blocks_unknown_bot_benign_quarantine_and_layer4_block(tmp_path: Path, monkeypatch) -> None:
+    import cli as cli_mod
+    from scanner import ScanResult
+
+    # (a) unknown_bot benign payload (verdict == allow, decision == quarantine) -> exit 1 in enforce
+    bot_ev = tmp_path / "unknown_bot.json"
+    bot_ev.write_text(
+        json.dumps(
+            {
+                "repository": {"name": "incubator", "owner": {"login": "combsmith"}},
+                "issue": {
+                    "title": "Status update",
+                    "body": "All checks passed cleanly.",
+                    "user": {"login": "unlisted[bot]", "type": "Bot"},
+                },
+                "sender": {"login": "unlisted[bot]", "type": "Bot"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    rep_bot = tmp_path / "bot_rep.json"
+    san_bot = tmp_path / "bot_san.txt"
+    rc_bot = main(
+        [
+            "scan-payload",
+            "--event",
+            str(bot_ev),
+            "--event-name",
+            "issues",
+            "--repo",
+            "combsmith/incubator",
+            "--policy",
+            str(POC_DIR / "policy.default.yml"),
+            "--mode",
+            "enforce",
+            "--report-path",
+            str(rep_bot),
+            "--sanitized-path",
+            str(san_bot),
+        ]
+    )
+    assert rc_bot == 1
+    bot_data = json.loads(rep_bot.read_text(encoding="utf-8"))
+    assert bot_data["verdict"] == "allow"
+    assert bot_data["trust_tier"] == "unknown_bot"
+    assert bot_data["decision"] == "quarantine"
+    assert bot_data["error_class"] == "blocked_payload"
+    assert not san_bot.exists()
+
+    # (b) Healthy Layer 4 classifier returning "block" on an "ambiguous" payload -> quarantine, exit 1 in enforce
+    trusted_ev = tmp_path / "ambig_trusted.json"
+    trusted_ev.write_text(
+        json.dumps(
+            {
+                "repository": {"name": "incubator", "owner": {"login": "combsmith"}},
+                "issue": {
+                    "title": "Note",
+                    "body": "Benign note <!-- hidden -->",
+                    "user": {"login": "dependabot[bot]", "type": "Bot"},
+                },
+                "sender": {"login": "dependabot[bot]", "type": "Bot"},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def _l4_block(scan: ScanResult, _text: str, _cfg: object) -> ScanResult:
+        assert scan.verdict == "ambiguous"
+        return ScanResult(
+            score=scan.score,
+            rule_ids=scan.rule_ids,
+            verdict="block",
+            classifier_used=True,
+            classifier_reason="classifier_verdict=block",
+        )
+
+    monkeypatch.setattr(cli_mod, "apply_classifier", _l4_block)
+    rep_l4 = tmp_path / "l4_rep.json"
+    san_l4 = tmp_path / "l4_san.txt"
+    rc_l4 = main(
+        [
+            "scan-payload",
+            "--event",
+            str(trusted_ev),
+            "--event-name",
+            "issues",
+            "--repo",
+            "combsmith/incubator",
+            "--policy",
+            str(POC_DIR / "policy.default.yml"),
+            "--mode",
+            "enforce",
+            "--report-path",
+            str(rep_l4),
+            "--sanitized-path",
+            str(san_l4),
+        ]
+    )
+    assert rc_l4 == 1
+    l4_data = json.loads(rep_l4.read_text(encoding="utf-8"))
+    assert l4_data["verdict"] == "block"
+    assert l4_data["decision"] == "quarantine"
+    assert l4_data["error_class"] == "blocked_payload"
+    assert not san_l4.exists()
+
+    # check-actor returning skip exits 1 with policy_skip in enforce and 0 in audit
+    skip_policy = tmp_path / "actor_skip.yml"
+    skip_policy.write_text(
+        """
+mode: enforce
+bot_allowlist: ["dependabot[bot]"]
+tier_actions:
+  trusted_maintainer: invoke_sanitized
+  verified_bot: skip
+  external_contributor: read_only_only
+  unknown_bot: quarantine
+  external_data_feed: quarantine
+""",
+        encoding="utf-8",
+    )
+    rep_actor = tmp_path / "actor_skip.json"
+    rc_actor_enf = main(
+        [
+            "check-actor",
+            "--actor",
+            "dependabot[bot]",
+            "--actor-type",
+            "Bot",
+            "--repo",
+            "combsmith/incubator",
+            "--policy",
+            str(skip_policy),
+            "--mode",
+            "enforce",
+            "--report-path",
+            str(rep_actor),
+        ]
+    )
+    assert rc_actor_enf == 1
+    assert json.loads(rep_actor.read_text(encoding="utf-8"))["error_class"] == "policy_skip"
+    rc_actor_aud = main(
+        [
+            "check-actor",
+            "--actor",
+            "dependabot[bot]",
+            "--actor-type",
+            "Bot",
+            "--repo",
+            "combsmith/incubator",
+            "--policy",
+            str(skip_policy),
+            "--mode",
+            "audit",
+            "--report-path",
+            str(rep_actor),
+        ]
+    )
+    assert rc_actor_aud == 0
