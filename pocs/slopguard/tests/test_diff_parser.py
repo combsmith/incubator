@@ -374,3 +374,92 @@ def test_lockfile_workspaces_aliases_cargo_git_and_multiline_pyproject() -> None
         ("pip", "requests"),
         ("pip", "ghost-py-two"),
     ]
+
+
+def test_cycle2_toml_comments_pep508_quotes_ctl_chars_multi_json_meta_and_cargo_lock() -> None:
+    # Major #1: TOML section headers with trailing # comments (context mode for Cargo.toml & pyproject.toml).
+    cargo_txt = '[dependencies] # runtime\nghost-crate = "0.1.0"\n'
+    cargo_diff = 'diff --git a/Cargo.toml b/Cargo.toml\n+++ b/Cargo.toml\n@@ -1,0 +2,1 @@\n+ghost-crate = "0.1.0"\n'
+    assert [(d.ecosystem, d.name) for d in extract_from_diff(cargo_diff, file_reader=lambda _p: cargo_txt)] == [
+        ("cargo", "ghost-crate")
+    ]
+    py_txt = '[project.optional-dependencies] # test\ndev = [\n  "ghost-opt>=1.0",\n]\n'
+    py_diff = (
+        'diff --git a/pyproject.toml b/pyproject.toml\n+++ b/pyproject.toml\n@@ -1,0 +3,1 @@\n+  "ghost-opt>=1.0",\n'
+    )
+    assert [(d.ecosystem, d.name) for d in extract_from_diff(py_diff, file_reader=lambda _p: py_txt)] == [
+        ("pip", "ghost-opt")
+    ]
+
+    # Major #2: nested quotes inside PEP 508 markers must not drop subsequent items.
+    marker_diff = (
+        "diff --git a/pyproject.toml b/pyproject.toml\n+++ b/pyproject.toml\n@@ -1,0 +1,2 @@\n"
+        '+dependencies = ["tomli>=2; python_version < \'3.11\'", "ghost-after-marker"]\n'
+        '+  "tomli>=2; python_version < \'3.11\'", "ghost-multiline",\n'
+    )
+    assert [(d.ecosystem, d.name) for d in extract_from_diff(marker_diff)] == [
+        ("pip", "tomli"),
+        ("pip", "ghost-after-marker"),
+        ("pip", "tomli"),
+        ("pip", "ghost-multiline"),
+    ]
+
+    # Minor #1: control chars (\x0c, \x0b, \u2028, lone \r) must not split unified diff lines.
+    ctl_diff = (
+        "diff --git a/requirements.txt b/requirements.txt\n+++ b/requirements.txt\n@@ -1,0 +1,2 @@\n"
+        "+safe-pkg==1.0 # \x0c\x0b\u2028\rnot-a-new-line\n"
+        "+ghost-after-ctl==1.0\n"
+    )
+    assert [d.name for d in extract_from_diff(ctl_diff)] == ["safe-pkg", "ghost-after-ctl"]
+
+    # Minor #2: multiple "k": "v" pairs on one package.json line.
+    multi_pkg_diff = (
+        "diff --git a/package.json b/package.json\n+++ b/package.json\n@@ -1,0 +1,1 @@\n"
+        '+    "good-npm": "^1.0.0", "ghost-npm": "^2.0.0"\n'
+    )
+    assert [(d.ecosystem, d.name) for d in extract_from_diff(multi_pkg_diff)] == [
+        ("npm", "good-npm"),
+        ("npm", "ghost-npm"),
+    ]
+
+    # Minor #6: diff-only metadata guards for Cargo.toml and package.json.
+    meta_diff = (
+        "diff --git a/Cargo.toml b/Cargo.toml\n+++ b/Cargo.toml\n@@ -1,0 +1,2 @@\n"
+        '+edition = "2021"\n'
+        '+license = "MIT"\n'
+        "diff --git a/package.json b/package.json\n+++ b/package.json\n@@ -1,0 +1,2 @@\n"
+        '+  "version": "1.2.3",\n'
+        '+  "license": "MIT"\n'
+    )
+    assert extract_from_diff(meta_diff) == []
+
+    # Minor #7: Cargo.lock duplicate crate name across registry+ and git+ blocks.
+    dup_lock = (
+        "[[package]]\n"
+        'name = "dup-crate"\n'
+        'version = "1.0.0"\n'
+        'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
+        "[[package]]\n"
+        'name = "dup-crate"\n'
+        'version = "2.0.0"\n'
+        'source = "git+https://github.com/org/dup-crate#abc"\n'
+    )
+    dup_diff = (
+        "diff --git a/Cargo.lock b/Cargo.lock\n+++ b/Cargo.lock\n"
+        '@@ -1,0 +2,1 @@\n+name = "dup-crate"\n'
+        '@@ -1,0 +6,1 @@\n+name = "dup-crate"\n'
+    )
+    dup_got = [(d.name, d.line) for d in extract_from_diff(dup_diff, file_reader=lambda _p: dup_lock)]
+    assert dup_got == [("dup-crate", 2)]
+
+    # Diff-only Cargo.lock duplicate blocks.
+    dup_diff_only = (
+        "diff --git a/Cargo.lock b/Cargo.lock\n+++ b/Cargo.lock\n@@ -1,0 +1,8 @@\n"
+        "+[[package]]\n"
+        '+name = "dup-only"\n'
+        '+source = "registry+https://github.com/rust-lang/crates.io-index"\n'
+        "+[[package]]\n"
+        '+name = "dup-only"\n'
+        '+source = "git+https://github.com/org/dup-only#abc"\n'
+    )
+    assert [(d.name, d.line) for d in extract_from_diff(dup_diff_only)] == [("dup-only", 2)]

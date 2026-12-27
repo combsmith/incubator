@@ -64,13 +64,11 @@ def _git_diff(repo_root: Path, base: str, head: str) -> str:
         cwd=str(root),
         check=False,
         capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
+        text=False,
     )
     if proc.returncode != 0:
-        raise ValueError(f"git diff failed: {proc.stderr.strip()}")
-    return proc.stdout
+        raise ValueError(f"git diff failed: {proc.stderr.decode('utf-8', errors='replace').strip()}")
+    return proc.stdout.decode("utf-8", errors="replace")
 
 
 def _git_show(repo_root: Path, ref: str, rel: str) -> str | None:
@@ -90,11 +88,9 @@ def _git_show(repo_root: Path, ref: str, rel: str) -> str | None:
         cwd=str(root),
         check=False,
         capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
+        text=False,
     )
-    return proc.stdout if proc.returncode == 0 else None
+    return proc.stdout.decode("utf-8", errors="replace") if proc.returncode == 0 else None
 
 
 def _read_repo_file(repo_root: Path, rel: str) -> str | None:
@@ -140,7 +136,12 @@ def _run_cli(
         if args.policy is None and not args.full and not args.diff_file and args.base:
             base_cfg = _git_show(args.repo_root, args.base, ".slopguard.yml")
             policy = (
-                load_policy_from_text(base_cfg, repo_root=args.repo_root, source=f"{args.base}:.slopguard.yml")
+                load_policy_from_text(
+                    base_cfg,
+                    repo_root=args.repo_root,
+                    source=f"{args.base}:.slopguard.yml",
+                    blocklist_reader=lambda rel: _git_show(args.repo_root, args.base, rel),
+                )
                 if base_cfg is not None
                 else default_policy(args.repo_root)
             )
@@ -153,7 +154,7 @@ def _run_cli(
                 diff_text = (
                     in_s.read()
                     if args.diff_file == "-"
-                    else Path(args.diff_file).read_text(encoding="utf-8", errors="replace")
+                    else Path(args.diff_file).read_bytes().decode("utf-8", errors="replace")
                 )
 
                 def _reader(rel: str) -> str | None:

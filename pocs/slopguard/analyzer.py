@@ -200,7 +200,8 @@ def _eval_one(dep: Dependency, policy: Policy, client: RegistryClient, repo_root
                 f"'{dep.name}' matches hallucination blocklist ({eco})",
                 details={"blocklist_match": True, "matched_ecosystem": eco},
             )
-            return _Outcome((f,) if f else (), 0, f is None)
+            if f is not None:
+                return _Outcome((f,), 0, False)
     if dep.ecosystem == "install_url" and dep.ref_kind in {"repo", "skill"} and policy.is_trusted_org(dep.name):
         return _Outcome((), 0, True)
 

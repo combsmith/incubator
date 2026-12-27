@@ -162,6 +162,35 @@ def test_cli_end_to_end_and_errors(tmp_path: Path) -> None:
     )
     assert any(f["name"] == "pr-bypass-pkg" for f in json.loads(bout.getvalue())["findings"])
 
+    # PR head cannot tamper with custom blocklist_paths referenced by base .slopguard.yml.
+    (repo / "custom-bl.json").write_text(
+        json.dumps({"entries": [{"ecosystem": "pip", "name": "blocked-by-base"}]}), encoding="utf-8"
+    )
+    (repo / ".slopguard.yml").write_text("blocklist_paths: [custom-bl.json]\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "base-bl"], check=True)
+    (repo / "custom-bl.json").write_text(json.dumps({"entries": []}), encoding="utf-8")
+    (repo / "requirements.txt").write_text("requests==2.32\nblocked-by-base==0.1\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "tamper-bl"], check=True)
+    bl_out = io.StringIO()
+    assert (
+        main(
+            ["--repo-root", str(repo), "--base", "HEAD~1", "--head", "HEAD", "--format", "json"],
+            client=RegistryClient(
+                transport=lambda u, h, t: HttpResponse(
+                    200, {}, b'{"releases":{"1":[{"upload_time_iso_8601":"2015-01-01T00:00:00Z"}]}}'
+                ),
+                max_retries=0,
+            ),
+            stdout=bl_out,
+        )
+        == 2
+    )
+    assert [(f["rule_id"], f["name"]) for f in json.loads(bl_out.getvalue())["findings"]] == [
+        ("SG003", "blocked-by-base")
+    ]
+
 
 def test_action_yml_security_and_hygiene() -> None:
     raw = (Path(__file__).resolve().parent.parent / "action.yml").read_text(encoding="utf-8")

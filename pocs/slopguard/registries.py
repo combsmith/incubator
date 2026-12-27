@@ -487,7 +487,7 @@ class RegistryClient:
         return self._memo(("pypi", norm), _run)
 
     def check_npm(self, name: str, include_downloads: bool = True) -> LookupResult:
-        enc = urllib.parse.quote(name.lower(), safe="@").replace("%2F", "%2f")
+        enc = urllib.parse.quote(name.strip(), safe="@").replace("%2F", "%2f")
 
         def _meta() -> LookupResult:
             url = f"https://registry.npmjs.org/{enc}"

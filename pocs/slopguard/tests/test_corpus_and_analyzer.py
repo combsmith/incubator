@@ -259,3 +259,15 @@ def test_cross_registry_outage_emits_sg008_and_exit_3() -> None:
     )
     assert ("SG008", "fresh-py", "unverified") in {(f.rule_id, f.name, f.status) for f in r.findings}
     assert r.clean_count == 0 and r.exit_code == 3
+
+
+def test_sg003_off_falls_through_to_sg001(tmp_path: Path) -> None:
+    cfg = tmp_path / ".slopguard.yml"
+    cfg.write_text("rules:\n  SG003: 'off'\n", encoding="utf-8")
+    r = analyze(
+        [Dependency("npm", "react-codeshift", "1.0", "package.json", 1)],
+        load_policy(cfg, tmp_path),
+        RegistryClient(transport=lambda u, h, t: HttpResponse(404, {}, b"{}"), max_retries=0, now_fn=lambda: NOW),
+    )
+    assert [(f.rule_id, f.status) for f in r.findings] == [("SG001", "block")]
+    assert r.exit_code == 2

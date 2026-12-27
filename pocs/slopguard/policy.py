@@ -5,6 +5,7 @@ from __future__ import annotations
 import fnmatch
 import json
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -126,23 +127,32 @@ def _resolve_bl(entry: str, root: Path) -> Path:
     return resolved
 
 
-def load_blocklist(path: Path) -> set[tuple[str, str]]:
-    """Load and validate a JSON hallucination blocklist file."""
+def load_blocklist_from_text(text: str, source: str = "<blocklist>") -> set[tuple[str, str]]:
+    """Parse and validate a JSON hallucination blocklist from raw text."""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise PolicyError(f"Failed to load blocklist {path}: {exc}") from exc
+        data = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise PolicyError(f"Failed to load blocklist {source}: {exc}") from exc
     if not isinstance(data, dict) or not isinstance(data.get("entries"), list):
-        raise PolicyError(f"Invalid blocklist schema in {path}")
+        raise PolicyError(f"Invalid blocklist schema in {source}")
     entries: set[tuple[str, str]] = set()
     for idx, item in enumerate(data["entries"]):
         if not isinstance(item, dict):
             raise PolicyError(f"Invalid blocklist entry #{idx}")
         eco, name = item.get("ecosystem"), item.get("name")
         if not isinstance(eco, str) or eco not in VALID_ECOSYSTEMS or not isinstance(name, str) or not name.strip():
-            raise PolicyError(f"Invalid blocklist entry #{idx} in {path}")
+            raise PolicyError(f"Invalid blocklist entry #{idx} in {source}")
         entries.add((eco, canonicalize_name(eco, name)))
     return entries
+
+
+def load_blocklist(path: Path) -> set[tuple[str, str]]:
+    """Load and validate a JSON hallucination blocklist file."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise PolicyError(f"Failed to load blocklist {path}: {exc}") from exc
+    return load_blocklist_from_text(text, source=str(path))
 
 
 @dataclass(frozen=True)
@@ -187,7 +197,13 @@ def default_policy(repo_root: Path | None = None) -> Policy:
     return Policy(blocklist=bl)
 
 
-def _parse_policy_data(data: Any, cfg_label: str, root: Path, bl: set[tuple[str, str]]) -> Policy:
+def _parse_policy_data(
+    data: Any,
+    cfg_label: str,
+    root: Path,
+    bl: set[tuple[str, str]],
+    blocklist_reader: Callable[[str], str | None] | None = None,
+) -> Policy:
     if data is None:
         return Policy(blocklist=frozenset(bl))
     if not isinstance(data, dict):
@@ -209,7 +225,15 @@ def _parse_policy_data(data: Any, cfg_label: str, root: Path, bl: set[tuple[str,
         else frozenset()
     )
     for entry in _str_list(data.get("blocklist_paths", []), "blocklist_paths"):
-        bl.update(load_blocklist(_resolve_bl(entry, root)))
+        resolved = _resolve_bl(entry, root)
+        if blocklist_reader is not None:
+            rel = resolved.relative_to(root).as_posix()
+            raw_bl = blocklist_reader(rel)
+            if raw_bl is None:
+                raise PolicyError(f"Blocklist not found in base ref: {entry}")
+            bl.update(load_blocklist_from_text(raw_bl, source=rel))
+        else:
+            bl.update(load_blocklist(resolved))
     skip_local = data.get("skip_local_actions", True)
     skip_docker = data.get("skip_docker_actions", True)
     if not isinstance(skip_local, bool) or not isinstance(skip_docker, bool):
@@ -239,7 +263,12 @@ def _parse_policy_data(data: Any, cfg_label: str, root: Path, bl: set[tuple[str,
     )
 
 
-def load_policy_from_text(text: str, repo_root: Path | None = None, source: str = "<policy>") -> Policy:
+def load_policy_from_text(
+    text: str,
+    repo_root: Path | None = None,
+    source: str = "<policy>",
+    blocklist_reader: Callable[[str], str | None] | None = None,
+) -> Policy:
     """Parse `.slopguard.yml` from raw YAML text strictly (used for `--base` policy loading)."""
     root = (repo_root or Path.cwd()).resolve()
     bl = set(load_blocklist(BUNDLED_BLOCKLIST)) if BUNDLED_BLOCKLIST.is_file() else set()
@@ -247,7 +276,7 @@ def load_policy_from_text(text: str, repo_root: Path | None = None, source: str 
         data = yaml.safe_load(text)
     except yaml.YAMLError as exc:
         raise PolicyError(f"Failed to parse YAML policy {source}: {exc}") from exc
-    return _parse_policy_data(data, source, root, bl)
+    return _parse_policy_data(data, source, root, bl, blocklist_reader=blocklist_reader)
 
 
 def load_policy(path: Path | None = None, repo_root: Path | None = None) -> Policy:

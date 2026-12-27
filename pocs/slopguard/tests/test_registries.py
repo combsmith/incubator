@@ -140,6 +140,23 @@ def test_pypi_npm_cargo_go_and_github_lookups() -> None:
     assert c.check_go("example.invalid/../bad").exists is None
 
 
+def test_check_npm_preserves_mixed_case_name() -> None:
+    seen: list[str] = []
+
+    def tr(url: str, h: dict[str, str], t: float) -> HttpResponse:
+        seen.append(url)
+        p = urllib.parse.urlparse(url)
+        if p.hostname == "registry.npmjs.org" and p.path == "/JSONStream":
+            return _jr(200, {"time": {"created": "2015-01-01T00:00:00Z"}})
+        if p.hostname == "api.npmjs.org" and p.path == "/downloads/point/last-week/JSONStream":
+            return _jr(200, {"downloads": 99999})
+        return HttpResponse(404, {}, b"{}")
+
+    res = RegistryClient(transport=tr, max_retries=0, now_fn=lambda: NOW).check_npm("JSONStream")
+    assert res.exists is True and res.downloads == 99999
+    assert "https://registry.npmjs.org/JSONStream" in seen
+
+
 def test_retries_rate_limit_403_and_timeout() -> None:
     calls = 0
     sleeps: list[float] = []

@@ -15,7 +15,6 @@ from urllib.parse import urlparse
 from models import Dependency
 
 _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
-_QUOTED_ITEM = re.compile(r'["\']([^"\']+)["\']')
 _GIT = re.compile(r"\bgit\s+clone\s+(https://[^\s`'\"]+)")
 _GH = re.compile(r"\bgh\s+repo\s+clone\s+([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)")
 _GHURL = re.compile(r"(https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)")
@@ -47,6 +46,54 @@ _PY_META = frozenset(
         "gui-scripts",
         "entry-points",
         "dynamic",
+    }
+)
+_CRG_META = frozenset(
+    {
+        "name",
+        "version",
+        "edition",
+        "rust-version",
+        "authors",
+        "description",
+        "license",
+        "license-file",
+        "readme",
+        "homepage",
+        "documentation",
+        "repository",
+        "keywords",
+        "categories",
+        "workspace",
+        "build",
+        "links",
+        "publish",
+        "default-run",
+        "resolver",
+    }
+)
+_NPM_META = frozenset(
+    {
+        "name",
+        "version",
+        "description",
+        "main",
+        "module",
+        "types",
+        "typings",
+        "license",
+        "author",
+        "homepage",
+        "repository",
+        "private",
+        "type",
+        "sideEffects",
+        "packageManager",
+        "files",
+        "bin",
+        "workspaces",
+        "engines",
+        "browserslist",
     }
 )
 _PIP_SKIP_PREFS = ("-", "git+", "svn+", "hg+", "bzr+", "file:", "/", "./", "../", "ht" + "tp:", "https:")
@@ -96,8 +143,92 @@ class AddedLine:
 # Linear string parsers (avoid backtracking regexes).
 
 
+def _split_lf(text: str) -> list[str]:
+    """Split text strictly on LF (`\\n`), stripping optional trailing CR per line."""
+    lines = [ln.removesuffix("\r") for ln in text.split("\n")]
+    if lines and lines[-1] == "":
+        lines.pop()
+    return lines
+
+
+def _iter_quoted_strings(text: str) -> list[str]:
+    """Linearly extract quote-matched strings (`\"...\"` or `'...'`) respecting backslash escapes."""
+    out: list[str] = []
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch in ('"', "'"):
+            q = ch
+            i += 1
+            buf: list[str] = []
+            closed = False
+            while i < n:
+                c = text[i]
+                if c == "\\" and i + 1 < n and text[i + 1] in (q, "\\"):
+                    buf.append(text[i + 1])
+                    i += 2
+                    continue
+                if c == q:
+                    closed = True
+                    i += 1
+                    break
+                buf.append(c)
+                i += 1
+            if closed and buf:
+                out.append("".join(buf))
+            continue
+        i += 1
+    return out
+
+
+def _read_json_str(s: str, start: int) -> tuple[str, int] | None:
+    if start >= len(s) or s[start] != '"':
+        return None
+    i = start + 1
+    buf: list[str] = []
+    while i < len(s):
+        c = s[i]
+        if c == "\\" and i + 1 < len(s):
+            buf.append(s[i + 1])
+            i += 2
+            continue
+        if c == '"':
+            return "".join(buf), i + 1
+        buf.append(c)
+        i += 1
+    return None
+
+
+def _json_pairs(line: str) -> list[tuple[str, str]]:
+    """Linearly extract all `\"key\": \"value\"` string pairs on a single line."""
+    pairs: list[tuple[str, str]] = []
+    i, n = 0, len(line)
+    while i < n:
+        while i < n and line[i] in " \t,":
+            i += 1
+        if i >= n or line[i] != '"':
+            break
+        k_res = _read_json_str(line, i)
+        if k_res is None:
+            break
+        key, i = k_res
+        while i < n and line[i] in " \t":
+            i += 1
+        if i >= n or line[i] != ":":
+            break
+        i += 1
+        while i < n and line[i] in " \t":
+            i += 1
+        v_res = _read_json_str(line, i)
+        if v_res is None:
+            break
+        val, i = v_res
+        pairs.append((key, val))
+    return pairs
+
+
 def _toml_section(line: str) -> str | None:
-    s = line.strip()
+    s = _strip_hash_comment(line).strip()
     if len(s) >= 2 and s[0] == "[" and s[-1] == "]" and "]" not in s[1:-1]:
         return s[1:-1].strip()
     return None
@@ -377,11 +508,57 @@ def _parse_go_line(st: str, has_ctx: bool, active_blk: str) -> tuple[str, str] |
     return mod, ver
 
 
+def _cargo_lock_allowed_lines(text: str) -> dict[int, bool]:
+    """Map each `name = ...` 1-based line in Cargo.lock to whether its `[[package]]` block is registry+ sourced."""
+    allowed: dict[int, bool] = {}
+    name_line: int | None = None
+    is_registry = False
+
+    def _flush() -> None:
+        if name_line is not None:
+            allowed[name_line] = is_registry
+
+    for idx, line in enumerate(_split_lf(text), 1):
+        st = _strip_hash_comment(line).strip()
+        if st == "[[package]]":
+            _flush()
+            name_line, is_registry = None, False
+            continue
+        kv = _toml_kv(st)
+        if kv is None:
+            continue
+        if kv[0] == "name" and _leading_quoted(kv[1]) is not None:
+            name_line = idx
+        elif kv[0] == "source" and (src := _leading_quoted(kv[1])) is not None:
+            is_registry = src.startswith("registry+")
+    _flush()
+    return allowed
+
+
+def _flush_cargo_lock_block(path: str, buf: list[AddedLine]) -> Dependency | None:
+    name: str | None = None
+    name_ln = 1
+    name_raw = ""
+    is_registry = False
+    for it in buf:
+        st = _strip_hash_comment(it.content).strip()
+        kv = _toml_kv(st)
+        if kv is None:
+            continue
+        if kv[0] == "name" and (cn := _leading_quoted(kv[1])) is not None:
+            name, name_ln, name_raw = cn, it.line, it.content.strip()
+        elif kv[0] == "source" and (src := _leading_quoted(kv[1])) is not None:
+            is_registry = src.startswith("registry+")
+    if name is not None and is_registry:
+        return Dependency("cargo", name, None, path, name_ln, name_raw, "manifest")
+    return None
+
+
 def parse_unified_diff(diff_text: str) -> list[AddedLine]:
     out: list[AddedLine] = []
     path: str | None = None
     ln, old_rem, new_rem, in_h = 0, 0, 0, False
-    for raw in diff_text.splitlines():
+    for raw in _split_lf(diff_text):
         if in_h and path is not None:
             if raw.startswith("\\"):
                 continue
@@ -627,16 +804,16 @@ def _structured(it: AddedLine, kind: str, ctx: dict[str, Any], sec_override: str
                     break
             inner = rhs_val[1:end_idx]
             out_arr: list[Dependency] = []
-            for qm in _QUOTED_ITEM.finditer(inner):
-                d = _pip(it.path, it.line, qm[1])
+            for item_str in _iter_quoted_strings(inner):
+                d = _pip(it.path, it.line, item_str)
                 if d and (kn is None or d.name.lower() in kn):
                     out_arr.append(d)
             return out_arr
         if kv is None and _leading_quoted(it.content) is not None:
             cleaned = _strip_hash_comment(it.content)
             out_multi: list[Dependency] = []
-            for qm in _QUOTED_ITEM.finditer(cleaned):
-                d = _pip(it.path, it.line, qm[1])
+            for item_str in _iter_quoted_strings(cleaned):
+                d = _pip(it.path, it.line, item_str)
                 if d and (kn is None or d.name.lower() in kn):
                     out_multi.append(d)
             return out_multi
@@ -667,24 +844,27 @@ def _structured(it: AddedLine, kind: str, ctx: dict[str, Any], sec_override: str
                 if dep and (kn is None or dep.name in kn):
                     out_npm.append(dep)
             return out_npm
-        kv_j = _json_kv(it.content)
-        if kv_j is None:
+        pairs = _json_pairs(it.content)
+        if not pairs:
             return []
-        name, val, kn = kv_j[0], kv_j[1], ctx.get("names")
-        dep = _npm_dep(it.path, it.line, name, val, it.content)
-        if (
-            dep is None
-            or name in _NPM_SECS
-            or (sec and sec not in _NPM_SECS)
-            or (kn is not None and dep.name not in kn)
-            or (
-                kn is None
-                and not sec
-                and not (val and (val[0] in "0123456789^~><=*" or val.lower().startswith("npm:")))
-            )
-        ):
-            return []
-        return [dep]
+        kn = ctx.get("names")
+        for name, val in pairs:
+            dep = _npm_dep(it.path, it.line, name, val, it.content)
+            if (
+                dep is None
+                or name in _NPM_SECS
+                or (sec and sec not in _NPM_SECS)
+                or (not sec and name in _NPM_META)
+                or (kn is not None and dep.name not in kn)
+                or (
+                    kn is None
+                    and not sec
+                    and not (val and (val[0] in "0123456789^~><=*" or val.lower().startswith("npm:")))
+                )
+            ):
+                continue
+            out_npm.append(dep)
+        return out_npm
     # cargo_toml
     if sec is not None and _CRG_SUB_RE.match(sec):
         return []
@@ -692,6 +872,7 @@ def _structured(it: AddedLine, kind: str, ctx: dict[str, Any], sec_override: str
     if (
         (sec is not None and not _crg_sec(sec))
         or kv_c is None
+        or (sec is None and kv_c[0].lower() in _CRG_META)
         or _NON_REG_PATH_RE.search(kv_c[1])
         or _WS_TRUE_RE.search(kv_c[1])
     ):
@@ -895,25 +1076,12 @@ def _ctx(path: str, kind: str | None, reader: Callable[[str], str | None] | None
     if kind == "package_lock":
         return {"raw": text, "lock_pkgs": _package_lock_map(text)}
     if kind == "cargo_lock":
-        pkgs = _toml(text).get("package", [])
-        return {
-            "raw": text,
-            "sourced": {
-                p["name"]
-                for p in pkgs
-                if isinstance(p, dict)
-                and isinstance(p.get("name"), str)
-                and isinstance(p.get("source"), str)
-                and p["source"].startswith("registry+")
-            }
-            if isinstance(pkgs, list)
-            else set(),
-        }
+        return {"raw": text, "cargo_lock_lines": _cargo_lock_allowed_lines(text)}
     return {}
 
 
 def _context_matches(text: str, items: list[AddedLine]) -> bool:
-    lines = text.splitlines()
+    lines = _split_lf(text)
     return all(1 <= it.line <= len(lines) and lines[it.line - 1] == it.content for it in items)
 
 
@@ -944,7 +1112,8 @@ def _line(
     elif kind == "cargo_lock":
         kv = _toml_kv(it.content)
         if kv and kv[0] == "name" and (cn := _leading_quoted(kv[1])):
-            if (s := ctx.get("sourced")) is None or cn in s:
+            line_map: dict[int, bool] | None = ctx.get("cargo_lock_lines")
+            if line_map is None or line_map.get(it.line, False):
                 out.append(Dependency("cargo", cn, None, it.path, it.line, it.content.strip(), "manifest"))
     elif kind == "go_mod":
         st = it.content.split("//", 1)[0].strip()
@@ -1008,9 +1177,21 @@ def _process_file_lines(
     pl_depth = 0
     pl_head: tuple[int, str, str] | None = None
     pl_buf: list[str] = []
+    cl_buf: list[AddedLine] | None = None
     for it in items:
         if kind in {"pyproject", "cargo_toml"} and not ctx and (found := _toml_section(it.content)) is not None:
             cur_sec = found
+        if kind == "cargo_lock" and not ctx:
+            st_cl = _strip_hash_comment(it.content).strip()
+            if st_cl == "[[package]]":
+                if cl_buf is not None:
+                    if d := _flush_cargo_lock_block(it.path, cl_buf):
+                        deps.append(d)
+                cl_buf = []
+                continue
+            if cl_buf is not None:
+                cl_buf.append(it)
+                continue
         if kind == "package_lock" and not ctx:
             if pl_head is None:
                 entry = _lock_npm_entry(it.content)
@@ -1054,6 +1235,9 @@ def _process_file_lines(
                 go_blk = ""
                 continue
         deps.extend(_line(it, kind, ctx, skip_l, skip_d, sec_override=cur_sec, go_blk=go_blk))
+    if cl_buf is not None and items:
+        if d := _flush_cargo_lock_block(items[0].path, cl_buf):
+            deps.append(d)
     if pl_head is not None and items:
         if d := _flush_lock_block(items[0].path, pl_head[0], pl_head[1], pl_head[2], pl_buf):
             deps.append(d)
