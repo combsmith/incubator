@@ -1360,11 +1360,14 @@ def _is_inline_firewall_step(step: dict[str, Any], vetted_validators: tuple[str,
     if not any(base == v.rstrip("/").lower() for v in vetted_validators):
         return False
     step_with = _as_dict(step.get("with"))
-    cmd = _safe_text(step_with.get("command")).strip()
-    return cmd in {"", "scan-payload"}
+    cmd = _safe_text(step_with.get("command")).strip().lower()
+    return cmd not in {"audit-workflows", "eval"}
 
 
 _ALLOWED_DECISIONS = frozenset({"'invoke_sanitized'", "'read_only_only'"})
+_MAX_EXPR_DEPTH = 64
+_SINGLE_CHAR_TOKENS = frozenset({"(", ")", "[", "]", "!", "<", ">"})
+_WORD_STOP_CHARS = frozenset({"(", ")", "[", "]", "!", "&", "|", "=", "<", ">", "'"})
 
 
 def _tokenize_gha_expr(expr: str) -> list[str] | None:
@@ -1378,11 +1381,11 @@ def _tokenize_gha_expr(expr: str) -> list[str] | None:
             i += 1
             continue
         two = expr[i : i + 2]
-        if two in {"&&", "||", "==", "!="}:
+        if two in {"&&", "||", "==", "!=", "<=", ">="}:
             tokens.append(two)
             i += 2
             continue
-        if ch in {"(", ")", "!"}:
+        if ch in _SINGLE_CHAR_TOKENS:
             tokens.append(ch)
             i += 1
             continue
@@ -1401,7 +1404,7 @@ def _tokenize_gha_expr(expr: str) -> list[str] | None:
             i = j + 1
             continue
         j = i
-        while j < n and not expr[j].isspace() and expr[j] not in {"(", ")", "!", "&", "|", "=", "'"}:
+        while j < n and not expr[j].isspace() and expr[j] not in _WORD_STOP_CHARS:
             j += 1
         if j == i:
             return None
@@ -1410,51 +1413,67 @@ def _tokenize_gha_expr(expr: str) -> list[str] | None:
     return tokens
 
 
+def _is_decision_ref(ref_tokens: list[str], fw_id: str) -> bool:
+    fw_low = fw_id.lower()
+    if len(ref_tokens) == 1:
+        return ref_tokens[0].lower() == f"steps.{fw_low}.outputs.decision"
+    if (
+        len(ref_tokens) == 5
+        and ref_tokens[0].lower() == "steps"
+        and ref_tokens[1] == "["
+        and ref_tokens[2].startswith("'")
+        and ref_tokens[2][1:-1].replace("''", "'").lower() == fw_low
+        and ref_tokens[3] == "]"
+        and ref_tokens[4].lower() == ".outputs.decision"
+    ):
+        return True
+    return False
+
+
 def _parse_and_check_decision(tokens: list[str], fw_id: str) -> bool:
     """Return True iff the parsed boolean expression guarantees decision in {invoke_sanitized, read_only_only}."""
-    target = f"steps.{fw_id.lower()}.outputs.decision"
     pos = 0
 
-    def parse_or() -> bool | None:
+    def parse_or(depth: int = 0) -> bool | None:
         nonlocal pos
-        left = parse_and()
+        left = parse_and(depth)
         if left is None:
             return None
         ok = left
         while pos < len(tokens) and tokens[pos] == "||":
             pos += 1
-            right = parse_and()
+            right = parse_and(depth)
             if right is None:
                 return None
             ok = ok and right
         return ok
 
-    def parse_and() -> bool | None:
+    def parse_and(depth: int = 0) -> bool | None:
         nonlocal pos
-        left = parse_unary()
+        left = parse_unary(depth)
         if left is None:
             return None
         ok = left
         while pos < len(tokens) and tokens[pos] == "&&":
             pos += 1
-            right = parse_unary()
+            right = parse_unary(depth)
             if right is None:
                 return None
             ok = ok or right
         return ok
 
-    def parse_unary() -> bool | None:
+    def parse_unary(depth: int = 0) -> bool | None:
         nonlocal pos
-        if pos >= len(tokens):
+        if depth > _MAX_EXPR_DEPTH or pos >= len(tokens):
             return None
         tok = tokens[pos]
         if tok == "!":
             pos += 1
-            inner = parse_unary()
+            inner = parse_unary(depth + 1)
             return None if inner is None else False
         if tok == "(":
             pos += 1
-            inner = parse_or()
+            inner = parse_or(depth + 1)
             if inner is None or pos >= len(tokens) or tokens[pos] != ")":
                 return None
             pos += 1
@@ -1462,21 +1481,25 @@ def _parse_and_check_decision(tokens: list[str], fw_id: str) -> bool:
         start = pos
         while pos < len(tokens) and tokens[pos] not in {"||", "&&", ")"}:
             if tokens[pos] == "(":
-                depth = 1
+                paren_depth = 1
                 pos += 1
-                while pos < len(tokens) and depth > 0:
-                    depth += (tokens[pos] == "(") - (tokens[pos] == ")")
+                while pos < len(tokens) and paren_depth > 0:
+                    paren_depth += (tokens[pos] == "(") - (tokens[pos] == ")")
                     pos += 1
-                if depth != 0:
+                if paren_depth != 0:
                     return None
                 continue
             pos += 1
         atom = tokens[start:pos]
         if not atom:
             return None
-        if len(atom) == 3 and atom[1] == "==":
-            lhs, rhs = atom[0].lower(), atom[2].lower()
-            return (lhs == target and rhs in _ALLOWED_DECISIONS) or (rhs == target and lhs in _ALLOWED_DECISIONS)
+        if atom.count("==") == 1:
+            eq_idx = atom.index("==")
+            lhs, rhs = atom[:eq_idx], atom[eq_idx + 1 :]
+            if len(rhs) == 1 and rhs[0].lower() in _ALLOWED_DECISIONS and _is_decision_ref(lhs, fw_id):
+                return True
+            if len(lhs) == 1 and lhs[0].lower() in _ALLOWED_DECISIONS and _is_decision_ref(rhs, fw_id):
+                return True
         return False
 
     result = parse_or()
@@ -1487,15 +1510,19 @@ def _if_gates_decision(cond: Any, fw_id: str) -> bool:
     if not isinstance(cond, str):
         return False
     expr = cond.strip()
-    if expr.startswith("${{") and expr.endswith("}}") and expr.find("}}") == len(expr) - 2:
+    if "${{" in expr or "}}" in expr:
+        if not (expr.startswith("${{") and expr.endswith("}}")):
+            return False
         expr = expr[3:-2].strip()
     if not expr:
         return False
     tokens = _tokenize_gha_expr(expr)
     if not tokens:
         return False
+    if any(not tok.startswith("'") and ("${{" in tok or "}}" in tok) for tok in tokens):
+        return False
     for idx in range(len(tokens) - 1):
-        if tokens[idx].lower() == "always" and tokens[idx + 1] == "(":
+        if tokens[idx].lower() in {"always", "failure", "cancelled"} and tokens[idx + 1] == "(":
             return False
     return _parse_and_check_decision(tokens, fw_id)
 

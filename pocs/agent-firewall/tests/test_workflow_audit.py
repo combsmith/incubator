@@ -1642,3 +1642,144 @@ jobs:
         "always_and_decision",
     }
     assert all(f.severity == "error" for f in res.findings if f.rule == "missing-decision-gate")
+
+
+def test_inline_decision_gate_review_hardening_cases(tmp_path: Path) -> None:
+    deep_parens = "(" * 400 + "steps.fw.outputs.decision == 'invoke_sanitized'" + ")" * 400
+    deep_bangs = "!" * 1000 + "steps.fw.outputs.decision == 'invoke_sanitized'"
+    _write(
+        tmp_path,
+        "inline_hardening.yml",
+        f"""
+name: InlineHardening
+on: [issues]
+permissions: {{}}
+jobs:
+  partial_template:
+    permissions:
+      contents: read
+    steps:
+      - id: fw
+        uses: ./pocs/agent-firewall
+      - if: "${{{{ inputs.run_agent }}}} && (steps.fw.outputs.decision == 'invoke_sanitized')"
+        uses: anthropics/claude-code-action@def
+        with:
+          claude_args: --allowedTools "Read"
+  wrapped_failure:
+    permissions:
+      contents: read
+    steps:
+      - id: fw
+        uses: ./pocs/agent-firewall
+      - if: "${{{{ failure() }}}} && (steps.fw.outputs.decision == 'invoke_sanitized')"
+        uses: anthropics/claude-code-action@def
+        with:
+          claude_args: --allowedTools "Read"
+  status_or_combo:
+    permissions:
+      contents: read
+    steps:
+      - id: fw
+        uses: ./pocs/agent-firewall
+      - if: (success() || failure() || cancelled()) && steps.fw.outputs.decision == 'invoke_sanitized'
+        uses: anthropics/claude-code-action@def
+        with:
+          claude_args: --allowedTools "Read"
+  not_cancelled:
+    permissions:
+      contents: read
+    steps:
+      - id: fw
+        uses: ./pocs/agent-firewall
+      - if: "!cancelled() && steps.fw.outputs.decision == 'invoke_sanitized'"
+        uses: anthropics/claude-code-action@def
+        with:
+          claude_args: --allowedTools "Read"
+  deep_paren_bomb:
+    permissions:
+      contents: read
+    steps:
+      - id: fw
+        uses: ./pocs/agent-firewall
+      - if: "{deep_parens}"
+        uses: anthropics/claude-code-action@def
+        with:
+          claude_args: --allowedTools "Read"
+  deep_bang_bomb:
+    permissions:
+      contents: read
+    steps:
+      - id: fw
+        uses: ./pocs/agent-firewall
+      - if: "{deep_bangs}"
+        uses: anthropics/claude-code-action@def
+        with:
+          claude_args: --allowedTools "Read"
+  check_actor_cmd:
+    permissions:
+      contents: read
+    steps:
+      - id: fw
+        uses: ./pocs/agent-firewall
+        with:
+          command: check-actor
+      - uses: anthropics/claude-code-action@def
+        with:
+          claude_args: --allowedTools "Read"
+  dynamic_cmd:
+    permissions:
+      contents: read
+    steps:
+      - id: fw
+        uses: ./pocs/agent-firewall
+        with:
+          command: "${{{{ 'scan-payload' }}}}"
+      - uses: anthropics/claude-code-action@def
+        with:
+          claude_args: --allowedTools "Read"
+  valid_sibling_ge:
+    permissions:
+      contents: read
+    steps:
+      - id: fw
+        uses: ./pocs/agent-firewall
+      - if: github.event.number >= 1 && steps.fw.outputs.decision == 'invoke_sanitized'
+        uses: anthropics/claude-code-action@def
+        with:
+          claude_args: --allowedTools "Read"
+  valid_bracket_step:
+    permissions:
+      contents: read
+    steps:
+      - id: fw
+        uses: ./pocs/agent-firewall
+      - if: steps['fw'].outputs.decision == 'invoke_sanitized'
+        uses: anthropics/claude-code-action@def
+        with:
+          claude_args: --allowedTools "Read"
+  audit_workflows_exempt:
+    permissions:
+      contents: read
+    steps:
+      - id: fw
+        uses: ./pocs/agent-firewall
+        with:
+          command: audit-workflows
+      - uses: anthropics/claude-code-action@def
+        with:
+          claude_args: --allowedTools "Read"
+""",
+    )
+    res = audit_workflows(tmp_path / "workflows", today=date(2026, 12, 27))
+    assert res.errors == []
+    flagged = {f.job for f in res.findings if f.rule == "missing-decision-gate"}
+    assert flagged == {
+        "partial_template",
+        "wrapped_failure",
+        "status_or_combo",
+        "not_cancelled",
+        "deep_paren_bomb",
+        "deep_bang_bomb",
+        "check_actor_cmd",
+        "dynamic_cmd",
+    }

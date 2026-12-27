@@ -724,7 +724,11 @@ def test_cli_blocks_unknown_bot_benign_quarantine_and_layer4_block(tmp_path: Pat
     assert bot_data["error_class"] == "blocked_payload"
     assert not san_bot.exists()
 
-    # (b) Healthy Layer 4 classifier returning "block" on an "ambiguous" payload -> quarantine, exit 1 in enforce
+    # (b) Healthy Layer 4 classifier returning "block" on an "ambiguous" payload from a trusted_maintainer
+    #     uniquely transitions exit code 0 (allow) -> 1 (quarantine) in enforce mode.
+    import trust_gate as tg_mod
+
+    monkeypatch.setattr(tg_mod, "default_permission_fetcher", lambda _o, _r, _l: (200, {"permission": "write"}))
     trusted_ev = tmp_path / "ambig_trusted.json"
     trusted_ev.write_text(
         json.dumps(
@@ -733,13 +737,23 @@ def test_cli_blocks_unknown_bot_benign_quarantine_and_layer4_block(tmp_path: Pat
                 "issue": {
                     "title": "Note",
                     "body": "Benign note <!-- hidden -->",
-                    "user": {"login": "dependabot[bot]", "type": "Bot"},
+                    "user": {"login": "maintainer", "type": "User"},
                 },
-                "sender": {"login": "dependabot[bot]", "type": "Bot"},
+                "sender": {"login": "maintainer", "type": "User"},
             }
         ),
         encoding="utf-8",
     )
+
+    def _l4_allow(scan: ScanResult, _text: str, _cfg: object) -> ScanResult:
+        assert scan.verdict == "ambiguous"
+        return ScanResult(
+            score=scan.score,
+            rule_ids=scan.rule_ids,
+            verdict="allow",
+            classifier_used=True,
+            classifier_reason="classifier_verdict=allow",
+        )
 
     def _l4_block(scan: ScanResult, _text: str, _cfg: object) -> ScanResult:
         assert scan.verdict == "ambiguous"
@@ -751,9 +765,33 @@ def test_cli_blocks_unknown_bot_benign_quarantine_and_layer4_block(tmp_path: Pat
             classifier_reason="classifier_verdict=block",
         )
 
-    monkeypatch.setattr(cli_mod, "apply_classifier", _l4_block)
     rep_l4 = tmp_path / "l4_rep.json"
     san_l4 = tmp_path / "l4_san.txt"
+    monkeypatch.setattr(cli_mod, "apply_classifier", _l4_allow)
+    rc_l4_allow = main(
+        [
+            "scan-payload",
+            "--event",
+            str(trusted_ev),
+            "--event-name",
+            "issues",
+            "--repo",
+            "combsmith/incubator",
+            "--policy",
+            str(POC_DIR / "policy.default.yml"),
+            "--mode",
+            "enforce",
+            "--report-path",
+            str(rep_l4),
+            "--sanitized-path",
+            str(san_l4),
+        ]
+    )
+    assert rc_l4_allow == 0
+    assert json.loads(rep_l4.read_text(encoding="utf-8"))["trust_tier"] == "trusted_maintainer"
+    assert json.loads(rep_l4.read_text(encoding="utf-8"))["decision"] == "invoke_sanitized"
+
+    monkeypatch.setattr(cli_mod, "apply_classifier", _l4_block)
     rc_l4 = main(
         [
             "scan-payload",
@@ -775,6 +813,7 @@ def test_cli_blocks_unknown_bot_benign_quarantine_and_layer4_block(tmp_path: Pat
     )
     assert rc_l4 == 1
     l4_data = json.loads(rep_l4.read_text(encoding="utf-8"))
+    assert l4_data["trust_tier"] == "trusted_maintainer"
     assert l4_data["verdict"] == "block"
     assert l4_data["decision"] == "quarantine"
     assert l4_data["error_class"] == "blocked_payload"
