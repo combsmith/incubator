@@ -7,6 +7,7 @@ import json
 import os
 import re
 import secrets
+import ssl
 import unicodedata
 import urllib.error
 import urllib.request
@@ -161,7 +162,8 @@ def https_get_json(url: str, error_class: str, *, max_bytes: int = 256 * 1024) -
     if token := os.environ.get("GITHUB_TOKEN", "").strip():
         headers["Authorization"] = f"Bearer {token}"
     req = urllib.request.Request(url, headers=headers, method="GET")
-    opener = urllib.request.build_opener(_NoRedirectHandler())
+    ctx = ssl.create_default_context()
+    opener = urllib.request.build_opener(_NoRedirectHandler(), urllib.request.HTTPSHandler(context=ctx))
     try:
         with opener.open(req, timeout=10) as resp:
             body = json.loads(resp.read(max_bytes).decode("utf-8"))
