@@ -608,3 +608,141 @@ def test_cycle3_comments_bom_parse_failure_lf_build_system_and_spellings(tmp_pat
         ("github_actions", "acme/flow2"),
     } <= sp_got
     assert ("cargo", "local-dotted") not in sp_got
+
+
+def test_ordinary_pkgjson_poetry_and_cargo_multiline_and_target_syntax() -> None:
+    # 1. package.json unbalanced '{' inside string literal must not corrupt brace depth (context + diff-only).
+    pkg_brace = (
+        "{\n"
+        '  "scripts": {\n'
+        '    "check": "awk \'{print $1"\n'
+        "  },\n"
+        '  "dependencies": {\n'
+        '    "after-brace": "^1.0.0"\n'
+        "  }\n"
+        "}\n"
+    )
+    pkg_brace_diff = (
+        'diff --git a/package.json b/package.json\n+++ b/package.json\n@@ -1,0 +6,1 @@\n+    "after-brace": "^1.0.0"\n'
+    )
+    assert [(d.ecosystem, d.name) for d in extract_from_diff(pkg_brace_diff, file_reader=lambda _p: pkg_brace)] == [
+        ("npm", "after-brace")
+    ]
+    pkg_brace_no_ctx = (
+        "diff --git a/package.json b/package.json\n+++ b/package.json\n@@ -1,0 +1,7 @@\n"
+        '+  "scripts": {\n'
+        '+    "check": "echo \'{\'"\n'
+        "+  },\n"
+        '+  "dependencies": {\n'
+        '+    "after-brace-noctx": "^1.0.0"\n'
+        "+  }\n"
+    )
+    assert [(d.ecosystem, d.name) for d in extract_from_diff(pkg_brace_no_ctx)] == [("npm", "after-brace-noctx")]
+
+    # 2. package.json Prettier two-line wrapped entry.
+    pkg_wrap = '{\n  "dependencies": {\n    "very-long-wrapped-pkg":\n      "^2.3.4"\n  }\n}\n'
+    pkg_wrap_diff = (
+        "diff --git a/package.json b/package.json\n+++ b/package.json\n@@ -1,0 +3,2 @@\n"
+        '+    "very-long-wrapped-pkg":\n'
+        '+      "^2.3.4"\n'
+    )
+    assert [
+        (d.ecosystem, d.name, d.version) for d in extract_from_diff(pkg_wrap_diff, file_reader=lambda _p: pkg_wrap)
+    ] == [("npm", "very-long-wrapped-pkg", "^2.3.4")]
+    pkg_wrap_no_ctx = (
+        "diff --git a/package.json b/package.json\n+++ b/package.json\n@@ -1,0 +1,4 @@\n"
+        '+  "dependencies": {\n'
+        '+    "wrapped-noctx":\n'
+        '+      "^1.0.0"\n'
+        "+  }\n"
+    )
+    assert [(d.ecosystem, d.name, d.version) for d in extract_from_diff(pkg_wrap_no_ctx)] == [
+        ("npm", "wrapped-noctx", "^1.0.0")
+    ]
+
+    # 3. Poetry dependency subtables (context + diff-only) and path/git skips.
+    poetry_sub = (
+        "[tool.poetry.dependencies.ghost-p-sub]\n"
+        'version = "^1.0"\n'
+        "[tool.poetry.dev-dependencies.ghost-p-dev]\n"
+        'version = "^2.0"\n'
+        "[tool.poetry.group.lint.dependencies.ghost-p-grp]\n"
+        'version = "^3.0"\n'
+        "[tool.poetry.dependencies.local-p-sub]\n"
+        'path = "../local"\n'
+    )
+    poetry_sub_diff = (
+        "diff --git a/pyproject.toml b/pyproject.toml\n+++ b/pyproject.toml\n@@ -1,0 +1,8 @@\n"
+        "+[tool.poetry.dependencies.ghost-p-sub]\n"
+        '+version = "^1.0"\n'
+        "+[tool.poetry.dev-dependencies.ghost-p-dev]\n"
+        '+version = "^2.0"\n'
+        "+[tool.poetry.group.lint.dependencies.ghost-p-grp]\n"
+        '+version = "^3.0"\n'
+        "+[tool.poetry.dependencies.local-p-sub]\n"
+        '+path = "../local"\n'
+    )
+    assert {(d.ecosystem, d.name) for d in extract_from_diff(poetry_sub_diff, file_reader=lambda _p: poetry_sub)} == {
+        ("pip", "ghost-p-sub"),
+        ("pip", "ghost-p-dev"),
+        ("pip", "ghost-p-grp"),
+    }
+    assert {(d.ecosystem, d.name) for d in extract_from_diff(poetry_sub_diff)} == {
+        ("pip", "ghost-p-sub"),
+        ("pip", "ghost-p-dev"),
+        ("pip", "ghost-p-grp"),
+    }
+
+    # 4. Poetry multi-line inline table (full block AND opening-line-only with context).
+    poetry_ml = (
+        '[tool.poetry.dependencies]\npython = "^3.11"\nghost-py-ml = {\n  version = "^1.2",\n  optional = true,\n}\n'
+    )
+    poetry_ml_diff = (
+        "diff --git a/pyproject.toml b/pyproject.toml\n+++ b/pyproject.toml\n@@ -1,0 +3,4 @@\n"
+        "+ghost-py-ml = {\n"
+        '+  version = "^1.2",\n'
+        "+  optional = true,\n"
+        "+}\n"
+    )
+    assert [(d.ecosystem, d.name, d.version) for d in extract_from_diff(poetry_ml_diff)] == [
+        ("pip", "ghost-py-ml", "^1.2")
+    ]
+    poetry_ml_open_only = (
+        "diff --git a/pyproject.toml b/pyproject.toml\n+++ b/pyproject.toml\n@@ -1,0 +3,1 @@\n+ghost-py-ml = {\n"
+    )
+    assert [
+        (d.ecosystem, d.name) for d in extract_from_diff(poetry_ml_open_only, file_reader=lambda _p: poetry_ml)
+    ] == [("pip", "ghost-py-ml")]
+
+    # 5. Cargo multi-line inline table (including package rename) and quoted target cfg subtables.
+    cargo_ml_diff = (
+        "diff --git a/Cargo.toml b/Cargo.toml\n+++ b/Cargo.toml\n@@ -1,0 +1,11 @@\n"
+        "+[dependencies]\n"
+        "+ghost-cargo-ml = {\n"
+        '+  version = "1.0",\n'
+        '+  features = ["a"],\n'
+        "+}\n"
+        "+aliased-ml = {\n"
+        '+  package = "real-cargo-ml",\n'
+        '+  version = "0.5",\n'
+        "+}\n"
+        "+local-ml = {\n"
+        '+  path = "../loc",\n'
+        "+}\n"
+    )
+    assert {(d.ecosystem, d.name, d.version) for d in extract_from_diff(cargo_ml_diff)} == {
+        ("cargo", "ghost-cargo-ml", "1.0"),
+        ("cargo", "real-cargo-ml", "0.5"),
+    }
+
+    cargo_tgt_diff = (
+        "diff --git a/Cargo.toml b/Cargo.toml\n+++ b/Cargo.toml\n@@ -1,0 +1,4 @@\n"
+        "+[target.'cfg(unix)'.dependencies.ghost-unix]\n"
+        '+version = "0.1"\n'
+        '+[target."cfg(target_os = \\"linux\\")".dependencies.ghost-linux]\n'
+        '+version = "0.2"\n'
+    )
+    assert {(d.ecosystem, d.name) for d in extract_from_diff(cargo_tgt_diff)} == {
+        ("cargo", "ghost-unix"),
+        ("cargo", "ghost-linux"),
+    }

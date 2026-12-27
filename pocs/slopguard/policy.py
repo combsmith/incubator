@@ -113,24 +113,30 @@ def _parse_rules(raw: Any) -> dict[str, str]:
     return out
 
 
-def _normalize_bl_rel(entry: str) -> str:
+def normalize_repo_rel(entry: str, label: str = "blocklist_paths") -> str:
+    """Lexically normalize a repo-relative POSIX path without following working-tree symlinks."""
     if "\x00" in entry:
-        raise PolicyError("Null byte in blocklist_paths")
+        raise PolicyError(f"Null byte in {label}")
     if entry.startswith(("/", "\\")) or PurePosixPath(entry).is_absolute() or PureWindowsPath(entry).is_absolute():
-        raise PolicyError(f"Absolute paths are not allowed for blocklist_paths: {entry}")
+        raise PolicyError(f"Absolute paths are not allowed for {label}: {entry}")
+    subject = "Blocklist" if label == "blocklist_paths" else label
     parts: list[str] = []
     for part in entry.replace("\\", "/").split("/"):
         if part in ("", "."):
             continue
         if part == "..":
             if not parts:
-                raise PolicyError(f"Blocklist path outside repo root: {entry}")
+                raise PolicyError(f"{subject} path outside repo root: {entry}")
             parts.pop()
             continue
         parts.append(part)
     if not parts:
-        raise PolicyError(f"Invalid blocklist path: {entry}")
+        raise PolicyError(f"Invalid {label} path: {entry}")
     return "/".join(parts)
+
+
+def _normalize_bl_rel(entry: str) -> str:
+    return normalize_repo_rel(entry, "blocklist_paths")
 
 
 def _resolve_bl(entry: str, root: Path) -> Path:

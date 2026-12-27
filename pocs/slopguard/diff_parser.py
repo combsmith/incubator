@@ -20,9 +20,6 @@ _GH = re.compile(r"\bgh\s+repo\s+clone\s+([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)")
 _GHURL = re.compile(r"(https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)")
 _SEG_SPLIT = re.compile(r"[|;&]+")
 _CMD_TOK = re.compile(r"\b(npx|uvx)\s+([^`'\"]+)")
-_CRG_SUB_RE = re.compile(
-    r"""^(?:workspace\.|target\.[^.]+\.)?(?:dependencies|dev-dependencies|build-dependencies)\.("[^"]+"|'[^']+'|[A-Za-z0-9_-]+)$"""
-)
 _HINTS = frozenset({"install", "skill", "clone", "curl", "wget", "download"})
 _NPM_SECS = frozenset({"dependencies", "devDependencies", "peerDependencies", "optionalDependencies"})
 _NPM_SKIP_PREFS = ("workspace:", "file:", "link:", "portal:", "git+", "github:", "https://", "ht" + "tp://")
@@ -303,6 +300,139 @@ def _json_kv(line: str) -> tuple[str, str] | None:
     return key, v_res[0]
 
 
+def _json_key_only(line: str) -> str | None:
+    s = line.strip()
+    k_res = _read_json_str(s, 0)
+    if k_res is None:
+        return None
+    key, idx = k_res
+    return key if s[idx:].strip() == ":" else None
+
+
+def _json_str_only(line: str) -> str | None:
+    s = line.strip().rstrip(",").strip()
+    v_res = _read_json_str(s, 0)
+    if v_res is None or s[v_res[1] :].strip():
+        return None
+    return v_res[0]
+
+
+def _brace_delta(line: str) -> int:
+    """Count `{` minus `}` outside JSON double-quoted string literals."""
+    delta = 0
+    in_str = False
+    i, n = 0, len(line)
+    while i < n:
+        ch = line[i]
+        if in_str:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == '"':
+                in_str = False
+        elif ch == '"':
+            in_str = True
+        elif ch == "{":
+            delta += 1
+        elif ch == "}":
+            delta -= 1
+        i += 1
+    return delta
+
+
+def _toml_brace_delta(line: str) -> int:
+    """Count `{` minus `}` outside TOML comments and quoted strings."""
+    s = _strip_hash_comment(line)
+    delta = 0
+    quote: str | None = None
+    i, n = 0, len(s)
+    while i < n:
+        ch = s[i]
+        if quote:
+            if ch == "\\" and quote == '"':
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+        elif ch in ('"', "'"):
+            quote = ch
+        elif ch == "{":
+            delta += 1
+        elif ch == "}":
+            delta -= 1
+        i += 1
+    return delta
+
+
+def _split_toml_key_path(sec: str) -> list[str] | None:
+    parts: list[str] = []
+    i, n = 0, len(sec)
+    while i < n:
+        while i < n and sec[i].isspace():
+            i += 1
+        if i >= n:
+            break
+        if sec[i] in ('"', "'"):
+            q = sec[i]
+            i += 1
+            buf: list[str] = []
+            closed = False
+            while i < n:
+                ch = sec[i]
+                if ch == "\\" and q == '"' and i + 1 < n:
+                    buf.append(sec[i + 1])
+                    i += 2
+                    continue
+                if ch == q:
+                    closed = True
+                    i += 1
+                    break
+                buf.append(ch)
+                i += 1
+            if not closed:
+                return None
+            parts.append("".join(buf))
+        else:
+            start = i
+            while i < n and sec[i] != ".":
+                i += 1
+            tok = sec[start:i].strip()
+            if not tok:
+                return None
+            parts.append(tok)
+        while i < n and sec[i].isspace():
+            i += 1
+        if i < n:
+            if sec[i] != ".":
+                return None
+            i += 1
+    return parts or None
+
+
+def _cargo_sub_crate(sec: str) -> str | None:
+    parts = _split_toml_key_path(sec)
+    if not parts:
+        return None
+    if len(parts) == 2 and parts[0] in _CRG_SECS:
+        return parts[1]
+    if len(parts) == 3 and parts[0] == "workspace" and parts[1] == "dependencies":
+        return parts[2]
+    if len(parts) == 4 and parts[0] == "target" and parts[2] in _CRG_SECS:
+        return parts[3]
+    return None
+
+
+def _poetry_sub_pkg(sec: str) -> str | None:
+    parts = _split_toml_key_path(sec)
+    if not parts:
+        return None
+    if len(parts) == 4 and parts[:2] == ["tool", "poetry"] and parts[2] in {"dependencies", "dev-dependencies"}:
+        return parts[3]
+    if len(parts) == 6 and parts[:3] == ["tool", "poetry", "group"] and parts[4] == "dependencies":
+        return parts[5]
+    return None
+
+
 def _json_sec_open(line: str) -> str | None:
     s = line.strip()
     if not s.endswith("{"):
@@ -399,14 +529,20 @@ def _flush_lock_block(path: str, ln: int, fallback: str, raw_header: str, buf: l
 
 def _strip_hash_comment(line: str) -> str:
     quote: str | None = None
-    for idx, ch in enumerate(line):
+    i, n = 0, len(line)
+    while i < n:
+        ch = line[i]
         if quote:
+            if ch == "\\" and quote == '"':
+                i += 2
+                continue
             if ch == quote:
                 quote = None
         elif ch in ('"', "'"):
             quote = ch
         elif ch == "#":
-            return line[:idx]
+            return line[:i]
+        i += 1
     return line
 
 
@@ -663,11 +799,70 @@ def _split_npm_alias(target: str) -> tuple[str, str | None]:
     return (target[:idx], target[idx + 1 :] or None) if idx > 0 else (target, None)
 
 
+def _collapse_multiline_inline_tables(text: str) -> str:
+    """Normalize TOML 1.1 multi-line inline tables (newlines, comments, trailing commas) for `tomllib`."""
+    out: list[str] = []
+    depth = 0
+    quote: str | None = None
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if quote:
+            out.append(ch)
+            if ch == "\\" and quote == '"' and i + 1 < n:
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+        elif ch in ('"', "'"):
+            quote = ch
+            out.append(ch)
+        elif ch == "#":
+            end = text.find("\n", i)
+            if depth == 0:
+                out.append(text[i:] if end < 0 else text[i:end])
+            if end < 0:
+                break
+            i = end
+            continue
+        elif ch == "{":
+            depth += 1
+            out.append(ch)
+        elif ch == "}":
+            depth = max(0, depth - 1)
+            out.append(ch)
+        elif ch == "\n" and depth > 0:
+            out.append(" ")
+        elif ch == "," and depth > 0:
+            j = i + 1
+            while j < n:
+                if text[j] in " \t\r\n":
+                    j += 1
+                elif text[j] == "#":
+                    nl = text.find("\n", j)
+                    j = n if nl < 0 else nl + 1
+                else:
+                    break
+            if j < n and text[j] == "}":
+                i += 1
+                continue
+            out.append(ch)
+        else:
+            out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def _toml(text: str) -> dict[str, Any] | None:
+    clean = _strip_bom(text)
     try:
-        d = tomllib.loads(_strip_bom(text))
+        d = tomllib.loads(clean)
     except tomllib.TOMLDecodeError:
-        return None
+        try:
+            d = tomllib.loads(_collapse_multiline_inline_tables(clean))
+        except tomllib.TOMLDecodeError:
+            return None
     return d if isinstance(d, dict) else None
 
 
@@ -686,7 +881,7 @@ def _j_secs(text: str) -> dict[int, str]:
         if depth == 1 and (found := _json_sec_open(ln)) is not None:
             cur = found
         out[i] = cur
-        depth += ln.count("{") - ln.count("}")
+        depth += _brace_delta(ln)
         if depth <= 1:
             cur = ""
     return out
@@ -809,17 +1004,20 @@ def _py_sec(s: str) -> bool:
 
 
 def _crg_sec(s: str) -> bool:
+    parts = _split_toml_key_path(s)
+    if not parts:
+        return False
     return (
-        s in _CRG_SECS
-        or s == "workspace.dependencies"
-        or (s.startswith("target.") and s.endswith((".dependencies", ".dev-dependencies", ".build-dependencies")))
+        (len(parts) == 1 and parts[0] in _CRG_SECS)
+        or (len(parts) == 2 and parts[0] == "workspace" and parts[1] == "dependencies")
+        or (len(parts) == 3 and parts[0] == "target" and parts[2] in _CRG_SECS)
     )
 
 
 def _structured(it: AddedLine, kind: str, ctx: dict[str, Any], sec_override: str | None = None) -> list[Dependency]:
     sec: str | None = ctx.get("sections", {}).get(it.line) if ctx else sec_override
     if kind == "pyproject":
-        if sec is not None and not _py_sec(sec):
+        if sec is not None and (not _py_sec(sec) or _poetry_sub_pkg(sec) is not None):
             return []
         kn = ctx.get("names")
         kv = _toml_kv(it.content)
@@ -865,7 +1063,7 @@ def _structured(it: AddedLine, kind: str, ctx: dict[str, Any], sec_override: str
                 return []
             if rhs_clean.startswith("{"):
                 ver = _toml_str_field(rhs_clean, "version")
-                if ver is None:
+                if ver is None and (kn is None or kv[0].lower() not in kn):
                     return []
             elif (q_ver := _leading_quoted(rhs_clean)) is not None:
                 if sec is None and not (q_ver and q_ver[0] in "0123456789^~><=*"):
@@ -907,7 +1105,7 @@ def _structured(it: AddedLine, kind: str, ctx: dict[str, Any], sec_override: str
             out_npm.append(dep)
         return out_npm
     # cargo_toml
-    if sec is not None and _CRG_SUB_RE.match(sec):
+    if sec is not None and _cargo_sub_crate(sec) is not None:
         return []
     kv_c = _toml_kv(it.content)
     if (sec is not None and not _crg_sec(sec)) or kv_c is None:
@@ -964,9 +1162,38 @@ def _cargo_subtables(items: list[AddedLine], known: dict[str, str | None] | None
     for it in items:
         if (found := _toml_section(it.content)) is not None:
             _flush()
-            sm = _CRG_SUB_RE.match(found)
-            cur_crate, cur_line, buf = (sm[1].strip("\"'"), it.line, []) if sm else (None, 1, [])
+            sub = _cargo_sub_crate(found)
+            cur_crate, cur_line, buf = (sub, it.line, []) if sub is not None else (None, 1, [])
         elif cur_crate is not None:
+            buf.append(it.content)
+    _flush()
+    return out
+
+
+def _poetry_subtables(items: list[AddedLine], known: set[str] | None) -> list[Dependency]:
+    """Extract `[tool.poetry.*.dependencies.<pkg>]` table declarations from sequential lines."""
+    out: list[Dependency] = []
+    cur_pkg: str | None = None
+    cur_line = 1
+    buf: list[str] = []
+
+    def _flush() -> None:
+        if cur_pkg is None or cur_pkg.lower() == "python":
+            return
+        body = "\n".join(_strip_hash_comment(ln) for ln in buf)
+        if _NON_REG_PATH_RE.search(body):
+            return
+        if known is not None and cur_pkg.lower() not in known:
+            return
+        ver = _toml_str_field(body, "version")
+        out.append(Dependency("pip", cur_pkg, ver, items[0].path, cur_line, f"[{cur_pkg}]", "manifest"))
+
+    for it in items:
+        if (found := _toml_section(it.content)) is not None:
+            _flush()
+            sub = _poetry_sub_pkg(found)
+            cur_pkg, cur_line, buf = (sub, it.line, []) if sub is not None else (None, 1, [])
+        elif cur_pkg is not None:
             buf.append(it.content)
     _flush()
     return out
@@ -1235,13 +1462,45 @@ def _process_file_lines(
     cur_sec: str | None = None
     go_blk = ""
     j_depth = 0
+    pending_jkey: tuple[int, str, str] | None = None
+    ml_buf: tuple[int, str, str | None, list[str]] | None = None
+    ml_depth = 0
     pl_depth = 0
     pl_head: tuple[int, str, str] | None = None
     pl_buf: list[str] = []
     cl_buf: list[AddedLine] | None = None
+    path_ref = items[0].path if items else ""
+
+    def _flush_ml() -> None:
+        nonlocal ml_buf, ml_depth
+        if ml_buf is None or kind is None:
+            return
+        s_ln, s_lhs, s_sec, parts = ml_buf
+        joined = " ".join(_strip_hash_comment(p).strip() for p in parts if _strip_hash_comment(p).strip())
+        synth = AddedLine(path_ref, s_ln, f"{s_lhs} = {joined}")
+        deps.extend(_structured(synth, kind, ctx, sec_override=s_sec))
+        ml_buf, ml_depth = None, 0
+
     for it in items:
-        if kind in {"pyproject", "cargo_toml"} and not ctx and (found := _toml_section(it.content)) is not None:
-            cur_sec = found
+        if kind in {"pyproject", "cargo_toml"}:
+            if (found := _toml_section(it.content)) is not None:
+                _flush_ml()
+                if not ctx:
+                    cur_sec = found
+                continue
+            if ml_buf is not None:
+                ml_buf[3].append(it.content)
+                ml_depth += _toml_brace_delta(it.content)
+                if ml_depth <= 0:
+                    _flush_ml()
+                continue
+            if (kv_ml := _toml_kv(it.content)) is not None:
+                rhs_ml = _strip_hash_comment(kv_ml[1]).strip()
+                if rhs_ml.startswith("{") and (d_ml := _toml_brace_delta(kv_ml[1])) > 0:
+                    raw_lhs = it.content.partition("=")[0].strip()
+                    ml_buf = (it.line, raw_lhs, cur_sec, [kv_ml[1]])
+                    ml_depth = d_ml
+                    continue
         if kind == "cargo_lock" and not ctx:
             st_cl = _strip_hash_comment(it.content).strip()
             if st_cl == "[[package]]":
@@ -1259,7 +1518,7 @@ def _process_file_lines(
                 if entry is not None:
                     _, fallback = entry
                     after_brace = it.content.partition(":")[2]
-                    pl_depth = after_brace.count("{") - after_brace.count("}")
+                    pl_depth = _brace_delta(after_brace)
                     pl_head = (it.line, fallback, it.content)
                     pl_buf = [after_brace]
                     if pl_depth <= 0:
@@ -1269,25 +1528,36 @@ def _process_file_lines(
                     continue
             else:
                 pl_buf.append(it.content)
-                pl_depth += it.content.count("{") - it.content.count("}")
+                pl_depth += _brace_delta(it.content)
                 if pl_depth <= 0:
                     if d := _flush_lock_block(it.path, pl_head[0], pl_head[1], pl_head[2], pl_buf):
                         deps.append(d)
                     pl_head, pl_buf, pl_depth = None, [], 0
                 continue
-        if kind == "package_json" and not ctx:
-            st_j = it.content.strip()
-            if j_depth == 0 and (jsec := _json_sec_open(it.content)) is not None:
-                cur_sec = jsec
-                j_depth = 1
-                continue
-            if j_depth > 0:
-                j_depth += st_j.count("{") - st_j.count("}")
-                if j_depth <= 0:
-                    deps.extend(_line(it, kind, ctx, skip_l, skip_d, sec_override=cur_sec, go_blk=go_blk))
-                    cur_sec = None
-                    j_depth = 0
+        if kind == "package_json":
+            if pending_jkey is not None:
+                if (val_s := _json_str_only(it.content)) is not None:
+                    pk_ln, pk_name, pk_sec = pending_jkey
+                    synth_j = AddedLine(it.path, pk_ln, f"{json.dumps(pk_name)}: {json.dumps(val_s)}")
+                    deps.extend(_structured(synth_j, kind, ctx, sec_override=pk_sec or None))
+                    pending_jkey = None
                     continue
+                pending_jkey = None
+            if not ctx:
+                if j_depth == 0 and (jsec := _json_sec_open(it.content)) is not None:
+                    cur_sec = jsec
+                    j_depth = 1
+                    continue
+                if j_depth > 0:
+                    j_depth += _brace_delta(it.content)
+                    if j_depth <= 0:
+                        deps.extend(_line(it, kind, ctx, skip_l, skip_d, sec_override=cur_sec, go_blk=go_blk))
+                        cur_sec = None
+                        j_depth = 0
+                        continue
+            if (jkey := _json_key_only(it.content)) is not None:
+                pending_jkey = (it.line, jkey, cur_sec or "")
+                continue
         if kind == "go_mod" and not ctx:
             st = it.content.split("//", 1)[0].strip()
             if (blk := _go_block_name(st)) is not None:
@@ -1297,6 +1567,7 @@ def _process_file_lines(
                 go_blk = ""
                 continue
         deps.extend(_line(it, kind, ctx, skip_l, skip_d, sec_override=cur_sec, go_blk=go_blk))
+    _flush_ml()
     if cl_buf is not None and items:
         if d := _flush_cargo_lock_block(items[0].path, cl_buf):
             deps.append(d)
@@ -1305,6 +1576,8 @@ def _process_file_lines(
             deps.append(d)
     if kind == "cargo_toml":
         deps.extend(_cargo_subtables(items, ctx.get("deps")))
+    if kind == "pyproject":
+        deps.extend(_poetry_subtables(items, ctx.get("names")))
     return deps
 
 

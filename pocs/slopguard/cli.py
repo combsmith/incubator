@@ -13,7 +13,7 @@ from typing import TextIO
 
 from analyzer import analyze
 from diff_parser import extract_from_diff, extract_from_directory
-from policy import PolicyError, default_policy, load_policy, load_policy_from_text
+from policy import PolicyError, default_policy, load_policy, load_policy_from_text, normalize_repo_rel
 from registries import RegistryCache, RegistryClient
 from reporters import format_annotations, format_json, format_markdown, format_sarif
 
@@ -134,6 +134,23 @@ def _write(path: Path, text: str, repo_root: Path | None = None) -> None:
         fh.write(text)
 
 
+def _policy_base_rel(policy_path: Path, repo_root: Path) -> str | None:
+    if not policy_path.is_absolute():
+        return normalize_repo_rel(str(policy_path), label="policy")
+    for pol_cand, root_cand in (
+        (Path(os.path.abspath(policy_path)), Path(os.path.abspath(repo_root))),
+        (policy_path.resolve(), repo_root.resolve()),
+    ):
+        try:
+            rel = pol_cand.relative_to(root_cand).as_posix()
+        except ValueError:
+            continue
+        if not rel or rel == ".":
+            raise PolicyError(f"Invalid policy path: {policy_path}")
+        return rel
+    return None
+
+
 def _run_cli(
     args: argparse.Namespace,
     *,
@@ -153,18 +170,23 @@ def _run_cli(
         return 1
 
     try:
-        if args.policy is None and not args.full and not args.diff_file and args.base:
-            base_cfg = _git_show(args.repo_root, args.base, ".slopguard.yml")
-            policy = (
-                load_policy_from_text(
-                    base_cfg,
-                    repo_root=args.repo_root,
-                    source=f"{args.base}:.slopguard.yml",
-                    blocklist_reader=lambda rel: _git_show(args.repo_root, args.base, rel),
-                )
-                if base_cfg is not None
-                else default_policy(args.repo_root)
-            )
+        if not args.full and not args.diff_file and args.base:
+            rel_pol = ".slopguard.yml" if args.policy is None else _policy_base_rel(args.policy, args.repo_root)
+            if rel_pol is not None:
+                base_cfg = _git_show(args.repo_root, args.base, rel_pol)
+                if base_cfg is None:
+                    if args.policy is not None:
+                        raise PolicyError(f"Policy file not found in base ref {args.base}: {rel_pol}")
+                    policy = default_policy(args.repo_root)
+                else:
+                    policy = load_policy_from_text(
+                        base_cfg,
+                        repo_root=args.repo_root,
+                        source=f"{args.base}:{rel_pol}",
+                        blocklist_reader=lambda rel: _git_show(args.repo_root, args.base, rel),
+                    )
+            else:
+                policy = load_policy(args.policy, repo_root=args.repo_root)
         else:
             policy = load_policy(args.policy, repo_root=args.repo_root)
         if args.full:

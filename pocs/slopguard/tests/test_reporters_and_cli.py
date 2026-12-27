@@ -193,6 +193,79 @@ def test_cli_end_to_end_and_errors(tmp_path: Path) -> None:
         ("SG003", "blocked-by-base")
     ]
 
+    # PRRT_kwDOTWRdAs7JPNsc: explicit repo-relative --policy in --base/--head mode must still load from --base.
+    (repo / ".slopguard.yml").write_text("allowlists:\n  pip: [tampered-ok]\n", encoding="utf-8")
+    (repo / "requirements.txt").write_text("requests==2.32\ntampered-ok==0.1\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "tamper-explicit-policy"], check=True)
+    pol_out = io.StringIO()
+    assert (
+        main(
+            [
+                "--repo-root",
+                str(repo),
+                "--base",
+                "HEAD~1",
+                "--head",
+                "HEAD",
+                "--policy",
+                ".slopguard.yml",
+                "--format",
+                "json",
+            ],
+            client=cl404,
+            stdout=pol_out,
+        )
+        == 2
+    )
+    assert any(f["name"] == "tampered-ok" for f in json.loads(pol_out.getvalue())["findings"])
+
+    # Absolute --policy inside repo_root must also load from --base; outside repo_root acts as operator override.
+    pol_abs_out = io.StringIO()
+    assert (
+        main(
+            [
+                "--repo-root",
+                str(repo),
+                "--base",
+                "HEAD~1",
+                "--head",
+                "HEAD",
+                "--policy",
+                str(repo / ".slopguard.yml"),
+                "--format",
+                "json",
+            ],
+            client=cl404,
+            stdout=pol_abs_out,
+        )
+        == 2
+    )
+    assert any(f["name"] == "tampered-ok" for f in json.loads(pol_abs_out.getvalue())["findings"])
+
+    ext_pol = tmp_path / "operator-policy.yml"
+    ext_pol.write_text("allowlists:\n  pip: [tampered-ok]\n", encoding="utf-8")
+    pol_ext_out = io.StringIO()
+    assert (
+        main(
+            [
+                "--repo-root",
+                str(repo),
+                "--base",
+                "HEAD~1",
+                "--head",
+                "HEAD",
+                "--policy",
+                str(ext_pol),
+                "--format",
+                "json",
+            ],
+            client=cl404,
+            stdout=pol_ext_out,
+        )
+        == 0
+    )
+
 
 def test_action_yml_security_and_hygiene() -> None:
     raw = (Path(__file__).resolve().parent.parent / "action.yml").read_text(encoding="utf-8")
