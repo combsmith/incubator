@@ -17,7 +17,7 @@ bot_allowlist:
 
 tier_actions:
   trusted_maintainer: invoke_sanitized
-  verified_bot: invoke_sanitized
+  verified_bot: read_only_only
   external_contributor: read_only_only
   unknown_bot: quarantine
   external_data_feed: quarantine

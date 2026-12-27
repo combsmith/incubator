@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import date
 from pathlib import Path
 
-from workflow_audit import audit_workflows, compute_effective_permissions, load_waivers
+from workflow_audit import DEFAULT_AGENT_PATTERNS, audit_workflows, compute_effective_permissions, load_waivers
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -436,7 +436,10 @@ jobs:
     res = audit_workflows(tmp_path / "workflows", today=date(2026, 12, 26))
     for idx in range(4):
         wf_rules = {f.rule for f in res.findings if f.workflow == f"case{idx}.yml"}
-        assert "split-trust-writable-script" in wf_rules, f"Missing script finding for case{idx}: {wf_rules}"
+        if idx == 1:
+            assert "split-trust-tool-allowlist" in wf_rules, f"Missing unrestricted-bash for case1: {wf_rules}"
+        else:
+            assert "split-trust-writable-script" in wf_rules, f"Missing script finding for case{idx}: {wf_rules}"
         assert "unsafe-run-interpolation" in wf_rules, f"Missing interp finding for case{idx}: {wf_rules}"
 
 
@@ -513,3 +516,255 @@ jobs:
     )
     res = audit_workflows(tmp_path / "workflows", today=date(2026, 12, 26))
     assert any(f.job == "poster" and f.rule == "split-trust-write-job" for f in res.findings)
+
+
+def test_cycle3_validator_non_spoofable_missing_and_non_string_name(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        "spoof_setup.yml",
+        """
+name: SpoofSetup
+on: [workflow_dispatch]
+permissions: {}
+jobs:
+  analyst:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@abc
+        with:
+          persist-credentials: false
+      - uses: anthropics/claude-code-action@def
+        with:
+          claude_args: --allowedTools "Read,Grep"
+  no_validator_push:
+    needs: [analyst]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@abc
+        with:
+          persist-credentials: false
+      - name: Check Python toolchain
+        uses: actions/setup-python@xyz
+      - name: 2026
+        run: echo "Aggregate summary"
+      - run: git push origin main
+  no_validator_silent:
+    needs: [analyst]
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/checkout@abc
+        with:
+          persist-credentials: false
+      - name: 2026
+        run: echo "custom step"
+  gh_merge_no_validator:
+    needs: [analyst]
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@abc
+        with:
+          persist-credentials: false
+      - run: gh pr merge 12 --squash
+""",
+    )
+    res = audit_workflows(tmp_path / "workflows", today=date(2026, 12, 26))
+    assert res.errors == []
+    flagged = {f.job for f in res.findings if f.rule == "split-trust-write-job"}
+    assert flagged == {"no_validator_push", "no_validator_silent", "gh_merge_no_validator"}
+
+
+def test_cycle3_secrets_services_tools_flags_waiver_pin_and_extensible_agents(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        "secrets_and_tools.yml",
+        """
+name: SecretsTools
+on: [workflow_run]
+permissions: {}
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    container:
+      image: python:3.11
+      credentials:
+        password: ${{ secrets['gh_pat_container'] }}
+    services:
+      db:
+        image: postgres:16
+        env:
+          DB_TOKEN: ${{ secrets.gh_pat_service }}
+        credentials:
+          password: ${{ secrets.app_private_key }}
+    steps:
+      - uses: actions/checkout@abc
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.workflow_run.head_sha }}
+      - uses: anthropics/claude-code-action@def
+        with:
+          claude_args: --allowedTools "Read" "Bash(bash:*)" --dangerously-skip-permissions --permission-mode bypassPermissions
+      - run: |
+          echo "${{ toJSON(secrets) }}" && gh pr checkout 5
+      - uses: actions/github-script@abc
+        with:
+          script: |
+            console.log("${{ github.head_ref }}", "${{ github.event['issue'] }}")
+  b:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@abc
+        with:
+          persist-credentials: false
+      - uses: anthropics/claude-code-action@def
+        with:
+          claude_args: --allowedTools "Read BogusTool"
+  e:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@abc
+        with:
+          persist-credentials: false
+      - uses: anthropics/claude-code-action@def
+        with:
+          claude_args: --allowedTools "Read,Write(out/**),Bash(python3 /home/runner/work/org/repo/out/x.py)"
+""",
+    )
+    res = audit_workflows(
+        tmp_path / "workflows",
+        agent_patterns=(*DEFAULT_AGENT_PATTERNS, "custom-vendor/my-agent"),
+        today=date(2026, 12, 26),
+    )
+    assert res.errors == []
+    a_secrets = {d for f in res.findings if f.job == "a" and f.rule == "agent-write-secret" for d in f.details}
+    assert {"gh_pat_container", "gh_pat_service", "app_private_key", "toJSON(secrets)"}.issubset(a_secrets)
+    a_tools = {d for f in res.findings if f.job == "a" and f.rule == "split-trust-tool-allowlist" for d in f.details}
+    assert "unrestricted-bash:Bash(bash:*)" in a_tools
+    assert "flag:--dangerously-skip-permissions" in a_tools
+    assert "flag:bypassPermissions" in a_tools
+    b_tools = {d for f in res.findings if f.job == "b" and f.rule == "split-trust-tool-allowlist" for d in f.details}
+    assert "unknown:BogusTool" in b_tools
+    assert any(f.job == "a" and f.rule == "unsafe-run-interpolation" for f in res.findings)
+    assert any(f.job == "a" and f.rule == "prt-head-checkout" for f in res.findings)
+    assert any(f.job == "e" and f.rule == "split-trust-writable-script" for f in res.findings)
+
+    _write(
+        tmp_path,
+        "ext_agents.yml",
+        """
+name: ExtAgents
+on: [workflow_dispatch]
+permissions: {}
+jobs:
+  cli_job:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - run: claude -p "hi"
+  custom_job:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: custom-vendor/my-agent@v1
+""",
+    )
+    res2 = audit_workflows(tmp_path / "workflows", agent_patterns=("custom-vendor/my-agent",), today=date(2026, 12, 26))
+    ext_jobs = {f.job for f in res2.findings if f.rule == "agent-write-permission"}
+    assert {"cli_job", "custom_job"}.issubset(ext_jobs)
+
+    # Scope-pinned waiver rejects unapproved extra permission scope & missing accepted list
+    _write(
+        tmp_path,
+        "scoped.yml",
+        """
+name: Scoped
+on: [workflow_dispatch]
+permissions: {}
+jobs:
+  dev:
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: combsmith/.github-private/.github/workflows/dev-lead-reusable.yml@v1
+""",
+    )
+    pin_waiver = tmp_path / "pin.yml"
+    pin_waiver.write_text(
+        """
+waivers:
+  - id: w-pin
+    workflow: scoped.yml
+    job: dev
+    rule: agent-write-permission
+    owner: don-petry
+    reason: only contents
+    ref: "https://github.com/combsmith/incubator/discussions/115"
+    expires: "2027-06-30"
+    accepted:
+      - contents
+""",
+        encoding="utf-8",
+    )
+    res_pin = audit_workflows(tmp_path / "workflows", waivers_path=pin_waiver, today=date(2026, 12, 26))
+    scoped_findings = [f for f in res_pin.findings if f.workflow == "scoped.yml" and f.rule == "agent-write-permission"]
+    assert len(scoped_findings) == 1
+    assert scoped_findings[0].waived is False
+
+    # Waiver with wrong relative directory path does NOT match basename collision
+    wrong_path_waiver = tmp_path / "wrong_path.yml"
+    wrong_path_waiver.write_text(
+        """
+waivers:
+  - id: w-wrong
+    workflow: other/scoped.yml
+    job: dev
+    rule: agent-write-permission
+    owner: don-petry
+    reason: wrong dir
+    ref: "https://github.com/combsmith/incubator/discussions/115"
+    expires: "2027-06-30"
+    accepted:
+      - contents
+      - pull-requests
+""",
+        encoding="utf-8",
+    )
+    res_wrong = audit_workflows(tmp_path / "workflows", waivers_path=wrong_path_waiver, today=date(2026, 12, 26))
+    wrong_findings = [
+        f for f in res_wrong.findings if f.workflow == "scoped.yml" and f.rule == "agent-write-permission"
+    ]
+    assert wrong_findings[0].waived is False
+
+    # Missing accepted list on scope-pinned rule fails closed
+    no_acc = tmp_path / "no_acc.yml"
+    no_acc.write_text(
+        """
+waivers:
+  - id: w-noacc
+    workflow: scoped.yml
+    job: dev
+    rule: agent-write-permission
+    owner: don-petry
+    reason: unpinned
+    ref: "https://github.com/combsmith/incubator/discussions/115"
+    expires: "2027-06-30"
+""",
+        encoding="utf-8",
+    )
+    _, errs = load_waivers(no_acc, today=date(2026, 12, 26))
+    assert any("accepted" in e for e in errs)

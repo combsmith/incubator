@@ -23,8 +23,8 @@ from normalizer import (
 )
 from scanner import ClassifierConfig, ScanResult, validate_scan_result
 
-HUMAN_LOGIN_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9]))*$")
-BOT_LOGIN_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9]))*(?:\[bot\]|\[beta\])?$")
+HUMAN_LOGIN_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9_]|-(?=[A-Za-z0-9_])){0,38}$")
+BOT_LOGIN_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9_]|-(?=[A-Za-z0-9_])){0,38}(?:\[bot\]|\[beta\])?$")
 TRUST_ORDER: tuple[str, ...] = (
     "external_data_feed",
     "unknown_bot",
@@ -32,7 +32,7 @@ TRUST_ORDER: tuple[str, ...] = (
     "verified_bot",
     "trusted_maintainer",
 )
-UNTRUSTED_TIERS = frozenset({"external_data_feed", "unknown_bot", "external_contributor"})
+UNTRUSTED_TIERS = frozenset({"external_data_feed", "unknown_bot", "external_contributor", "verified_bot"})
 ACTION_ORDER: tuple[str, ...] = (
     "invoke_sanitized",
     "read_only_only",
@@ -243,7 +243,10 @@ def resolve_trust_and_decision(
 
     if validated_scan.verdict == "block":
         decision = "quarantine"
-    elif validated_scan.verdict == "ambiguous" and min_tier in UNTRUSTED_TIERS and tier_action == "invoke_sanitized":
+    elif validated_scan.verdict == "ambiguous" and (
+        (min_tier == "verified_bot" and tier_action != "skip")
+        or (min_tier in UNTRUSTED_TIERS and tier_action == "invoke_sanitized")
+    ):
         decision = "quarantine"
     else:
         decision = tier_action

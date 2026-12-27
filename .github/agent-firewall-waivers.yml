@@ -1,6 +1,6 @@
 # External expiring waivers for intentional existing combsmith/incubator agent workflows.
 # Thin-caller stubs are synced verbatim from combsmith/.github (cannot carry inline waivers).
-# All waivers expire 2027-06-30; audit-workflows fails closed on expiry or malformed entries.
+# All waivers expire 2027-06-30; audit-workflows fails closed on expiry, malformed entries, or unpinned scopes/secrets/tools.
 waivers:
   - id: af-waive-persona-mention-secrets
     workflow: persona-mention.yml
@@ -10,6 +10,8 @@ waivers:
     reason: "Verbatim org thin-caller stub passes secrets: inherit to first-party persona-mention reusable pending central hardening."
     ref: "https://github.com/combsmith/incubator/discussions/115"
     expires: "2027-06-30"
+    accepted:
+      - "secrets: inherit"
 
   - id: af-waive-pr-review-mention-perm
     workflow: pr-review-mention.yml
@@ -19,6 +21,8 @@ waivers:
     reason: "Verbatim org thin-caller stub cascades pull-requests: write to pr-review-mention reusable pending split-trust migration."
     ref: "https://github.com/combsmith/incubator/discussions/115"
     expires: "2027-06-30"
+    accepted:
+      - "pull-requests"
 
   - id: af-waive-pr-review-mention-secrets
     workflow: pr-review-mention.yml
@@ -28,15 +32,20 @@ waivers:
     reason: "Verbatim org thin-caller stub passes secrets: inherit to first-party pr-review-mention reusable pending central hardening."
     ref: "https://github.com/combsmith/incubator/discussions/115"
     expires: "2027-06-30"
+    accepted:
+      - "secrets: inherit"
 
   - id: af-waive-pr-auto-review-secrets
     workflow: pr-auto-review.yml
     job: pr-auto-review
     rule: agent-write-secret
     owner: don-petry
-    reason: "Verbatim org thin-caller stub passes GH_PAT_WORKFLOWS to pr-auto-review reusable for cross-workflow dispatch."
+    reason: "Verbatim org thin-caller stub passes GH_PAT_DON_PETRY/GH_PAT_WORKFLOWS to pr-auto-review reusable for cross-workflow dispatch."
     ref: "https://github.com/combsmith/incubator/discussions/115"
     expires: "2027-06-30"
+    accepted:
+      - "GH_PAT_DON_PETRY"
+      - "GH_PAT_WORKFLOWS"
 
   - id: af-waive-feature-ideation-perm
     workflow: feature-ideation.yml
@@ -46,6 +55,9 @@ waivers:
     reason: "Verbatim org thin-caller stub cascades discussions: write and id-token: write to feature-ideation reusable pending central split."
     ref: "https://github.com/combsmith/incubator/discussions/115"
     expires: "2027-06-30"
+    accepted:
+      - "discussions"
+      - "id-token"
 
   - id: af-waive-decision-brief-secrets
     workflow: decision-brief.yml
@@ -55,6 +67,8 @@ waivers:
     reason: "Verbatim org thin-caller stub passes secrets: inherit to private decision-brief reusable pending central hardening."
     ref: "https://github.com/combsmith/incubator/discussions/115"
     expires: "2027-06-30"
+    accepted:
+      - "secrets: inherit"
 
   - id: af-waive-dev-lead-perm
     workflow: dev-lead.yml
@@ -64,6 +78,10 @@ waivers:
     reason: "Verbatim org thin-caller stub cascades contents/pull-requests/issues write scopes to dev-lead reusable pending central split-trust decision."
     ref: "https://github.com/combsmith/incubator/discussions/115"
     expires: "2027-06-30"
+    accepted:
+      - "contents"
+      - "issues"
+      - "pull-requests"
 
   - id: af-waive-dev-lead-secrets
     workflow: dev-lead.yml
@@ -73,6 +91,8 @@ waivers:
     reason: "Verbatim org thin-caller stub passes secrets: inherit to private dev-lead reusable pending central hardening."
     ref: "https://github.com/combsmith/incubator/discussions/115"
     expires: "2027-06-30"
+    accepted:
+      - "secrets: inherit"
 
   - id: af-waive-demand-radar-analyst-script
     workflow: demand-radar-signal.yml
@@ -82,6 +102,8 @@ waivers:
     reason: "Analyst job pairs Write/Edit with executing pocs/demand-radar/analyst_check.py; mitigated temporarily by clean-checkout post-signals gate until FR-2 remediation."
     ref: "https://github.com/combsmith/incubator/discussions/115"
     expires: "2027-06-30"
+    accepted:
+      - "pocs/demand-radar/analyst_check.py"
 
   - id: af-waive-demand-radar-analyst-tools
     workflow: demand-radar-signal.yml
@@ -91,3 +113,6 @@ waivers:
     reason: "Analyst job currently allows unscoped Write/Edit tools; mitigated temporarily by read-only token and clean-checkout post-signals gate until FR-2 path-scoping."
     ref: "https://github.com/combsmith/incubator/discussions/115"
     expires: "2027-06-30"
+    accepted:
+      - "unscoped-write:Write"
+      - "unscoped-write:Edit"

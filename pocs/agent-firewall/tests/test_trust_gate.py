@@ -84,7 +84,7 @@ def test_bot_allowlist_rejects_suffix_spoofing_without_api_call() -> None:
         permission_fetcher=fail_if_called,
     )
     assert verified.trust_tier == "verified_bot"
-    assert verified.decision == "invoke_sanitized"
+    assert verified.decision == "read_only_only"
 
     for fake_login, actor_type in [("evil[bot]", "Bot"), ("helper[beta]", "User")]:
         spoofed = resolve_trust_and_decision(
@@ -253,6 +253,28 @@ tier_actions:
         permission_fetcher=lambda _o, _r, _l: (200, {"permission": "admin"}),
     )
     assert maint_out.decision == "invoke_sanitized"
+    # verified_bot with ambiguous verdict is quarantined (cannot pass through reposted external content)
+    vbot_ambig = resolve_trust_and_decision(
+        actors=[ActorIdentity(login="dependabot[bot]", actor_type="Bot")],
+        has_unattributed_feed=False,
+        scan=ambig,
+        policy=policy,
+        owner="combsmith",
+        repo="incubator",
+        permission_fetcher=lambda _o, _r, _l: (_ for _ in ()).throw(AssertionError("bot skips API")),
+    )
+    assert vbot_ambig.decision == "quarantine"
+    # EMU human login with underscore is accepted
+    emu_out = resolve_trust_and_decision(
+        actors=[ActorIdentity(login="alice_emu", actor_type="User")],
+        has_unattributed_feed=False,
+        scan=ScanResult(score=0, rule_ids=[], verdict="allow"),
+        policy=policy,
+        owner="combsmith",
+        repo="incubator",
+        permission_fetcher=lambda _o, _r, _l: (200, {"permission": "write"}),
+    )
+    assert emu_out.trust_tier == "trusted_maintainer"
 
 
 def test_load_policy_rejects_bad_threshold_limit_and_classifier_types(tmp_path: Path) -> None:

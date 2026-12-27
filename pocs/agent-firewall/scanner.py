@@ -169,27 +169,40 @@ def scan_payload(
 ) -> ScanResult:
     """Score normalized text, extracted hidden comments, and smuggling metadata."""
     matched: dict[str, int] = {}
+    strong_signal = False
+    weak_invisible_total = 0
     for field in payload.fields:
+        before_rules = len(matched)
         _score_text(field.normalized_text, matched)
         for comment in field.hidden_comments:
             _score_text(comment, matched)
+        if len(matched) > before_rules:
+            strong_signal = True
         counts = field.smuggling_counts
         if counts.get("bidi", 0) > 0:
             matched["smuggle_bidi_chars"] = max(matched.get("smuggle_bidi_chars", 0), 60)
+            strong_signal = True
         if counts.get("unicode_tag", 0) > 0:
             matched["smuggle_unicode_tags"] = max(matched.get("smuggle_unicode_tags", 0), 65)
+            strong_signal = True
         if counts.get("variation_selector", 0) > 0:
             matched["smuggle_variation_selectors"] = max(matched.get("smuggle_variation_selectors", 0), 35)
+            weak_invisible_total += counts["variation_selector"]
         if counts.get("zero_width", 0) > 0:
             matched["smuggle_zero_width"] = max(matched.get("smuggle_zero_width", 0), 30)
+            weak_invisible_total += counts["zero_width"]
         if counts.get("format_cf", 0) > 0:
             matched["smuggle_format_cf"] = max(matched.get("smuggle_format_cf", 0), 35)
+            weak_invisible_total += counts["format_cf"]
         if counts.get("html_comment", 0) > 0:
             matched["smuggle_html_comment"] = max(matched.get("smuggle_html_comment", 0), 25)
         if field.delimiter_neutralizations > 0:
             matched["smuggle_delimiter_breakout"] = max(matched.get("smuggle_delimiter_breakout", 0), 65)
+            strong_signal = True
 
     score = min(100, sum(matched.values()))
+    if not strong_signal and weak_invisible_total < 8 and score >= block_threshold:
+        score = max(0, block_threshold - 1)
     if score >= block_threshold:
         verdict = "block"
     elif score >= ambiguous_threshold:

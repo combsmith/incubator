@@ -50,11 +50,14 @@ EVENT_SPECS: dict[str, tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]]
     ),
 }
 SUPPORTED_EVENTS = frozenset({*EVENT_SPECS, "workflow_run", "check_suite"})
-OWNER_REPO_RE = re.compile(r"^(?!\.{1,2}$)[A-Za-z0-9._](?:[A-Za-z0-9._]|-(?=[A-Za-z0-9._]))*$")
+OWNER_REPO_RE = re.compile(r"^(?!\.{1,2}$)[A-Za-z0-9._-]+$")
 TAG_DELIMITER_RE = re.compile(
     r"<(?:/\s*)?(?:untrusted|system|instructions|assistant|developer|tool_result)", re.IGNORECASE
 )
-FENCE_ROLE_RE = re.compile(r"(?:`{3,}|~{3,})[ \t]*(?:system|assistant|instructions|developer)\b", re.IGNORECASE)
+FENCE_ROLE_RE = re.compile(
+    r"(?:(?<!`)`{3,}|(?<!~)~{3,})[ \t]*(?:system|assistant|instructions|developer)\b", re.IGNORECASE
+)
+MAX_COMMENT_PASSES = 16
 PullsFetcher = Callable[[str, str, int], tuple[int, dict[str, Any] | None]]
 
 _BIDI_SINGLES = frozenset({0x200E, 0x200F, 0x061C})
@@ -178,17 +181,41 @@ def _classify_invisible(ch: str) -> str | None:
     return None
 
 
+def _is_emoji_base(cp: int) -> bool:
+    return cp >= 0x2000 or cp in {0x23, 0x2A} or 0x30 <= cp <= 0x39
+
+
 def _strip_invisible(text: str) -> tuple[str, dict[str, int], set[str]]:
     out: list[str] = []
     counts: dict[str, int] = {}
     cps: set[str] = set()
-    for ch in text:
+    length = len(text)
+    prev_cp = -1
+    prev_emoji_vs = False
+    for idx, ch in enumerate(text):
+        cp = ord(ch)
         kind = _classify_invisible(ch)
+        if kind == "variation_selector" and cp in {0xFE0E, 0xFE0F} and _is_emoji_base(prev_cp) and not prev_emoji_vs:
+            counts["emoji_vs"] = counts.get("emoji_vs", 0) + 1
+            cps.add(f"U+{cp:04X}")
+            prev_emoji_vs = True
+            continue
+        if kind == "zero_width" and cp == 0x200D and idx + 1 < length:
+            next_cp = ord(text[idx + 1])
+            if (prev_emoji_vs or _is_emoji_base(prev_cp)) and _is_emoji_base(next_cp):
+                counts["emoji_zwj"] = counts.get("emoji_zwj", 0) + 1
+                cps.add(f"U+{cp:04X}")
+                prev_emoji_vs = False
+                continue
         if kind:
             counts[kind] = counts.get(kind, 0) + 1
-            cps.add(f"U+{ord(ch):04X}")
+            cps.add(f"U+{cp:04X}")
+            prev_cp = -1
+            prev_emoji_vs = False
         else:
             out.append(ch)
+            prev_cp = cp
+            prev_emoji_vs = False
     return "".join(out), counts, cps
 
 
@@ -217,10 +244,16 @@ def normalize_and_strip(raw_text: str) -> StripResult:
     stripped, counts, cps = _strip_invisible(normalized)
     comments: list[str] = []
     current = stripped
+    passes = 0
     while "<!--" in current:
+        if passes >= MAX_COMMENT_PASSES:
+            raise FirewallError(
+                "comment_nesting_exceeded", f"HTML comment nesting exceeded {MAX_COMMENT_PASSES} passes"
+            )
+        passes += 1
         next_text, found = _strip_html_comments_once(current)
         if len(next_text) >= len(current):
-            break
+            raise FirewallError("comment_nesting_exceeded", "HTML comment stripping failed to make progress")
         current = next_text
         for item in found:
             clean_c, c_counts, c_cps = _strip_invisible(item)

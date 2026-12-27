@@ -23,7 +23,7 @@ from normalizer import (
 )
 from scanner import ClassifierConfig, ScanResult, apply_classifier, scan_payload
 from trust_gate import VALID_MODES, GateDecision, build_quarantine_record, load_policy, resolve_trust_and_decision
-from workflow_audit import audit_workflows
+from workflow_audit import DEFAULT_AGENT_PATTERNS, audit_workflows
 
 logger = logging.getLogger(__name__)
 
@@ -95,9 +95,11 @@ def _finalize(
 
 
 def _cmd_audit_workflows(args: argparse.Namespace) -> int:
+    patterns = DEFAULT_AGENT_PATTERNS + tuple(args.agent_pattern or ())
     res = audit_workflows(
         Path(args.workflows_dir),
         waivers_path=Path(args.waivers) if args.waivers else None,
+        agent_patterns=patterns,
         today=date.fromisoformat(args.today) if args.today else None,
     )
     if args.format == "json":
@@ -203,7 +205,11 @@ def _cmd_scan_payload(args: argparse.Namespace) -> int:
                 owner=owner,
                 repo=repo,
             )
-        if sanitized_path is not None and (mode == "audit" or gate.decision != "quarantine"):
+        if (
+            sanitized_path is not None
+            and gate.decision != "skip"
+            and (mode == "audit" or gate.decision != "quarantine")
+        ):
             sanitized_path.parent.mkdir(parents=True, exist_ok=True)
             sanitized_path.write_text("\n\n".join(f.enveloped_text for f in extracted.fields) + "\n", encoding="utf-8")
             out_sanitized = sanitized_path
@@ -325,6 +331,7 @@ def build_parser() -> argparse.ArgumentParser:
     pa.add_argument("--workflows-dir", default=".github/workflows")
     pa.add_argument("--waivers", default=None)
     pa.add_argument("--today", default=None)
+    pa.add_argument("--agent-pattern", action="append", default=[])
     pa.add_argument("--format", choices=["text", "json"], default="text")
     pa.set_defaults(func=_cmd_audit_workflows)
     ps = sub.add_parser("scan-payload")
@@ -343,7 +350,11 @@ def build_parser() -> argparse.ArgumentParser:
     ps.add_argument("--mode", default=None)
     ps.add_argument("--max-raw-bytes", type=int, default=0)
     ps.add_argument("--max-payload-bytes", type=int, default=0)
-    ps.add_argument("--classifier-enabled", action="store_true")
+    ps.add_argument(
+        "--classifier-enabled",
+        action="store_true",
+        help="Require Layer 4 classifier (callback wired via Python API apply_classifier; CLI fails closed with classifier_unavailable).",
+    )
     ps.set_defaults(func=_cmd_scan_payload)
     pc = sub.add_parser("check-actor")
     pc.add_argument("--actor", required=True)

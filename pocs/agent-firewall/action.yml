@@ -7,9 +7,13 @@ inputs:
     required: false
     default: scan-payload
   mode:
-    description: "Execution mode: enforce (default, fail-closed) or audit (warn-only continuation)."
+    description: "Execution mode override (enforce or audit). Empty honors policy.mode (default enforce)."
     required: false
-    default: enforce
+    default: ""
+  github_token:
+    description: "GitHub token for collaborator permission and pulls API lookups (defaults to github.token)."
+    required: false
+    default: ${{ github.token }}
   event_path:
     description: "Path to GitHub event JSON payload (defaults to GITHUB_EVENT_PATH)."
     required: false
@@ -35,7 +39,7 @@ inputs:
     required: false
     default: .github/agent-firewall-waivers.yml
   sanitized_path:
-    description: "Output path for nonce-enveloped sanitized payload text."
+    description: "Output path for nonce-enveloped sanitized payload text (not written on skip or enforce quarantine)."
     required: false
     default: agent-firewall-sanitized.txt
   report_path:
@@ -53,7 +57,7 @@ inputs:
 
 outputs:
   decision:
-    description: "Policy decision: invoke_sanitized, read_only_only, skip, or quarantine."
+    description: "Policy decision (callers MUST gate downstream steps on this output): invoke_sanitized, read_only_only, skip, or quarantine."
     value: ${{ steps.run.outputs.decision }}
   trust_tier:
     description: "Minimum resolved trust tier across all identities."
@@ -62,7 +66,7 @@ outputs:
     description: "Deterministic Layer 2 risk score (0-100)."
     value: ${{ steps.run.outputs.score }}
   sanitized_path:
-    description: "Path to normalized, nonce-enveloped payload artifact."
+    description: "Path to normalized, nonce-enveloped payload artifact (empty on skip or enforce quarantine)."
     value: ${{ steps.run.outputs.sanitized_path }}
   report_path:
     description: "Path to JSON quarantine/audit report."
@@ -78,6 +82,7 @@ runs:
         AF_ACTION_PATH: ${{ github.action_path }}
         AF_COMMAND: ${{ inputs.command }}
         AF_MODE: ${{ inputs.mode }}
+        GITHUB_TOKEN: ${{ inputs.github_token }}
         AF_EVENT_PATH: ${{ inputs.event_path }}
         AF_EVENT_NAME: ${{ inputs.event_name }}
         AF_FEED_PATH: ${{ inputs.feed_path }}
@@ -90,7 +95,20 @@ runs:
         AF_ACTOR_TYPE: ${{ inputs.actor_type }}
       run: |
         set -euo pipefail
+        if ! python3 -c "import yaml" >/dev/null 2>&1; then
+          retry() {
+            "$@" && return 0
+            echo "::warning::'$*' failed — retrying once in 15s"
+            sleep 15
+            "$@"
+          }
+          retry python3 -m pip install -q --only-binary :all: --require-hashes -r "${AF_ACTION_PATH}/requirements.txt"
+        fi
         POLICY="${AF_POLICY_PATH:-${AF_ACTION_PATH}/policy.default.yml}"
+        MODE_ARGS=()
+        if [ -n "${AF_MODE}" ]; then
+          MODE_ARGS=(--mode "${AF_MODE}")
+        fi
         case "${AF_COMMAND}" in
           audit-workflows)
             python3 "${AF_ACTION_PATH}" audit-workflows \
@@ -101,7 +119,7 @@ runs:
             ARGS=(
               scan-payload
               --policy "${POLICY}"
-              --mode "${AF_MODE}"
+              "${MODE_ARGS[@]}"
               --sanitized-path "${AF_SANITIZED_PATH}"
               --report-path "${AF_REPORT_PATH}"
             )
@@ -120,7 +138,7 @@ runs:
               --actor "${AF_ACTOR:-${GITHUB_ACTOR:-}}" \
               --actor-type "${AF_ACTOR_TYPE}" \
               --policy "${POLICY}" \
-              --mode "${AF_MODE}" \
+              "${MODE_ARGS[@]}" \
               --report-path "${AF_REPORT_PATH}"
             ;;
           eval)

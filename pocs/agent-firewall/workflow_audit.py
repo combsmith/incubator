@@ -5,6 +5,7 @@ from __future__ import annotations
 import fnmatch
 import posixpath
 import re
+import shlex
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -21,6 +22,12 @@ DEFAULT_AGENT_PATTERNS: tuple[str, ...] = (
     "combsmith/.github/.github/workflows/feature-ideation-reusable.yml",
     "combsmith/.github-private/.github/workflows/decision-brief-reusable.yml",
     "combsmith/.github-private/.github/workflows/dev-lead-reusable.yml",
+    "combsmith/.github-private/.github/workflows/initiative-planner-reusable.yml",
+)
+VETTED_VALIDATOR_ACTIONS: tuple[str, ...] = (
+    "./pocs/agent-firewall",
+    "combsmith/incubator/pocs/agent-firewall",
+    "combsmith/.github/pocs/agent-firewall",
 )
 WRITE_SCOPES = (
     "actions",
@@ -52,17 +59,61 @@ UNTRUSTED_TRIGGERS = frozenset(
         "workflow_run",
     }
 )
-SENSITIVE_SECRET_NAME_RE = re.compile(r"^(?:GH_PAT[A-Z0-9_]*|APP_PRIVATE_KEY|[A-Z0-9_]*_APP_PRIVATE_KEY)$")
-SENSITIVE_SECRET_REF_RE = re.compile(r"secrets\.(?:GH_PAT[A-Z0-9_]*|APP_PRIVATE_KEY|[A-Z0-9_]*_APP_PRIVATE_KEY)\b")
-EVENT_CTX_RE = re.compile(r"\bgithub\.event\.[A-Za-z0-9_.]+")
-ALLOWED_TOOLS_RE = re.compile(r"""--allowedTools(?:=|\s+)(?:"([^"]+)"|'([^']+)'|(\S+))""")
-BASH_INTERP_RE = re.compile(r"^Bash\((?:python3?|bash|sh)(?:[:\s]+(.*))?\)$")
+HEAD_CHECKOUT_TRIGGERS = frozenset({"pull_request_target", "workflow_run", "issue_comment"})
+KNOWN_TOOLS = frozenset(
+    {
+        "Bash",
+        "Edit",
+        "Glob",
+        "Grep",
+        "LS",
+        "MultiEdit",
+        "NotebookEdit",
+        "NotebookRead",
+        "Read",
+        "Task",
+        "TodoRead",
+        "TodoWrite",
+        "WebFetch",
+        "WebSearch",
+        "Write",
+    }
+)
+INTERP_WILDCARD_NAMES = frozenset({"bash", "sh", "zsh", "dash", "python", "python3", "node", "perl", "ruby"})
+SCOPE_PINNED_RULES = frozenset({"agent-write-permission", "agent-write-secret", "split-trust-tool-allowlist"})
+
+SENSITIVE_SECRET_NAME_RE = re.compile(
+    r"^(?:GH_PAT[A-Z0-9_]*|APP_PRIVATE_KEY|[A-Z0-9_]*_APP_PRIVATE_KEY)$", re.IGNORECASE
+)
+SECRET_REF_EXTRACT_RE = re.compile(
+    r"\bsecrets\s*(?:\.\s*([A-Za-z0-9_]+)|\[\s*['\"]([A-Za-z0-9_]+)['\"]\s*\])", re.IGNORECASE
+)
+TOJSON_SECRETS_RE = re.compile(r"\btoJSON\s*\(\s*secrets\s*\)", re.IGNORECASE)
+EVENT_CTX_RE = re.compile(r"(?:\bgithub\.event\b|\bgithub\.head_ref\b|\btoJSON\s*\(\s*github\.event\b)", re.IGNORECASE)
+BASH_INTERP_RE = re.compile(r"^Bash\((?:python3?|bash|sh|zsh|dash|node|perl|ruby)(?:[:\s]+(.*))?\)$", re.IGNORECASE)
 BASH_DIRECT_SCRIPT_RE = re.compile(r"^Bash\(([^)\s]+)(?:\s[^)]*)?\)$")
-NETWORK_TOOL_RE = re.compile(r"^(?:WebFetch(?:\(.*\))?|Bash\((?:curl|wget|nc)(?:[:\s].*)?\))$")
+NETWORK_TOOL_RE = re.compile(r"^(?:WebFetch(?:\(.*\))?|Bash\((?:curl|wget|nc)(?:[:\s].*)?\))$", re.IGNORECASE)
 WRITE_TOOL_RE = re.compile(r"^(?:Write|Edit|MultiEdit)(?:\(([^)]*)\))?$")
+CLI_AGENT_RUN_RE = re.compile(
+    r"(?:^|[;&|]\s*)(?:npx\s+|uvx\s+|python3?\s+-m\s+)?(?:claude|codex|aider)\b", re.IGNORECASE
+)
 RELEASE_JOB_RE = re.compile(r"(?:release|publish|deploy)", re.IGNORECASE)
-VALIDATOR_STEP_RE = re.compile(r"(?:_check\.py|\bcheck\b|validat|gate|verify)", re.IGNORECASE)
-MUTATE_STEP_RE = re.compile(r"(?:post_signals|post(?:\s|_)|publish|deploy|\.post\()", re.IGNORECASE)
+VALIDATOR_STEP_RE = re.compile(
+    r"(?:_check\.py\b|\b(?:check|validate|validator|validation|verify|schema|gate)\b)", re.IGNORECASE
+)
+MUTATE_STEP_RE = re.compile(
+    r"(?:post_signals|post[-_]comment|\bpost\.py\b|\bpost\s|\bgit\s+push\b|"
+    r"\bgh\s+(?:pr|issue)\s+(?:merge|comment|create|edit|close)\b|\b(?:publish|deploy)\b|\.post\()",
+    re.IGNORECASE,
+)
+GH_API_MUTATE_RE = re.compile(
+    r"(?:(?:-X|--method)\s*(?:POST|PUT|PATCH|DELETE)\b|(?:-f|-F|--field|--raw-field)\b)", re.IGNORECASE
+)
+MUTATING_ACTION_RE = re.compile(r"(?:publish|deploy|create-pull-request|comment|release|gh-pages)", re.IGNORECASE)
+RUN_PR_CHECKOUT_RE = re.compile(r"(?:\bgh\s+pr\s+checkout\b|\bgit\s+fetch\b[^\n]*\bpull/)", re.IGNORECASE)
+WORKSPACE_PREFIX_RE = re.compile(
+    r"^(?:/home/runner/work/[^/]+/[^/]+/|\$GITHUB_WORKSPACE/|\$\{GITHUB_WORKSPACE\}/|\$\{\{\s*github\.workspace\s*\}\}/)"
+)
 REQUIRED_TEXT_WAIVER_FIELDS = ("id", "workflow", "rule", "owner", "reason", "ref")
 
 
@@ -76,6 +127,7 @@ class Waiver:
     reason: str
     ref: str
     expires: date
+    accepted: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -87,6 +139,7 @@ class Finding:
     message: str
     waived: bool = False
     waiver_id: str | None = None
+    details: tuple[str, ...] = ()
 
 
 @dataclass
@@ -106,6 +159,26 @@ class AuditResult:
 
 def _as_dict(val: Any) -> dict[str, Any]:
     return val if isinstance(val, dict) else {}
+
+
+def _safe_text(val: Any) -> str:
+    if val is None:
+        return ""
+    if isinstance(val, str):
+        return val
+    if isinstance(val, list):
+        return " ".join(_safe_text(item) for item in val)
+    return str(val)
+
+
+def _strip_shell_comments(script: str) -> str:
+    lines: list[str] = []
+    for raw_line in script.splitlines():
+        stripped = raw_line.lstrip()
+        if stripped.startswith("#"):
+            continue
+        lines.append(raw_line)
+    return "\n".join(lines)
 
 
 def _get_triggers(doc: dict[Any, Any]) -> set[str]:
@@ -156,6 +229,19 @@ def _parse_iso_date(raw: Any) -> date | None:
     return None
 
 
+def _parse_accepted_field(idx: int, entry: dict[str, Any], rule: str) -> tuple[tuple[str, ...], str | None]:
+    raw = entry.get("accepted")
+    if raw is None:
+        if rule in SCOPE_PINNED_RULES:
+            return (), f"Malformed waiver at index {idx}: rule '{rule}' requires non-empty 'accepted' list"
+        return (), None
+    if not isinstance(raw, list) or not all(isinstance(x, str) and x.strip() for x in raw):
+        return (), f"Malformed waiver at index {idx}: field 'accepted' must be a list of non-empty strings"
+    if rule in SCOPE_PINNED_RULES and not raw:
+        return (), f"Malformed waiver at index {idx}: rule '{rule}' requires non-empty 'accepted' list"
+    return tuple(x.strip() for x in raw), None
+
+
 def _validate_waiver_entry(idx: int, entry: Any, current_date: date) -> tuple[Waiver | None, str | None]:
     if not isinstance(entry, dict):
         return None, f"Malformed waiver at index {idx}: entry must be a mapping"
@@ -171,16 +257,21 @@ def _validate_waiver_entry(idx: int, entry: Any, current_date: date) -> tuple[Wa
         return None, f"Malformed waiver {entry['id']}: invalid ISO date {entry.get('expires')!r}"
     if expires < current_date:
         return None, f"Expired waiver {entry['id']} for {entry['workflow']}/{job_raw or '*'} ({expires})"
+    rule = entry["rule"].strip()
+    accepted, acc_err = _parse_accepted_field(idx, entry, rule)
+    if acc_err:
+        return None, acc_err
     return (
         Waiver(
             entry["id"].strip(),
-            entry["workflow"].strip(),
+            posixpath.normpath(entry["workflow"].strip()),
             (job_raw or "*").strip(),
-            entry["rule"].strip(),
+            rule,
             entry["owner"].strip(),
             entry["reason"].strip(),
             entry["ref"].strip(),
             expires,
+            accepted,
         ),
         None,
     )
@@ -211,48 +302,75 @@ def load_waivers(path: Path | None, today: date | None = None) -> tuple[list[Wai
 
 
 def _matches_agent(uses: str | None, patterns: tuple[str, ...]) -> bool:
-    base = (uses or "").split("@", 1)[0]
-    return bool(base) and any(p in base for p in patterns)
+    base = (uses or "").split("@", 1)[0].lower()
+    return bool(base) and any(p.lower() in base for p in patterns)
 
 
-def _scan_mapping_secrets(mapping: dict[str, Any], label: str, hits: set[str]) -> None:
-    for v in mapping.values():
-        if isinstance(v, str) and SENSITIVE_SECRET_REF_RE.search(v):
-            hits.add(f"{label} sensitive secret ref")
+def _is_cli_agent_run(step: dict[str, Any]) -> bool:
+    cleaned = _strip_shell_comments(_safe_text(step.get("run")))
+    return bool(cleaned and CLI_AGENT_RUN_RE.search(cleaned))
+
+
+def _scan_text_secrets(text: str, hits: set[str]) -> None:
+    if TOJSON_SECRETS_RE.search(text):
+        hits.add("toJSON(secrets)")
+    for match in SECRET_REF_EXTRACT_RE.finditer(text):
+        name = match.group(1) or match.group(2)
+        if name and SENSITIVE_SECRET_NAME_RE.match(name):
+            hits.add(name)
+
+
+def _scan_value_secrets(val: Any, hits: set[str]) -> None:
+    if isinstance(val, str):
+        _scan_text_secrets(val, hits)
+    elif isinstance(val, dict):
+        for k, v in val.items():
+            if isinstance(k, str) and SENSITIVE_SECRET_NAME_RE.match(k):
+                hits.add(k)
+            _scan_value_secrets(v, hits)
+    elif isinstance(val, (list, tuple)):
+        for item in val:
+            _scan_value_secrets(item, hits)
 
 
 def _has_sensitive_secret(workflow_doc: dict[str, Any], job_doc: dict[str, Any]) -> list[str]:
     hits: set[str] = set()
-    _scan_mapping_secrets(_as_dict(workflow_doc.get("env")), "workflow.env", hits)
-    _scan_mapping_secrets(_as_dict(job_doc.get("env")), "job.env", hits)
-    _scan_mapping_secrets(_as_dict(job_doc.get("with")), "job.with", hits)
+    _scan_value_secrets(workflow_doc.get("env"), hits)
+    _scan_value_secrets(job_doc.get("env"), hits)
+    _scan_value_secrets(job_doc.get("with"), hits)
     sec = job_doc.get("secrets")
     if sec == "inherit":
         hits.add("secrets: inherit")
     elif isinstance(sec, dict):
         for k, v in sec.items():
-            if SENSITIVE_SECRET_NAME_RE.match(str(k)) or SENSITIVE_SECRET_REF_RE.search(str(v)):
-                hits.add(str(k))
+            k_str = _safe_text(k)
+            if SENSITIVE_SECRET_NAME_RE.match(k_str):
+                hits.add(k_str)
+            _scan_value_secrets(v, hits)
     container = _as_dict(job_doc.get("container"))
-    _scan_mapping_secrets(_as_dict(container.get("env")), "job.container.env", hits)
-    for service in (job_doc.get("services") or {}).values() if isinstance(job_doc.get("services"), dict) else []:
-        if isinstance(service, dict):
-            svc_container = _as_dict(service.get("container"))
-            _scan_mapping_secrets(_as_dict(svc_container.get("env")), "job.services.container.env", hits)
+    _scan_value_secrets(container.get("env"), hits)
+    _scan_value_secrets(container.get("credentials"), hits)
+    services = job_doc.get("services")
+    if isinstance(services, dict):
+        for service in services.values():
+            if isinstance(service, dict):
+                _scan_value_secrets(service.get("env"), hits)
+                _scan_value_secrets(service.get("credentials"), hits)
     for step in job_doc.get("steps") or []:
         if isinstance(step, dict):
-            _scan_mapping_secrets(_as_dict(step.get("env")), "step.env", hits)
-            _scan_mapping_secrets(_as_dict(step.get("with")), "step.with", hits)
+            _scan_value_secrets(step.get("env"), hits)
+            _scan_value_secrets(step.get("with"), hits)
+            _scan_text_secrets(_safe_text(step.get("run")), hits)
     return sorted(hits)
 
 
-def _split_csv_tools(raw_tools: str) -> list[str]:
+def _split_tools(raw_tools: str) -> list[str]:
     tools: list[str] = []
     buf: list[str] = []
     depth = 0
     for ch in raw_tools:
         depth += (ch == "(") - (ch == ")" and depth > 0)
-        if ch == "," and depth == 0:
+        if ch in {",", " ", "\t", "\n"} and depth == 0:
             if tok := "".join(buf).strip():
                 tools.append(tok)
             buf = []
@@ -264,7 +382,8 @@ def _split_csv_tools(raw_tools: str) -> list[str]:
 
 
 def _norm_posix(path_str: str) -> str:
-    return posixpath.normpath(path_str.strip())
+    stripped = WORKSPACE_PREFIX_RE.sub("", path_str.strip())
+    return posixpath.normpath(stripped)
 
 
 def _iter_expressions(text: str) -> list[str]:
@@ -298,7 +417,7 @@ def _glob_prefix(pattern: str) -> str:
 
 
 def _path_is_writable(script_path: str, write_scopes: list[str]) -> bool:
-    if script_path == "*":
+    if script_path == "*" or "$" in script_path or "${{" in script_path:
         return True
     norm = _norm_posix(script_path)
     if norm == ".." or norm.startswith("../") or "/../" in norm:
@@ -324,15 +443,50 @@ def _path_is_writable(script_path: str, write_scopes: list[str]) -> bool:
     return False
 
 
-def _extract_tool_list(model_with: dict[str, Any]) -> list[str]:
-    claude_args = str(model_with.get("claude_args") or "")
-    collected: list[str] = []
-    for match in ALLOWED_TOOLS_RE.finditer(claude_args):
-        raw = next((g for g in match.groups() if g), "")
-        collected.extend(_split_csv_tools(raw))
-    if not collected and (fallback := str(model_with.get("allowed_tools") or "").strip()):
-        collected.extend(_split_csv_tools(fallback))
-    return collected
+def _parse_claude_args(model_with: dict[str, Any]) -> tuple[list[str], list[str]]:
+    """Linearly parse claude_args and YAML tool inputs without backtracking regexes."""
+    tools: list[str] = []
+    flags: list[str] = []
+    claude_args = _safe_text(model_with.get("claude_args"))
+    if claude_args.strip():
+        try:
+            tokens = shlex.split(claude_args)
+        except ValueError:
+            flags.append("malformed:claude_args")
+            tokens = claude_args.split()
+        idx = 0
+        while idx < len(tokens):
+            tok = tokens[idx]
+            low = tok.lower()
+            if tok == "--dangerously-skip-permissions":
+                flags.append("flag:--dangerously-skip-permissions")
+            elif low == "--permission-mode=bypasspermissions":
+                flags.append("flag:bypassPermissions")
+            elif (
+                low == "--permission-mode" and idx + 1 < len(tokens) and tokens[idx + 1].lower() == "bypasspermissions"
+            ):
+                flags.append("flag:bypassPermissions")
+                idx += 1
+            elif low.startswith(("--allowedtools=", "--allowed-tools=")):
+                tools.extend(_split_tools(tok.split("=", 1)[1]))
+            elif low in {"--allowedtools", "--allowed-tools"}:
+                idx += 1
+                while idx < len(tokens) and not tokens[idx].startswith("--"):
+                    tools.extend(_split_tools(tokens[idx]))
+                    idx += 1
+                continue
+            idx += 1
+
+    if _safe_text(model_with.get("permission_mode")).lower() == "bypasspermissions":
+        flags.append("flag:bypassPermissions")
+    for key in ("allowed_tools", "allowedTools"):
+        raw = model_with.get(key)
+        if isinstance(raw, list):
+            for item in raw:
+                tools.extend(_split_tools(_safe_text(item)))
+        elif isinstance(raw, str) and raw.strip():
+            tools.extend(_split_tools(raw))
+    return tools, flags
 
 
 def _extract_bash_script(tool: str) -> str | None:
@@ -349,40 +503,102 @@ def _extract_bash_script(tool: str) -> str | None:
         return tokens[idx].removesuffix(":*") if idx < len(tokens) else "*"
     if dm := BASH_DIRECT_SCRIPT_RE.match(tool):
         tok = dm.group(1).removesuffix(":*")
+        if tok.lower() in INTERP_WILDCARD_NAMES:
+            return "*"
         if tok.startswith("./") or ("/" in tok and tok.endswith((".py", ".sh"))):
             return tok
     return None
 
 
+def _is_unrestricted_bash(tool: str) -> bool:
+    if tool in {"Bash", "Bash(*)", "Bash(:*)"}:
+        return True
+    if not tool.startswith("Bash(") or not tool.endswith(")"):
+        return False
+    inner = tool[5:-1].strip().lower()
+    if inner.removesuffix(":*") in INTERP_WILDCARD_NAMES:
+        return True
+    return _extract_bash_script(tool) == "*"
+
+
 def _audit_model_tools(wf_name: str, job_name: str, model_with: dict[str, Any]) -> list[Finding]:
-    tools = _extract_tool_list(model_with)
-    if not tools:
-        return [
-            Finding(
-                wf_name, job_name, "split-trust-tool-allowlist", "error", "Model job lacks --allowedTools allowlist"
-            )
-        ]
+    tools, flags = _parse_claude_args(model_with)
     findings: list[Finding] = []
-    if any(t in {"Bash", "Bash(*)", "Bash(:*)"} for t in tools):
-        findings.append(
-            Finding(wf_name, job_name, "split-trust-tool-allowlist", "error", "Model job allows unrestricted Bash")
-        )
-    for net in (t for t in tools if NETWORK_TOOL_RE.match(t)):
+    for flag in sorted(set(flags)):
         findings.append(
             Finding(
                 wf_name,
                 job_name,
                 "split-trust-tool-allowlist",
                 "error",
-                f"Model job allows network egress tool '{net}'",
+                f"Model job uses forbidden permission flag '{flag}'",
+                details=(flag,),
             )
         )
-    write_scopes = [(wm.group(1) or "*").strip() for t in tools if (wm := WRITE_TOOL_RE.match(t))]
-    if "*" in write_scopes:
+    if not tools:
         findings.append(
-            Finding(wf_name, job_name, "split-trust-tool-allowlist", "error", "Model job allows unscoped Write/Edit")
+            Finding(
+                wf_name,
+                job_name,
+                "split-trust-tool-allowlist",
+                "error",
+                "Model job lacks --allowedTools allowlist",
+                details=("missing-allowlist",),
+            )
         )
-    scripts = [s for t in tools if (s := _extract_bash_script(t)) is not None]
+        return findings
+
+    for tool in tools:
+        base_name = tool.split("(", 1)[0].strip()
+        if base_name not in KNOWN_TOOLS:
+            findings.append(
+                Finding(
+                    wf_name,
+                    job_name,
+                    "split-trust-tool-allowlist",
+                    "error",
+                    f"Model job specifies unknown tool '{tool}'",
+                    details=(f"unknown:{tool}",),
+                )
+            )
+        elif _is_unrestricted_bash(tool):
+            findings.append(
+                Finding(
+                    wf_name,
+                    job_name,
+                    "split-trust-tool-allowlist",
+                    "error",
+                    f"Model job allows unrestricted Bash via '{tool}'",
+                    details=(f"unrestricted-bash:{tool}",),
+                )
+            )
+        elif NETWORK_TOOL_RE.match(tool):
+            findings.append(
+                Finding(
+                    wf_name,
+                    job_name,
+                    "split-trust-tool-allowlist",
+                    "error",
+                    f"Model job allows network egress tool '{tool}'",
+                    details=(f"network:{tool}",),
+                )
+            )
+
+    write_pairs = [(t, (wm.group(1) or "*").strip()) for t in tools if (wm := WRITE_TOOL_RE.match(t))]
+    for raw_write, scope in write_pairs:
+        if scope == "*":
+            findings.append(
+                Finding(
+                    wf_name,
+                    job_name,
+                    "split-trust-tool-allowlist",
+                    "error",
+                    f"Model job allows unscoped write tool '{raw_write}'",
+                    details=(f"unscoped-write:{raw_write}",),
+                )
+            )
+    write_scopes = [scope for _, scope in write_pairs]
+    scripts = [s for t in tools if (s := _extract_bash_script(t)) is not None and s != "*"]
     for script in scripts if write_scopes else ():
         if _path_is_writable(script, write_scopes):
             findings.append(
@@ -392,6 +608,7 @@ def _audit_model_tools(wf_name: str, job_name: str, model_with: dict[str, Any]) 
                     "split-trust-writable-script",
                     "error",
                     f"Model job pairs Write/Edit with writable script '{script}'",
+                    details=(script,),
                 )
             )
     return findings
@@ -420,11 +637,39 @@ def _downstream_jobs(start_job: str, all_jobs: dict[str, Any]) -> list[tuple[str
     return out
 
 
-def _audit_write_job(wf_name: str, d_name: str, d_job: dict[str, Any]) -> list[Finding]:
+def _is_mutating_run(cleaned_run: str) -> bool:
+    if MUTATE_STEP_RE.search(cleaned_run):
+        return True
+    return "gh api" in cleaned_run.lower() and bool(GH_API_MUTATE_RE.search(cleaned_run))
+
+
+def _is_validator_step(step: dict[str, Any], vetted_validators: tuple[str, ...]) -> bool:
+    uses = _safe_text(step.get("uses")).strip()
+    if uses:
+        base = uses.split("@", 1)[0].rstrip("/").lower()
+        return any(base == v.rstrip("/").lower() for v in vetted_validators)
+    cleaned_run = _strip_shell_comments(_safe_text(step.get("run")))
+    return bool(cleaned_run and VALIDATOR_STEP_RE.search(cleaned_run) and not _is_mutating_run(cleaned_run))
+
+
+def _is_mutating_step(step: dict[str, Any]) -> bool:
+    uses = _safe_text(step.get("uses")).strip()
+    if uses:
+        base = uses.split("@", 1)[0]
+        return bool(MUTATING_ACTION_RE.search(base))
+    return _is_mutating_run(_strip_shell_comments(_safe_text(step.get("run"))))
+
+
+def _audit_write_job(
+    wf_name: str,
+    d_name: str,
+    d_job: dict[str, Any],
+    vetted_validators: tuple[str, ...] = VETTED_VALIDATOR_ACTIONS,
+) -> list[Finding]:
     findings: list[Finding] = []
     d_steps = [s for s in (d_job.get("steps") or []) if isinstance(s, dict)]
     if not any(
-        str(s.get("uses") or "").startswith("actions/checkout")
+        _safe_text(s.get("uses")).startswith("actions/checkout")
         and _as_dict(s.get("with")).get("persist-credentials") is False
         for s in d_steps
     ):
@@ -440,23 +685,11 @@ def _audit_write_job(wf_name: str, d_name: str, d_job: dict[str, Any]) -> list[F
     val_idx: int | None = None
     mut_idx: int | None = None
     for idx, s in enumerate(d_steps):
-        uses = str(s.get("uses") or "")
-        name = s.get("name", "")
-        run = s.get("run", "")
-        parts = []
-        if name:
-            parts.append(name)
-        if run:
-            parts.append(run)
-        if uses:
-            parts.append(uses)
-        label = " ".join(parts)
-        is_checkout = uses.startswith("actions/checkout")
-        if val_idx is None and not is_checkout and VALIDATOR_STEP_RE.search(label):
+        if val_idx is None and _is_validator_step(s, vetted_validators):
             val_idx = idx
-        if mut_idx is None and MUTATE_STEP_RE.search(label):
+        if mut_idx is None and _is_mutating_step(s):
             mut_idx = idx
-    if mut_idx is not None and (val_idx is None or val_idx >= mut_idx):
+    if val_idx is None or (mut_idx is not None and val_idx >= mut_idx):
         findings.append(
             Finding(
                 wf_name,
@@ -471,18 +704,16 @@ def _audit_write_job(wf_name: str, d_name: str, d_job: dict[str, Any]) -> list[F
 
 def _audit_inline_model(
     wf_name: str,
-    workflow_doc: dict[str, Any],
     job_name: str,
     job_doc: dict[str, Any],
     step: dict[str, Any],
     perms: dict[str, str],
     secret_hits: list[str],
-    all_jobs: dict[str, Any],
 ) -> list[Finding]:
     findings: list[Finding] = []
     for cs in (s for s in (job_doc.get("steps") or []) if isinstance(s, dict)):
         if (
-            str(cs.get("uses") or "").startswith("actions/checkout")
+            _safe_text(cs.get("uses")).startswith("actions/checkout")
             and _as_dict(cs.get("with")).get("persist-credentials") is not False
         ):
             findings.append(
@@ -506,16 +737,18 @@ def _audit_inline_model(
                 "allowed_non_write_users: '*' permits non-write actors",
             )
         )
-    findings.extend(_audit_model_tools(wf_name, job_name, model_with))
-    for d_name, d_job in _downstream_jobs(job_name, all_jobs):
-        if not _is_read_only(compute_effective_permissions(workflow_doc, d_job)):
-            findings.extend(_audit_write_job(wf_name, d_name, d_job))
+    if _safe_text(step.get("uses")):
+        findings.extend(_audit_model_tools(wf_name, job_name, model_with))
     return findings
 
 
 def _normalize_cache_key(key: str) -> str:
     norm = _replace_expressions(key.strip(), "*")
     return norm.rsplit("*", 1)[0].rstrip("-_") if "*" in norm else norm
+
+
+def _has_unsafe_interpolation(text: str) -> bool:
+    return any(EVENT_CTX_RE.search(expr) for expr in _iter_expressions(text))
 
 
 def _audit_step_fr3(
@@ -529,23 +762,30 @@ def _audit_step_fr3(
     r_caches: list[tuple[str, str]],
 ) -> list[Finding]:
     findings: list[Finding] = []
-    run_cmd = step.get("run")
-    if isinstance(run_cmd, str) and any(EVENT_CTX_RE.search(expr) for expr in _iter_expressions(run_cmd)):
+    run_cmd = _safe_text(step.get("run"))
+    step_with = _as_dict(step.get("with"))
+    script_in = _safe_text(step_with.get("script"))
+    if (run_cmd and _has_unsafe_interpolation(run_cmd)) or (script_in and _has_unsafe_interpolation(script_in)):
         findings.append(
             Finding(
-                wf_name, job_name, "unsafe-run-interpolation", "error", "Direct github.event.* interpolation in run:"
+                wf_name,
+                job_name,
+                "unsafe-run-interpolation",
+                "error",
+                "Direct untrusted context interpolation in run:/script:",
             )
         )
-    uses = str(step.get("uses") or "")
-    step_with = _as_dict(step.get("with"))
-    ref_str = str(step_with.get("ref") or "")
-    if (
-        "pull_request_target" in triggers
-        and uses.startswith("actions/checkout")
-        and any(tok in ref_str for tok in ("github.event.pull_request.head", "refs/pull/", "github.head_ref"))
+    uses = _safe_text(step.get("uses"))
+    ref_str = _safe_text(step_with.get("ref"))
+    head_tokens: tuple[str, ...] = ("github.event.pull_request.head", "refs/pull/", "github.head_ref")
+    if "workflow_run" in triggers:
+        head_tokens = (*head_tokens, "github.event.workflow_run.head_sha", "github.event.workflow_run.head_branch")
+    if (triggers & HEAD_CHECKOUT_TRIGGERS) and (
+        (uses.startswith("actions/checkout") and any(tok in ref_str for tok in head_tokens))
+        or (run_cmd and RUN_PR_CHECKOUT_RE.search(_strip_shell_comments(run_cmd)))
     ):
         findings.append(
-            Finding(wf_name, job_name, "prt-head-checkout", "error", "pull_request_target checks out PR head ref")
+            Finding(wf_name, job_name, "prt-head-checkout", "error", "Untrusted trigger checks out PR head ref")
         )
     if uses.startswith("actions/cache") and isinstance(step_with.get("key"), str):
         prefix = _normalize_cache_key(step_with["key"])
@@ -565,27 +805,56 @@ def _audit_job_agent(
     secret_hits: list[str],
     agent_steps: list[dict[str, Any]],
     jobs: dict[str, Any],
+    vetted_validators: tuple[str, ...],
 ) -> list[Finding]:
     findings: list[Finding] = []
     writes = sorted(k for k, v in perms.items() if v == "write")
     if writes:
         findings.append(
-            Finding(wf_name, job_name, "agent-write-permission", "error", f"Write scope(s): {', '.join(writes)}")
+            Finding(
+                wf_name,
+                job_name,
+                "agent-write-permission",
+                "error",
+                f"Write scope(s): {', '.join(writes)}",
+                details=tuple(writes),
+            )
         )
     elif "__default__" in perms:
         findings.append(
-            Finding(wf_name, job_name, "agent-write-permission", "error", "Invalid or omitted permissions block")
+            Finding(
+                wf_name,
+                job_name,
+                "agent-write-permission",
+                "error",
+                "Invalid or omitted permissions block",
+                details=(perms["__default__"],),
+            )
         )
     if secret_hits:
         findings.append(
-            Finding(wf_name, job_name, "agent-write-secret", "error", f"Privileged secret(s): {', '.join(secret_hits)}")
+            Finding(
+                wf_name,
+                job_name,
+                "agent-write-secret",
+                "error",
+                f"Privileged secret(s): {', '.join(secret_hits)}",
+                details=tuple(secret_hits),
+            )
         )
     for ms in agent_steps:
-        findings.extend(_audit_inline_model(wf_name, doc, job_name, job_doc, ms, perms, secret_hits, jobs))
+        findings.extend(_audit_inline_model(wf_name, job_name, job_doc, ms, perms, secret_hits))
+    for d_name, d_job in _downstream_jobs(job_name, jobs):
+        if not _is_read_only(compute_effective_permissions(doc, d_job)):
+            findings.extend(_audit_write_job(wf_name, d_name, d_job, vetted_validators))
     return findings
 
 
-def _audit_single(wf_path: Path, patterns: tuple[str, ...]) -> tuple[list[Finding], list[str]]:
+def _audit_single(
+    wf_path: Path,
+    patterns: tuple[str, ...],
+    vetted_validators: tuple[str, ...],
+) -> tuple[list[Finding], list[str]]:
     wf_name = wf_path.name
     try:
         doc = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
@@ -607,9 +876,13 @@ def _audit_single(wf_path: Path, patterns: tuple[str, ...]) -> tuple[list[Findin
         perms = compute_effective_permissions(doc, job_doc)
         secret_hits = _has_sensitive_secret(doc, job_doc)
         steps = [s for s in (job_doc.get("steps") or []) if isinstance(s, dict)]
-        agent_steps = [s for s in steps if _matches_agent(str(s.get("uses") or ""), patterns)]
-        if _matches_agent(str(job_doc.get("uses") or ""), patterns) or agent_steps:
-            findings.extend(_audit_job_agent(wf_name, doc, job_name, job_doc, perms, secret_hits, agent_steps, jobs))
+        agent_steps = [s for s in steps if _matches_agent(_safe_text(s.get("uses")), patterns) or _is_cli_agent_run(s)]
+        if _matches_agent(_safe_text(job_doc.get("uses")), patterns) or agent_steps:
+            findings.extend(
+                _audit_job_agent(
+                    wf_name, doc, job_name, job_doc, perms, secret_hits, agent_steps, jobs, vetted_validators
+                )
+            )
         for step in steps:
             findings.extend(
                 _audit_step_fr3(wf_name, job_name, step, triggers, perms, has_untrusted, u_caches, r_caches)
@@ -629,20 +902,34 @@ def _audit_single(wf_path: Path, patterns: tuple[str, ...]) -> tuple[list[Findin
     return findings, []
 
 
-def _apply_waivers(findings: list[Finding], waivers: list[Waiver]) -> list[Finding]:
+def _waiver_matches_path(waiver_wf: str, finding_wf: str, finding_rel: str) -> bool:
+    if "/" in waiver_wf:
+        return waiver_wf == finding_rel
+    return waiver_wf == finding_wf
+
+
+def _waiver_covers_details(waiver: Waiver, finding: Finding) -> bool:
+    if finding.rule not in SCOPE_PINNED_RULES or not finding.details:
+        return True
+    return set(finding.details).issubset(set(waiver.accepted))
+
+
+def _apply_waivers(findings: list[Finding], waivers: list[Waiver], relpaths: dict[str, str]) -> list[Finding]:
     out: list[Finding] = []
     for f in findings:
+        f_rel = relpaths.get(f.workflow, f.workflow)
         w = next(
             (
                 x
                 for x in waivers
-                if (x.workflow == f.workflow or x.workflow.endswith(f"/{f.workflow}"))
+                if _waiver_matches_path(x.workflow, f.workflow, f_rel)
                 and x.job in ("*", f.job)
                 and x.rule == f.rule
+                and _waiver_covers_details(x, f)
             ),
             None,
         )
-        out.append(Finding(f.workflow, f.job, f.rule, f.severity, f.message, True, w.id) if w else f)
+        out.append(Finding(f.workflow, f.job, f.rule, f.severity, f.message, True, w.id, f.details) if w else f)
     return out
 
 
@@ -650,6 +937,7 @@ def audit_workflows(
     workflows_dir: Path,
     waivers_path: Path | None = None,
     agent_patterns: tuple[str, ...] = DEFAULT_AGENT_PATTERNS,
+    vetted_validators: tuple[str, ...] = VETTED_VALIDATOR_ACTIONS,
     today: date | None = None,
 ) -> AuditResult:
     """Audit all `.yml` and `.yaml` files in `workflows_dir` against Layer 1 rules."""
@@ -658,8 +946,10 @@ def audit_workflows(
         return AuditResult(0, [], [*errors, f"Directory not found: {workflows_dir}"])
     files = sorted(p for p in workflows_dir.iterdir() if p.is_file() and p.suffix in {".yml", ".yaml"})
     findings: list[Finding] = []
+    relpaths: dict[str, str] = {}
     for wf in files:
-        f_list, f_errs = _audit_single(wf, agent_patterns)
+        relpaths[wf.name] = posixpath.normpath(f"{workflows_dir.name}/{wf.name}")
+        f_list, f_errs = _audit_single(wf, agent_patterns, vetted_validators)
         findings.extend(f_list)
         errors.extend(f_errs)
-    return AuditResult(len(files), _apply_waivers(findings, waivers), errors)
+    return AuditResult(len(files), _apply_waivers(findings, waivers, relpaths), errors)

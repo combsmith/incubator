@@ -437,7 +437,7 @@ def test_cli_event_stdin(tmp_path: Path, monkeypatch) -> None:
         ]
     )
     assert rc == 0
-    assert json.loads(report.read_text(encoding="utf-8"))["decision"] == "invoke_sanitized"
+    assert json.loads(report.read_text(encoding="utf-8"))["decision"] == "read_only_only"
 
 
 def test_cli_scan_payload_empty_repo_slug_quarantines(tmp_path: Path, monkeypatch) -> None:
@@ -461,3 +461,76 @@ def test_cli_scan_payload_empty_repo_slug_quarantines(tmp_path: Path, monkeypatc
     assert rep["decision"] == "quarantine"
     assert rep["trust_tier"] == "external_data_feed"
     assert rep["error_class"] == "blocked_payload"
+
+
+def test_cli_skip_does_not_write_sanitized_path_and_agent_pattern_flag(tmp_path: Path) -> None:
+    skip_policy = tmp_path / "skip.yml"
+    skip_policy.write_text(
+        """
+mode: enforce
+bot_allowlist: ["dependabot[bot]"]
+tier_actions:
+  trusted_maintainer: invoke_sanitized
+  verified_bot: skip
+  external_contributor: read_only_only
+  unknown_bot: quarantine
+  external_data_feed: quarantine
+""",
+        encoding="utf-8",
+    )
+    ev = tmp_path / "ev.json"
+    ev.write_text(
+        json.dumps(
+            {
+                "repository": {"name": "incubator", "owner": {"login": "combsmith"}},
+                "issue": {"title": "Bump", "body": "Safe bump", "user": {"login": "dependabot[bot]", "type": "Bot"}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    san = tmp_path / "san.txt"
+    rep = tmp_path / "rep.json"
+    gh_out = tmp_path / "gh_out.txt"
+    rc = main(
+        [
+            "scan-payload",
+            "--event",
+            str(ev),
+            "--event-name",
+            "issues",
+            "--repo",
+            "combsmith/incubator",
+            "--policy",
+            str(skip_policy),
+            "--sanitized-path",
+            str(san),
+            "--report-path",
+            str(rep),
+            "--github-output",
+            str(gh_out),
+        ]
+    )
+    assert rc == 0
+    assert json.loads(rep.read_text(encoding="utf-8"))["decision"] == "skip"
+    assert not san.exists()
+    assert str(san) not in gh_out.read_text(encoding="utf-8")
+
+    # --agent-pattern extends Layer 1 detection
+    wf_dir = tmp_path / "wfs"
+    wf_dir.mkdir()
+    (wf_dir / "custom.yml").write_text(
+        """
+name: Custom
+on: [workflow_dispatch]
+permissions: {}
+jobs:
+  run:
+    permissions:
+      contents: write
+    uses: acme/custom-agent-reusable@v1
+""",
+        encoding="utf-8",
+    )
+    assert (
+        main(["audit-workflows", "--workflows-dir", str(wf_dir), "--agent-pattern", "acme/custom-agent-reusable"]) == 1
+    )

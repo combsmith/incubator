@@ -308,8 +308,8 @@ def test_review_fixes_schema_obfuscation_redirects_and_nfkc_cap() -> None:
 
     assert not OWNER_REPO_RE.fullmatch(".")
     assert not OWNER_REPO_RE.fullmatch("..")
-    assert not OWNER_REPO_RE.fullmatch("-bad")
-    assert not OWNER_REPO_RE.fullmatch("bad-")
+    assert OWNER_REPO_RE.fullmatch("-ok-or-trailing-")
+    assert OWNER_REPO_RE.fullmatch("my--repo-")
     assert OWNER_REPO_RE.fullmatch(".github")
     assert OWNER_REPO_RE.fullmatch(".github-private")
     mismatch = json.dumps(
@@ -372,3 +372,32 @@ def test_benign_fence_newline_and_code_comparison_not_blocked() -> None:
         assert extracted.fields[1].delimiter_neutralizations == 0
         scan = scan_payload(extracted)
         assert scan.verdict == "allow", f"False positive on {text!r}: {scan}"
+
+
+def test_cycle3_fence_redos_comment_cap_and_emoji_template() -> None:
+    import time
+
+    from normalizer import MAX_COMMENT_PASSES, neutralize_delimiters
+
+    # 256 KiB run of backticks and tildes must stay fast (no quadratic backtracking)
+    for ch in ("`", "~"):
+        huge = ch * (256 * 1024)
+        t0 = time.monotonic()
+        _, cnt = neutralize_delimiters(huge)
+        elapsed = time.monotonic() - t0
+        assert cnt == 0
+        assert elapsed < 0.5, f"Backtracking regression on {ch}: {elapsed:.3f}s"
+
+    # Excessively nested HTML comments fail closed with comment_nesting_exceeded
+    nested = "<!" * (MAX_COMMENT_PASSES + 4) + "<!---->" + ("--" + "-->") * (MAX_COMMENT_PASSES + 4)
+    with pytest.raises(FirewallError) as exc:
+        normalize_and_strip(nested)
+    assert exc.value.error_class == "comment_nesting_exceeded"
+
+    # Benign warning emoji + PR template HTML comment + rainbow flag must NOT block
+    pr_body = "⚠️ Heads up: metric added.\n<!-- Describe your changes -->\nChecks green."
+    flag_body = "Palette passed for 🏳️‍🌈 contrast."
+    for body in (pr_body, flag_body):
+        raw = json.dumps({"issue": {"title": "Note", "body": body, "user": {"login": "alice"}}}).encode()
+        scan = scan_payload(extract_event_payload("issues", raw, token_fn=_fixed_nonce))
+        assert scan.verdict != "block", f"Emoji/template false positive on {body!r}: {scan}"
