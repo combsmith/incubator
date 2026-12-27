@@ -38,6 +38,7 @@ def test_load_policy_valid_yaml_and_defaults(tmp_path: Path) -> None:
     p = load_policy(cfg, repo_root=tmp_path)
     assert p.is_allowlisted("pip", "internal-ok") and p.is_allowlisted("github_actions", "myorg/act@v1")
     assert p.matches_internal_prefix("npm", "@myorg/ui") and p.matches_internal_prefix("pip", "myorg-a")
+    assert p.matches_internal_prefix("pip", "myorg_a") and p.matches_internal_prefix("pip", "myorg.a")
     assert p.matches_internal_prefix("go", "go.internal.example/s") and not p.matches_internal_prefix("npm", "lodash")
     assert "myshared" in p.allow_cross_registry and p.is_trusted_org("COMBSMITH/priv") and not p.is_trusted_org("x")
     assert p.min_age_days["npm"] == 14 and p.min_downloads["cargo"] == 250

@@ -189,7 +189,7 @@ def _json_inline_pairs(content: str) -> list[tuple[str, str]] | None:
     return pairs if found else None
 
 
-def _lock_npm_name(line: str) -> str | None:
+def _lock_npm_entry(line: str) -> tuple[str, str] | None:
     key = _leading_quoted(line)
     if not key or "node_modules/" not in key:
         return None
@@ -197,7 +197,71 @@ def _lock_npm_name(line: str) -> str | None:
     if not after_key.startswith(":"):
         return None
     pkg = key.rsplit("node_modules/", 1)[1].strip()
-    return pkg or None
+    return (key, pkg) if pkg else None
+
+
+def _lock_npm_name(line: str) -> str | None:
+    entry = _lock_npm_entry(line)
+    return entry[1] if entry else None
+
+
+def _is_registry_resolved(resolved: str) -> bool:
+    return not resolved or resolved.startswith(("https://", "ht" + "tp://"))
+
+
+def _package_lock_map(text: str) -> dict[str, str | None]:
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return {}
+    if not isinstance(data, dict) or not isinstance(pkgs := data.get("packages"), dict):
+        return {}
+    out: dict[str, str | None] = {}
+    for pkg_key, meta in pkgs.items():
+        if not isinstance(pkg_key, str) or "node_modules/" not in pkg_key or not isinstance(meta, dict):
+            continue
+        resolved = meta.get("resolved")
+        if meta.get("link") is True or (isinstance(resolved, str) and not _is_registry_resolved(resolved)):
+            out[pkg_key] = None
+            continue
+        alias = meta.get("name")
+        if isinstance(alias, str) and alias.strip():
+            out[pkg_key] = alias.strip()
+        else:
+            fallback = pkg_key.rsplit("node_modules/", 1)[1].strip()
+            out[pkg_key] = fallback or None
+    return out
+
+
+def _flush_lock_block(path: str, ln: int, fallback: str, raw_header: str, buf: list[str]) -> Dependency | None:
+    name = fallback
+    for bline in buf:
+        stripped = bline.strip().rstrip(",").strip()
+        if stripped.startswith('"link"'):
+            _, sep, rhs = stripped.partition(":")
+            if sep and rhs.strip().lower() == "true":
+                return None
+        kv = _json_kv(bline)
+        if kv is None:
+            continue
+        if kv[0] == "resolved" and not _is_registry_resolved(kv[1]):
+            return None
+        if kv[0] == "name" and kv[1].strip():
+            name = kv[1].strip()
+    return Dependency("npm", name, None, path, ln, raw_header.strip(), "manifest")
+
+
+def _strip_hash_comment(line: str) -> str:
+    quote: str | None = None
+    for idx, ch in enumerate(line):
+        if quote:
+            if ch == quote:
+                quote = None
+        elif ch in ('"', "'"):
+            quote = ch
+        elif ch == "#":
+            return line[:idx]
+    return line
 
 
 def _parse_uses(line: str) -> str | None:
@@ -568,9 +632,14 @@ def _structured(it: AddedLine, kind: str, ctx: dict[str, Any], sec_override: str
                 if d and (kn is None or d.name.lower() in kn):
                     out_arr.append(d)
             return out_arr
-        if (q := _leading_quoted(it.content)) is not None:
-            d = _pip(it.path, it.line, q)
-            return [d] if d and (kn is None or d.name.lower() in kn) else []
+        if kv is None and _leading_quoted(it.content) is not None:
+            cleaned = _strip_hash_comment(it.content)
+            out_multi: list[Dependency] = []
+            for qm in _QUOTED_ITEM.finditer(cleaned):
+                d = _pip(it.path, it.line, qm[1])
+                if d and (kn is None or d.name.lower() in kn):
+                    out_multi.append(d)
+            return out_multi
         if kv and kv[0].lower() != "python" and not _NON_REG_PATH_RE.search(rhs_val):
             if sec is None and kv[0].lower() in _PY_META:
                 return []
@@ -823,6 +892,8 @@ def _ctx(path: str, kind: str | None, reader: Callable[[str], str | None] | None
         return {"sections": _t_secs(text), "deps": _cargo_deps(text), "raw": text}
     if kind == "go_mod":
         return {"sections": _go_secs(text), "raw": text}
+    if kind == "package_lock":
+        return {"raw": text, "lock_pkgs": _package_lock_map(text)}
     if kind == "cargo_lock":
         pkgs = _toml(text).get("package", [])
         return {
@@ -830,7 +901,10 @@ def _ctx(path: str, kind: str | None, reader: Callable[[str], str | None] | None
             "sourced": {
                 p["name"]
                 for p in pkgs
-                if isinstance(p, dict) and isinstance(p.get("name"), str) and isinstance(p.get("source"), str)
+                if isinstance(p, dict)
+                and isinstance(p.get("name"), str)
+                and isinstance(p.get("source"), str)
+                and p["source"].startswith("registry+")
             }
             if isinstance(pkgs, list)
             else set(),
@@ -858,8 +932,15 @@ def _line(
             out.append(d)
     elif kind in {"pyproject", "package_json", "cargo_toml"}:
         out.extend(_structured(it, kind, ctx, sec_override=sec_override))
-    elif kind == "package_lock" and (nm := _lock_npm_name(it.content)):
-        out.append(Dependency("npm", nm, None, it.path, it.line, it.content.strip(), "manifest"))
+    elif kind == "package_lock" and (entry := _lock_npm_entry(it.content)):
+        pkg_key, fallback = entry
+        lock_pkgs: dict[str, str | None] | None = ctx.get("lock_pkgs")
+        if lock_pkgs is not None and pkg_key in lock_pkgs:
+            resolved_name = lock_pkgs[pkg_key]
+            if resolved_name is not None:
+                out.append(Dependency("npm", resolved_name, None, it.path, it.line, it.content.strip(), "manifest"))
+        else:
+            out.append(Dependency("npm", fallback, None, it.path, it.line, it.content.strip(), "manifest"))
     elif kind == "cargo_lock":
         kv = _toml_kv(it.content)
         if kv and kv[0] == "name" and (cn := _leading_quoted(kv[1])):
@@ -924,9 +1005,34 @@ def _process_file_lines(
     cur_sec: str | None = None
     go_blk = ""
     j_depth = 0
+    pl_depth = 0
+    pl_head: tuple[int, str, str] | None = None
+    pl_buf: list[str] = []
     for it in items:
         if kind in {"pyproject", "cargo_toml"} and not ctx and (found := _toml_section(it.content)) is not None:
             cur_sec = found
+        if kind == "package_lock" and not ctx:
+            if pl_head is None:
+                entry = _lock_npm_entry(it.content)
+                if entry is not None:
+                    _, fallback = entry
+                    after_brace = it.content.partition(":")[2]
+                    pl_depth = after_brace.count("{") - after_brace.count("}")
+                    pl_head = (it.line, fallback, it.content)
+                    pl_buf = [after_brace]
+                    if pl_depth <= 0:
+                        if d := _flush_lock_block(it.path, pl_head[0], pl_head[1], pl_head[2], pl_buf):
+                            deps.append(d)
+                        pl_head, pl_buf, pl_depth = None, [], 0
+                    continue
+            else:
+                pl_buf.append(it.content)
+                pl_depth += it.content.count("{") - it.content.count("}")
+                if pl_depth <= 0:
+                    if d := _flush_lock_block(it.path, pl_head[0], pl_head[1], pl_head[2], pl_buf):
+                        deps.append(d)
+                    pl_head, pl_buf, pl_depth = None, [], 0
+                continue
         if kind == "package_json" and not ctx:
             st_j = it.content.strip()
             if j_depth == 0 and (jsec := _json_sec_open(it.content)) is not None:
@@ -948,6 +1054,9 @@ def _process_file_lines(
                 go_blk = ""
                 continue
         deps.extend(_line(it, kind, ctx, skip_l, skip_d, sec_override=cur_sec, go_blk=go_blk))
+    if pl_head is not None and items:
+        if d := _flush_lock_block(items[0].path, pl_head[0], pl_head[1], pl_head[2], pl_buf):
+            deps.append(d)
     if kind == "cargo_toml":
         deps.extend(_cargo_subtables(items, ctx.get("deps")))
     return deps

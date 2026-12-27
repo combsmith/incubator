@@ -146,6 +146,22 @@ def test_cli_end_to_end_and_errors(tmp_path: Path) -> None:
     assert main(["--repo-root", str(tmp_path), "--full", "--output", str(out_dir)], client=cl404, stderr=werr) == 1
     assert "failed to write output" in werr.getvalue()
 
+    # PR head cannot bypass gate by allowlisting a phantom package in .slopguard.yml (policy loads from --base).
+    (repo / ".slopguard.yml").write_text("allowlists:\n  pip: [pr-bypass-pkg]\n", encoding="utf-8")
+    (repo / "requirements.txt").write_text("requests==2.32\npr-bypass-pkg==0.1\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "bypass"], check=True)
+    bout = io.StringIO()
+    assert (
+        main(
+            ["--repo-root", str(repo), "--base", "HEAD~1", "--head", "HEAD", "--format", "json"],
+            client=cl404,
+            stdout=bout,
+        )
+        == 2
+    )
+    assert any(f["name"] == "pr-bypass-pkg" for f in json.loads(bout.getvalue())["findings"])
+
 
 def test_action_yml_security_and_hygiene() -> None:
     raw = (Path(__file__).resolve().parent.parent / "action.yml").read_text(encoding="utf-8")

@@ -13,7 +13,7 @@ from typing import TextIO
 
 from analyzer import analyze
 from diff_parser import extract_from_diff, extract_from_directory
-from policy import PolicyError, load_policy
+from policy import PolicyError, default_policy, load_policy, load_policy_from_text
 from registries import RegistryCache, RegistryClient
 from reporters import format_annotations, format_json, format_markdown, format_sarif
 
@@ -60,7 +60,7 @@ def _git_diff(repo_root: Path, base: str, head: str) -> str:
     if git_bin is None:
         raise ValueError("git not found on PATH")
     proc = subprocess.run(
-        [git_bin, "diff", "--unified=0", f"{base}...{head}", "--"],
+        [git_bin, "diff", "--no-ext-diff", "--text", "--unified=0", f"{base}...{head}", "--"],
         cwd=str(root),
         check=False,
         capture_output=True,
@@ -137,7 +137,15 @@ def _run_cli(
         return 1
 
     try:
-        policy = load_policy(args.policy, repo_root=args.repo_root)
+        if args.policy is None and not args.full and not args.diff_file and args.base:
+            base_cfg = _git_show(args.repo_root, args.base, ".slopguard.yml")
+            policy = (
+                load_policy_from_text(base_cfg, repo_root=args.repo_root, source=f"{args.base}:.slopguard.yml")
+                if base_cfg is not None
+                else default_policy(args.repo_root)
+            )
+        else:
+            policy = load_policy(args.policy, repo_root=args.repo_root)
         if args.full:
             deps = extract_from_directory(args.repo_root, policy.skip_local_actions, policy.skip_docker_actions)
         else:

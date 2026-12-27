@@ -112,12 +112,16 @@ def _established(res: LookupResult, policy: Policy) -> bool:
     )
 
 
-def _cross_registry(dep: Dependency, primary: LookupResult, policy: Policy, client: RegistryClient) -> Finding | None:
+def _cross_registry(
+    dep: Dependency, primary: LookupResult, policy: Policy, client: RegistryClient
+) -> tuple[Finding | None, list[Finding], int]:
     if dep.ecosystem not in _CROSS_ECOS or (dep.ecosystem == "npm" and dep.name.startswith("@")):
-        return None
+        return None, [], 0
     if canonicalize_name("pip", dep.name) in policy.allow_cross_registry or _established(primary, policy):
-        return None
+        return None, [], 0
     hits: list[str] = []
+    unverified: list[Finding] = []
+    outages = 0
     first_url = ""
     for other in _CROSS_ECOS:
         if other == dep.ecosystem:
@@ -129,7 +133,20 @@ def _cross_registry(dep: Dependency, primary: LookupResult, policy: Policy, clie
                 hits.append(f"{other}:{variant}")
                 first_url = first_url or res.url
                 break
-    return (
+            if res.exists is None:
+                outages += 1
+                uf = _emit(
+                    policy,
+                    "SG008",
+                    dep,
+                    f"Unable to verify cross-registry collision on {other} ({variant}): {res.error or 'registry error'}",
+                    res.url,
+                    force_status="unverified",
+                    details={"status_code": res.status_code, "error": res.error, "target_registry": other},
+                )
+                if uf:
+                    unverified.append(uf)
+    coll = (
         _emit(
             policy,
             "SG006",
@@ -141,6 +158,7 @@ def _cross_registry(dep: Dependency, primary: LookupResult, policy: Policy, clie
         if hits
         else None
     )
+    return coll, unverified, outages
 
 
 def _check_local_action(dep: Dependency, policy: Policy, repo_root: Path | None) -> _Outcome:
@@ -275,6 +293,20 @@ def _eval_one(dep: Dependency, policy: Policy, client: RegistryClient, repo_root
         ):
             findings.append(f)
 
+    outages = 0
+    if res.downloads_status == "unverified":
+        outages += 1
+        if f := _emit(
+            policy,
+            "SG008",
+            dep,
+            f"Unable to verify {dep.ecosystem} download count: {res.error or 'downloads lookup failed'}",
+            res.url,
+            force_status="unverified",
+            details={"downloads_status": "unverified"},
+        ):
+            findings.append(f)
+
     min_dl = policy.min_downloads.get(dep.ecosystem, 0)
     if res.downloads_status == "ok" and res.downloads is not None and min_dl > 0 and res.downloads < min_dl:
         if f := _emit(
@@ -287,9 +319,12 @@ def _eval_one(dep: Dependency, policy: Policy, client: RegistryClient, repo_root
         ):
             findings.append(f)
 
-    if coll := _cross_registry(dep, res, policy, client):
+    coll, cross_unver, cross_outages = _cross_registry(dep, res, policy, client)
+    if coll:
         findings.append(coll)
-    return _Outcome(tuple(findings), 0, not findings)
+    findings.extend(cross_unver)
+    outages += cross_outages
+    return _Outcome(tuple(findings), outages, not findings and outages == 0)
 
 
 def analyze(

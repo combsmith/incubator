@@ -299,3 +299,78 @@ def test_pkgjson_no_context_section_tracking_dist_tags() -> None:
     )
     got = [(d.ecosystem, d.name, d.version) for d in extract_from_diff(diff)]
     assert got == [("npm", "foo-dist", "latest"), ("npm", "bar-next", "next")]
+
+
+def test_lockfile_workspaces_aliases_cargo_git_and_multiline_pyproject() -> None:
+    lock_text = (
+        "{\n"
+        '  "packages": {\n'
+        '    "": {},\n'
+        '    "node_modules/my-ws": {\n'
+        '      "resolved": "packages/my-ws",\n'
+        '      "link": true\n'
+        "    },\n"
+        '    "node_modules/local-dir": {\n'
+        '      "resolved": "file:../local-dir"\n'
+        "    },\n"
+        '    "node_modules/alias-pkg": {\n'
+        '      "name": "real-npm-pkg",\n'
+        '      "resolved": "https://registry.npmjs.org/real-npm-pkg/-/real-npm-pkg-1.0.0.tgz"\n'
+        "    },\n"
+        '    "node_modules/normal-pkg": {\n'
+        '      "version": "1.0.0"\n'
+        "    }\n"
+        "  }\n"
+        "}\n"
+    )
+    lock_diff = (
+        "diff --git a/package-lock.json b/package-lock.json\n+++ b/package-lock.json\n"
+        '@@ -1,0 +4,1 @@\n+    "node_modules/my-ws": {\n'
+        '@@ -1,0 +8,1 @@\n+    "node_modules/local-dir": {\n'
+        '@@ -1,0 +11,1 @@\n+    "node_modules/alias-pkg": {\n'
+        '@@ -1,0 +15,1 @@\n+    "node_modules/normal-pkg": {\n'
+    )
+    ctx_got = [(d.ecosystem, d.name) for d in extract_from_diff(lock_diff, file_reader=lambda _p: lock_text)]
+    assert ctx_got == [("npm", "real-npm-pkg"), ("npm", "normal-pkg")]
+
+    # No-context diff-only hunk for package-lock.json
+    diff_only = (
+        "diff --git a/package-lock.json b/package-lock.json\n+++ b/package-lock.json\n@@ -1,0 +1,12 @@\n"
+        '+    "node_modules/ws-only": {\n'
+        '+      "resolved": "packages/ws-only",\n'
+        '+      "link": true\n'
+        "+    },\n"
+        '+    "node_modules/alias-only": {\n'
+        '+      "name": "real-only",\n'
+        '+      "resolved": "https://registry.npmjs.org/real-only/-/real-only-1.0.0.tgz"\n'
+        "+    },\n"
+        '+    "node_modules/plain-only": {\n'
+        '+      "version": "2.0.0"\n'
+        "+    }\n"
+    )
+    no_ctx_got = [(d.ecosystem, d.name) for d in extract_from_diff(diff_only)]
+    assert no_ctx_got == [("npm", "real-only"), ("npm", "plain-only")]
+
+    # Cargo.lock must skip git+ sources (only registry+ sources).
+    cargo_l = (
+        '[[package]]\nname = "git-crate"\nsource = "git+https://github.com/org/repo#abc"\n'
+        '[[package]]\nname = "reg-crate"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\n'
+    )
+    cargo_diff = (
+        "diff --git a/Cargo.lock b/Cargo.lock\n+++ b/Cargo.lock\n"
+        '@@ -1,0 +2,1 @@\n+name = "git-crate"\n'
+        '@@ -1,0 +5,1 @@\n+name = "reg-crate"\n'
+    )
+    assert [(d.ecosystem, d.name) for d in extract_from_diff(cargo_diff, file_reader=lambda _p: cargo_l)] == [
+        ("cargo", "reg-crate")
+    ]
+
+    # Multiple deps on one line inside a multi-line pyproject.toml array.
+    py_multi = (
+        "diff --git a/pyproject.toml b/pyproject.toml\n+++ b/pyproject.toml\n@@ -1,0 +1,2 @@\n"
+        '+  "requests>=2.31", "ghost-py-two", # trailing comment\n'
+    )
+    assert [(d.ecosystem, d.name) for d in extract_from_diff(py_multi)] == [
+        ("pip", "requests"),
+        ("pip", "ghost-py-two"),
+    ]

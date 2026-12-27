@@ -164,9 +164,9 @@ class Policy:
         return canonicalize_name(ecosystem, name) in self.allowlists.get(ecosystem, frozenset())
 
     def matches_internal_prefix(self, ecosystem: str, name: str) -> bool:
-        target = name if ecosystem == "go" else name.lower()
+        target = canonicalize_name(ecosystem, name)
         for raw in self.internal_prefixes.get(ecosystem, ()):
-            p = raw if ecosystem == "go" else raw.lower()
+            p = canonicalize_name(ecosystem, raw)
             if fnmatch.fnmatchcase(target, p) if "*" in p else target.startswith(p):
                 return True
         return False
@@ -187,28 +187,11 @@ def default_policy(repo_root: Path | None = None) -> Policy:
     return Policy(blocklist=bl)
 
 
-def load_policy(path: Path | None = None, repo_root: Path | None = None) -> Policy:
-    """Load `.slopguard.yml` strictly, falling back to defaults when absent."""
-    root = (repo_root or Path.cwd()).resolve()
-    bl = set(load_blocklist(BUNDLED_BLOCKLIST)) if BUNDLED_BLOCKLIST.is_file() else set()
-    cfg = path or (root / ".slopguard.yml")
-    if path is None:
-        if not cfg.exists() and not cfg.is_symlink():
-            return Policy(blocklist=frozenset(bl))
-        try:
-            cfg.resolve().relative_to(root)
-        except ValueError as exc:
-            raise PolicyError(f"Policy path outside repo root: {cfg}") from exc
-    if not cfg.is_file():
-        raise PolicyError(f"Policy file not found: {cfg}")
-    try:
-        data = yaml.safe_load(cfg.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
-        raise PolicyError(f"Failed to parse YAML policy {cfg}: {exc}") from exc
+def _parse_policy_data(data: Any, cfg_label: str, root: Path, bl: set[tuple[str, str]]) -> Policy:
     if data is None:
         return Policy(blocklist=frozenset(bl))
     if not isinstance(data, dict):
-        raise PolicyError(f"Policy file {cfg} must contain a YAML mapping")
+        raise PolicyError(f"Policy file {cfg_label} must contain a YAML mapping")
     unknown = sorted(str(k) for k in data if k not in ALLOWED_TOP_KEYS)
     if unknown:
         raise PolicyError(f"Unknown policy key(s): {', '.join(unknown)}")
@@ -254,3 +237,35 @@ def load_policy(path: Path | None = None, repo_root: Path | None = None) -> Poli
         skip_local_actions=skip_local,
         skip_docker_actions=skip_docker,
     )
+
+
+def load_policy_from_text(text: str, repo_root: Path | None = None, source: str = "<policy>") -> Policy:
+    """Parse `.slopguard.yml` from raw YAML text strictly (used for `--base` policy loading)."""
+    root = (repo_root or Path.cwd()).resolve()
+    bl = set(load_blocklist(BUNDLED_BLOCKLIST)) if BUNDLED_BLOCKLIST.is_file() else set()
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        raise PolicyError(f"Failed to parse YAML policy {source}: {exc}") from exc
+    return _parse_policy_data(data, source, root, bl)
+
+
+def load_policy(path: Path | None = None, repo_root: Path | None = None) -> Policy:
+    """Load `.slopguard.yml` strictly, falling back to defaults when absent."""
+    root = (repo_root or Path.cwd()).resolve()
+    bl = set(load_blocklist(BUNDLED_BLOCKLIST)) if BUNDLED_BLOCKLIST.is_file() else set()
+    cfg = path or (root / ".slopguard.yml")
+    if path is None:
+        if not cfg.exists() and not cfg.is_symlink():
+            return Policy(blocklist=frozenset(bl))
+        try:
+            cfg.resolve().relative_to(root)
+        except ValueError as exc:
+            raise PolicyError(f"Policy path outside repo root: {cfg}") from exc
+    if not cfg.is_file():
+        raise PolicyError(f"Policy file not found: {cfg}")
+    try:
+        data = yaml.safe_load(cfg.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+        raise PolicyError(f"Failed to parse YAML policy {cfg}: {exc}") from exc
+    return _parse_policy_data(data, str(cfg), root, bl)

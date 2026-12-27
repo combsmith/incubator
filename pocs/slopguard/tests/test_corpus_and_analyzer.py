@@ -200,7 +200,7 @@ def test_review_fixes_install_url_policy_gha_keys_local_docker_and_established(t
 
     cfg = tmp_path / ".slopguard.yml"
     cfg.write_text(
-        "internal_prefixes:\n  npm: [priv-]\n  pip: [corp-]\n"
+        "internal_prefixes:\n  npm: [priv-]\n  pip: [corp-priv-]\n  cargo: [corp-crate-]\n"
         "allowlists:\n  github_actions: [org/repo/sub@v1]\n"
         "trusted_orgs: [mytrust]\n",
         encoding="utf-8",
@@ -210,7 +210,9 @@ def test_review_fixes_install_url_policy_gha_keys_local_docker_and_established(t
     (local_ok / "action.yml").write_text("name: ok\n", encoding="utf-8")
     deps = [
         Dependency("install_url", "priv-npx-tool", None, "AGENTS.md", 1, "", "install_ref", "npx"),
-        Dependency("install_url", "corp-uvx-tool", None, "AGENTS.md", 2, "", "install_ref", "uvx"),
+        Dependency("install_url", "corp_priv_uvx", None, "AGENTS.md", 2, "", "install_ref", "uvx"),
+        Dependency("pip", "corp.priv.auth", "1.0", "requirements.txt", 1),
+        Dependency("cargo", "corp_crate_core", "1.0", "Cargo.toml", 1),
         Dependency("install_url", "react-codeshift", None, "AGENTS.md", 3, "", "install_ref", "npx"),
         Dependency("github_actions", "org/repo", "v1", ".github/workflows/ci.yml", 1, "", "workflow", "action", "sub"),
         Dependency("github_actions", "./local-act", None, ".github/workflows/ci.yml", 2, "", "workflow", "action"),
@@ -228,12 +230,32 @@ def test_review_fixes_install_url_policy_gha_keys_local_docker_and_established(t
         load_policy(cfg, tmp_path),
         RegistryClient(transport=tr, max_retries=0, now_fn=lambda: NOW),
         repo_root=tmp_path,
+        fail_on_registry_error=True,
     )
-    assert all("priv-npx" not in u and "corp-uvx" not in u for u in calls)
+    assert all("priv" not in u and "corp" not in u for u in calls)
     got = {(f.rule_id, f.name, f.status) for f in r.findings}
     assert ("SG003", "react-codeshift", "block") in got
     assert ("SG002", "./missing-act", "block") in got
     assert ("SG008", "docker://alpine:3.20", "unverified") in got
     assert ("SG002", "mytrust/pub-bad-ref", "block") in got
     assert ("SG006", "unverified-dl", "warn") in got
+    assert ("SG008", "unverified-dl", "unverified") in got
     assert all(f.name not in {"org/repo", "./local-act"} for f in r.findings)
+
+
+def test_cross_registry_outage_emits_sg008_and_exit_3() -> None:
+    def tr(url: str, h: dict[str, str], t: float) -> HttpResponse:
+        if url == "https://pypi.org/pypi/fresh-py/json":
+            return _jr(200, {"releases": {"1": [{"upload_time_iso_8601": "2026-10-01T00:00:00Z"}]}})
+        if "crates.io" in url:
+            return HttpResponse(503, {}, b"")
+        return HttpResponse(404, {}, b"{}")
+
+    r = analyze(
+        [Dependency("pip", "fresh-py", "1.0", "requirements.txt", 1)],
+        default_policy(),
+        RegistryClient(transport=tr, max_retries=0, now_fn=lambda: NOW),
+        fail_on_registry_error=True,
+    )
+    assert ("SG008", "fresh-py", "unverified") in {(f.rule_id, f.name, f.status) for f in r.findings}
+    assert r.clean_count == 0 and r.exit_code == 3

@@ -399,73 +399,18 @@ class RegistryClient:
                 pass
         return min(self._bo * (2**attempt) + self._jitter(), 5.0)
 
-    def _fetch(self, url: str, *, cache_positive: bool = True) -> tuple[HttpResponse | None, str | None]:
-        cached, etag, fresh = self._cache.get_disk(url) if cache_positive else (None, None, False)
-        if cached and fresh:
-            return cached, None
+    def _build_headers(self, url: str, etag: str | None) -> dict[str, str]:
         hdrs = {"User-Agent": USER_AGENT, "Accept": "application/json"}
-        if self._tok and url.startswith("https://api.github.com/"):
+        if self._tok and urllib.parse.urlparse(url).hostname == "api.github.com":
             hdrs["Authorization"] = f"Bearer {self._tok}"
         if etag:
             hdrs["If-None-Match"] = etag
-        err: str | None = None
-        for i in range(self._retries + 1):
-            try:
-                validate_https_url(url, resolver=self._res)
-                resp = self._tr(url, hdrs, self._to)
-            except SSRFError as exc:
-                return None, str(exc)
-            except (TimeoutError, OSError, http.client.HTTPException) as exc:
-                err = str(exc)
-                if i < self._retries:
-                    self._sleep(self._delay(i, {}))
-                    continue
-                return None, err
-            retag = resp.etag or _hdr(resp.headers, "ETag")
-            if resp.status == 304 and cached:
-                if cache_positive:
-                    self._cache.set_disk(url, 200, cached.body, retag or etag, True)
-                return cached, None
-            if (resp.status in _RETRY or _gh_rl(url, resp.status, resp.headers)) and i < self._retries:
-                self._sleep(self._delay(i, resp.headers))
-                continue
-            if resp.status == 200 and cache_positive:
-                self._cache.set_disk(url, 200, resp.body, retag, True)
-            return resp, None
-        return None, err
+        return hdrs
 
-    def _get_json(self, url: str, nf: set[int]) -> tuple[Any, LookupResult | None]:
-        cached, etag, fresh = self._cache.get_disk(url)
-        if cached and fresh:
-            try:
-                return json.loads(cached.body.decode("utf-8")), None
-            except (UnicodeDecodeError, json.JSONDecodeError):
-                pass
-        hdrs = {"User-Agent": USER_AGENT, "Accept": "application/json"}
-        if self._tok and url.startswith("https://api.github.com/"):
-            hdrs["Authorization"] = f"Bearer {self._tok}"
-        if etag:
-            hdrs["If-None-Match"] = etag
-        resp, err = self._fetch_raw_with_headers(url, hdrs, cached, etag)
-        if not resp:
-            return None, LookupResult(None, url=url, error=err or "Network failure")
-        if resp.status in nf:
-            return None, LookupResult(False, resp.status, url)
-        if _gh_rl(url, resp.status, resp.headers):
-            return None, LookupResult(None, 403, url, error="GitHub API rate limit exceeded")
-        if resp.status != 200:
-            return None, LookupResult(None, resp.status, url, error=f"HTTP {resp.status}")
-        try:
-            data = json.loads(resp.body.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            return None, LookupResult(None, 200, url, error=f"Malformed JSON: {exc}")
-        retag = resp.etag or _hdr(resp.headers, "ETag")
-        self._cache.set_disk(url, 200, resp.body, retag, True)
-        return data, None
-
-    def _fetch_raw_with_headers(
-        self, url: str, hdrs: dict[str, str], cached: HttpResponse | None, etag: str | None
+    def _fetch_with_retry(
+        self, url: str, cached: HttpResponse | None, etag: str | None
     ) -> tuple[HttpResponse | None, str | None]:
+        hdrs = self._build_headers(url, etag)
         err: str | None = None
         for i in range(self._retries + 1):
             try:
@@ -487,6 +432,39 @@ class RegistryClient:
                 continue
             return resp, None
         return None, err
+
+    def _fetch(self, url: str, *, cache_positive: bool = True) -> tuple[HttpResponse | None, str | None]:
+        cached, etag, fresh = self._cache.get_disk(url) if cache_positive else (None, None, False)
+        if cached and fresh:
+            return cached, None
+        resp, err = self._fetch_with_retry(url, cached, etag)
+        if resp and resp.status == 200 and cache_positive:
+            self._cache.set_disk(url, 200, resp.body, resp.etag or _hdr(resp.headers, "ETag"), True)
+        return resp, err
+
+    def _get_json(self, url: str, nf: set[int]) -> tuple[Any, LookupResult | None]:
+        cached, etag, fresh = self._cache.get_disk(url)
+        if cached and fresh:
+            try:
+                return json.loads(cached.body.decode("utf-8")), None
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                pass
+        resp, err = self._fetch_with_retry(url, cached, etag)
+        if not resp:
+            return None, LookupResult(None, url=url, error=err or "Network failure")
+        if resp.status in nf:
+            return None, LookupResult(False, resp.status, url)
+        if _gh_rl(url, resp.status, resp.headers):
+            return None, LookupResult(None, 403, url, error="GitHub API rate limit exceeded")
+        if resp.status != 200:
+            return None, LookupResult(None, resp.status, url, error=f"HTTP {resp.status}")
+        try:
+            data = json.loads(resp.body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            return None, LookupResult(None, 200, url, error=f"Malformed JSON: {exc}")
+        retag = resp.etag or _hdr(resp.headers, "ETag")
+        self._cache.set_disk(url, 200, resp.body, retag, True)
+        return data, None
 
     def check_pypi(self, name: str) -> LookupResult:
         norm = normalize_pypi(name)
