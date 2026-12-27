@@ -73,6 +73,7 @@ def test_cli_end_to_end_and_errors(tmp_path: Path) -> None:
         json.loads(jo.read_text(encoding="utf-8"))["exit_code"] == 2
         and json.loads(so.read_text(encoding="utf-8"))["version"] == "2.1.0"
     )
+    assert (jo.stat().st_mode & 0o077) == 0
     assert "ghost" in mo.read_text(encoding="utf-8") and "::error " in err.getvalue()
     assert (
         main(
