@@ -1,0 +1,4 @@
+# Coverage scope for WorkflowLab modules (pytest-cov, run from this directory).
+[run]
+omit =
+    tests/*
