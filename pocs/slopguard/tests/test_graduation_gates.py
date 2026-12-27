@@ -15,6 +15,7 @@ from models import HttpResponse
 from policy import default_policy
 from registries import RegistryClient
 from replay_eval import (
+    _commit_diff,
     _git_show,
     _percentile_ms,
     _valid_sha,
@@ -380,3 +381,26 @@ def test_replay_path_and_sha_guards(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(replay_eval, "_run_git", _fake_run_git)
     res = replay_git_commits(repo, client=_synthetic_offline_client())
     assert res.commits_scanned == 0
+
+
+def test_replay_git_commits_ignores_color_ui_always(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = tmp_path / "color-replay"
+    _init_repo(repo)
+    _commit_file(repo, "README.md", "# root\n", "chore: root")
+    _commit_file(repo, "requirements.txt", "established-pkg-color==1.0.0\n", "feat: add dep")
+    head_sha = _git(repo, "rev-parse", "HEAD").stdout.decode("utf-8").strip()
+    git_bin = shutil.which("git")
+    assert git_bin is not None
+
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "color.ui")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "always")
+    diff_text = _commit_diff(git_bin, repo, head_sha)
+    assert diff_text is not None and "\x1b" not in diff_text
+    summary = replay_git_commits(repo, client=_synthetic_offline_client())
+    assert summary.commits_scanned == 1
+    assert summary.total_dependencies_extracted == 1
+    assert summary.hard_blocks == 0
+    assert summary.warnings == 0
+    assert summary.unverified == 0
+    assert summary.ecosystem_totals == {"pip": 1}

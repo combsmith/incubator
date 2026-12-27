@@ -6,9 +6,11 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 import yaml
 
-from cli import main
+from cli import _git_diff, main
+from diff_parser import extract_from_diff
 from models import Finding, HttpResponse, ScanReport
 from registries import RegistryClient
 from reporters import format_annotations, format_json, format_markdown, format_sarif
@@ -380,3 +382,28 @@ def test_cli_refuses_symlink_output_and_scans_renamed_file(tmp_path: Path) -> No
         == 2
     )
     assert [f["name"] for f in json.loads(out.getvalue())["findings"]] == ["phantom-renamed"]
+
+
+def test_git_diff_ignores_color_ui_always(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = tmp_path / "color-repo"
+    repo.mkdir()
+    for cmd in [
+        ["init", "-q"],
+        ["config", "user.email", "t@example.test"],
+        ["config", "user.name", "T"],
+    ]:
+        subprocess.run(["git", "-C", str(repo), *cmd], check=True)
+    (repo / "requirements.txt").write_text("requests==2.32\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "base"], check=True)
+    (repo / "requirements.txt").write_text("requests==2.32\ncolor-safe-pkg==1.0.0\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "head"], check=True)
+
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "color.ui")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "always")
+    diff_text = _git_diff(repo, "HEAD~1", "HEAD")
+    assert "\x1b" not in diff_text
+    deps = extract_from_diff(diff_text, None, True, True)
+    assert [d.name for d in deps] == ["color-safe-pkg"]

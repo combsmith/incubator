@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -238,7 +238,7 @@ def test_review_fixes_install_url_policy_gha_keys_local_docker_and_established(t
     assert ("SG002", "./missing-act", "block") in got
     assert ("SG008", "docker://alpine:3.20", "unverified") in got
     assert ("SG002", "mytrust/pub-bad-ref", "block") in got
-    assert ("SG006", "unverified-dl", "warn") in got
+    assert ("SG006", "unverified-dl", "warn") not in got
     assert ("SG008", "unverified-dl", "unverified") in got
     assert all(f.name not in {"org/repo", "./local-act"} for f in r.findings)
 
@@ -271,3 +271,30 @@ def test_sg003_off_falls_through_to_sg001(tmp_path: Path) -> None:
     )
     assert [(f.rule_id, f.status) for f in r.findings] == [("SG001", "block")]
     assert r.exit_code == 2
+
+
+def test_cross_registry_downloads_outage_old_vs_young() -> None:
+    old_ts = (NOW - timedelta(days=4000)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    young_ts = (NOW - timedelta(days=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def tr(url: str, h: dict[str, str], t: float) -> HttpResponse:
+        if url == "https://registry.npmjs.org/old-shared":
+            return _jr(200, {"time": {"created": old_ts}})
+        if url == "https://registry.npmjs.org/young-shared":
+            return _jr(200, {"time": {"created": young_ts}})
+        if url.startswith("https://api.npmjs.org/downloads/point/last-week/"):
+            return HttpResponse(503, {}, b"")
+        if url in {"https://pypi.org/pypi/old-shared/json", "https://pypi.org/pypi/young-shared/json"}:
+            return _jr(200, {"releases": {"1": [{"upload_time_iso_8601": old_ts}]}})
+        return HttpResponse(404, {}, b"{}")
+
+    deps = [
+        Dependency("npm", "old-shared", "1.0", "package.json", 1),
+        Dependency("npm", "young-shared", "1.0", "package.json", 2),
+    ]
+    r = analyze(deps, default_policy(), RegistryClient(transport=tr, max_retries=0, now_fn=lambda: NOW))
+    got = {(f.rule_id, f.name, f.status) for f in r.findings}
+    assert ("SG008", "old-shared", "unverified") in got
+    assert ("SG006", "old-shared", "warn") not in got
+    assert ("SG008", "young-shared", "unverified") in got
+    assert ("SG006", "young-shared", "warn") in got

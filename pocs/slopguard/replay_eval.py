@@ -134,7 +134,17 @@ def _commit_diff(git_bin: str, root: Path, sha: str) -> str | None:
     diff_proc = _run_git(
         git_bin,
         root,
-        ["diff", "--no-ext-diff", "--no-renames", "--text", "--unified=0", f"{parent_ref}...{sha}", "--"],
+        [
+            "diff",
+            "--no-color",
+            "--no-textconv",
+            "--no-ext-diff",
+            "--no-renames",
+            "--text",
+            "--unified=0",
+            f"{parent_ref}...{sha}",
+            "--",
+        ],
     )
     if diff_proc.returncode != 0:
         return None
