@@ -547,8 +547,21 @@ def _structured(it: AddedLine, kind: str, ctx: dict[str, Any], sec_override: str
         if sec is not None and not _py_sec(sec):
             return []
         kn = ctx.get("names")
-        if (kv := _toml_kv(it.content)) and kv[1].startswith("[") and kv[1].rstrip(",").strip().endswith("]"):
-            inner = kv[1].rstrip(",").strip()[1:-1]
+        kv = _toml_kv(it.content)
+        rhs_val = kv[1].lstrip() if kv else ""
+        if kv and rhs_val.startswith("["):
+            quote: str | None = None
+            end_idx = len(rhs_val)
+            for idx, ch in enumerate(rhs_val[1:], 1):
+                if quote:
+                    if ch == quote:
+                        quote = None
+                elif ch in ('"', "'"):
+                    quote = ch
+                elif ch == "]":
+                    end_idx = idx
+                    break
+            inner = rhs_val[1:end_idx]
             out_arr: list[Dependency] = []
             for qm in _QUOTED_ITEM.finditer(inner):
                 d = _pip(it.path, it.line, qm[1])
@@ -558,13 +571,22 @@ def _structured(it: AddedLine, kind: str, ctx: dict[str, Any], sec_override: str
         if (q := _leading_quoted(it.content)) is not None:
             d = _pip(it.path, it.line, q)
             return [d] if d and (kn is None or d.name.lower() in kn) else []
-        if kv and kv[0].lower() != "python" and not _NON_REG_PATH_RE.search(kv[1]):
+        if kv and kv[0].lower() != "python" and not _NON_REG_PATH_RE.search(rhs_val):
             if sec is None and kv[0].lower() in _PY_META:
                 return []
             if sec is not None and "poetry" not in sec:
                 return []
+            if rhs_val.startswith("{"):
+                ver = _toml_str_field(rhs_val, "version")
+                if ver is None:
+                    return []
+            elif (q_ver := _leading_quoted(rhs_val)) is not None:
+                if sec is None and not (q_ver and q_ver[0] in "0123456789^~><=*"):
+                    return []
+                ver = q_ver
+            else:
+                return []
             if kn is None or kv[0].lower() in kn:
-                ver = _toml_str_field(kv[1], "version") or kv[1].strip("\"', ")
                 return [Dependency("pip", kv[0], ver, it.path, it.line, it.content.strip(), "manifest")]
         return []
     if kind == "package_json":
@@ -580,19 +602,20 @@ def _structured(it: AddedLine, kind: str, ctx: dict[str, Any], sec_override: str
         if kv_j is None:
             return []
         name, val, kn = kv_j[0], kv_j[1], ctx.get("names")
+        dep = _npm_dep(it.path, it.line, name, val, it.content)
         if (
-            name in _NPM_SECS
-            or (kn is not None and name not in kn)
-            or (kn is None and sec is not None and sec not in _NPM_SECS)
+            dep is None
+            or name in _NPM_SECS
+            or (sec and sec not in _NPM_SECS)
+            or (kn is not None and dep.name not in kn)
             or (
                 kn is None
-                and sec is None
+                and not sec
                 and not (val and (val[0] in "0123456789^~><=*" or val.lower().startswith("npm:")))
             )
         ):
             return []
-        dep = _npm_dep(it.path, it.line, name, val, it.content)
-        return [dep] if dep else []
+        return [dep]
     # cargo_toml
     if sec is not None and _CRG_SUB_RE.match(sec):
         return []

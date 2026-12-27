@@ -250,3 +250,37 @@ def test_gomod_bare_require_uvx_with_and_pkgjson_allman_braces() -> None:
     )
     pkg_deps = extract_from_diff(pkg_diff, file_reader=lambda _p: allman_pkg)
     assert [(d.ecosystem, d.name) for d in pkg_deps] == [("npm", "allman-dep")]
+
+
+def test_pkgjson_alias_with_ctx_scripts_guard_and_pyproject_scalars() -> None:
+    pkg_text = (
+        "{\n"
+        '  "dependencies": {\n'
+        '    "alias-a": "npm:real-alias@^1.0.0"\n'
+        "  },\n"
+        '  "devDependencies": {\n'
+        '    "eslint": "^9.0.0"\n'
+        "  },\n"
+        '  "scripts": {\n'
+        '    "eslint": "eslint ."\n'
+        "  }\n"
+        "}\n"
+    )
+    pkg_diff = (
+        "diff --git a/package.json b/package.json\n+++ b/package.json\n"
+        '@@ -1,0 +3,1 @@\n+    "alias-a": "npm:real-alias@^1.0.0"\n'
+        '@@ -1,0 +9,1 @@\n+    "eslint": "eslint ."\n'
+    )
+    pkg_got = [(d.ecosystem, d.name) for d in extract_from_diff(pkg_diff, file_reader=lambda _p: pkg_text)]
+    assert pkg_got == [("npm", "real-alias")]
+
+    py_diff = (
+        "diff --git a/pyproject.toml b/pyproject.toml\n+++ b/pyproject.toml\n@@ -1,0 +1,5 @@\n"
+        "+dependencies = [\n"
+        "+disallow_untyped_defs = true\n"
+        "+line-length = 120\n"
+        '+dependencies = ["gamma>=1"] # inline comment\n'
+        "+my-extra = [\n"
+    )
+    py_got = [(d.ecosystem, d.name) for d in extract_from_diff(py_diff)]
+    assert py_got == [("pip", "gamma")]
