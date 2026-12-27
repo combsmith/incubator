@@ -559,9 +559,14 @@ def test_classify_stage_frontmatter_terminal_status_wins():
 
 
 def test_sanitize_deep_dive_keeps_markdown_but_neutralizes_placeholders():
-    out = promote._sanitize_deep_dive("A --> B\n> quote\n<slug> <who> <Idea Title> ***REDACTED_SECRET_ASSIGNMENT***")
+    out = promote._sanitize_deep_dive(
+        "A --> B\n> quote\n<2026-12-26> <YYYY-MM-DD> <slug> <who> <Idea Title> ***REDACTED_SECRET_ASSIGNMENT***"
+    )
     assert "A --> B" in out and "> quote" in out
+    assert "<2026-12-26>" in out
+    assert "<YYYY-MM-DD>" not in out and "‹YYYY-MM-DD›" in out
     assert "<slug>" not in out and "<who>" not in out
+    assert "<Idea Title>" not in out
     assert "***REDACTED_SECRET_ASSIGNMENT***" not in out
 
 

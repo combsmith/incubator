@@ -214,7 +214,7 @@ def _one_line(text):
     return " ".join(_sanitize_external(text).split())
 
 
-_PLACEHOLDER_RE = re.compile(r"\*\*\*REDACTED_SECRET_ASSIGNMENT\*\*\*|<[A-Za-z][^>\n]*>|<YYYY-MM-DD>")
+_PLACEHOLDER_RE = re.compile(r"\*\*\*REDACTED_SECRET_ASSIGNMENT\*\*\*|<[A-Za-z][^>\n]*>")
 
 
 def _sanitize_deep_dive(text):
