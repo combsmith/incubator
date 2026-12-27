@@ -61,7 +61,7 @@ Pure-bash dispatcher `initiative-driver.yml` is excluded from the 7-agent count 
 
 ## Phase 0 Central-Reusable Overlap Matrix (`combsmith/.github` & `combsmith/.github-private`)
 
-Read-only structural audit performed `2026-12-27` across all 7 central reusables (high-level Layer 1–4 feature overlap only; follow-on hardening tracked in private issue [`combsmith/.github-private#3029`](https://github.com/combsmith/.github-private/issues/3029)):
+Read-only structural audit performed `2026-12-27` across all 7 central reusables (high-level Layer 1–4 feature overlap only; follow-on integration work tracked in [`combsmith/.github-private#3029`](https://github.com/combsmith/.github-private/issues/3029) — note that repository is public, so sensitive remediation details belong in a draft security advisory):
 
 | Reusable Workflow | Repo | Layer 1 Overlap (Split-Trust / Hygiene) | Layer 2 Overlap (Normalize / Nonce / Scan) | Layer 3 Overlap (Permission API / Bot Allowlist) | Layer 4 Overlap | Integration Role / Follow-On Scope |
 |-------------------|------|------------------------------------------|-------------------------------------------|--------------------------------------------------|-----------------|------------------------------------|
@@ -73,7 +73,7 @@ Read-only structural audit performed `2026-12-27` across all 7 central reusables
 | `dev-lead-reusable.yml` | `.github-private` | Partial (uses `needs:` + artifact handoff) | None | None | None | Phase 1 split-trust / waiver-scope review (`combsmith/.github-private#3029`) |
 | `decision-brief-reusable.yml` | `.github-private` | Minimal (`permissions: {}` default, single job) | None | Partial (uses collaborator permission API) | None | Phase 1 L1–L3 adoption candidate (`combsmith/.github-private#3029`) |
 
-**Takeaway:** None of the 7 central reusables implements Layer 2 payload normalization/nonce-wrapping/scanning, Layer 4 classification, or Layer 1 workflow-graph privilege-separation auditing. AgentFirewall complements `agent-shield-reusable.yml` rather than duplicating it. All Phase 1 central-reusable follow-on work is tracked privately in [`combsmith/.github-private#3029`](https://github.com/combsmith/.github-private/issues/3029).
+**Takeaway:** None of the 7 central reusables implements Layer 2 payload normalization/nonce-wrapping/scanning, Layer 4 classification, or Layer 1 workflow-graph privilege-separation auditing. AgentFirewall complements `agent-shield-reusable.yml` rather than duplicating it. All Phase 1 central-reusable follow-on work is tracked in [`combsmith/.github-private#3029`](https://github.com/combsmith/.github-private/issues/3029) (public tracker — neutral scope only).
 
 ## Phase 0 Historical Replay Summary (`mode: audit`, `n = 1,675` Real Items)
 
