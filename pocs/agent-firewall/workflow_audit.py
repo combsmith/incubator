@@ -89,14 +89,15 @@ SECRET_REF_EXTRACT_RE = re.compile(
     r"\bsecrets\s*(?:\.\s*([A-Za-z0-9_]+)|\[\s*['\"]([A-Za-z0-9_]+)['\"]\s*\])", re.IGNORECASE
 )
 TOJSON_SECRETS_RE = re.compile(r"\btoJSON\s*\(\s*secrets\s*\)", re.IGNORECASE)
-EVENT_CTX_RE = re.compile(r"(?:\bgithub\.event\b|\bgithub\.head_ref\b|\btoJSON\s*\(\s*github\.event\b)", re.IGNORECASE)
-BASH_INTERP_RE = re.compile(r"^Bash\((?:python3?|bash|sh|zsh|dash|node|perl|ruby)(?:[:\s]+(.*))?\)$", re.IGNORECASE)
+EVENT_CTX_RE = re.compile(
+    r"\bgithub(?:\.\s*(?:event|head_ref)\b|\[\s*['\"](?:event|head_ref)['\"]\s*\])", re.IGNORECASE
+)
 BASH_DIRECT_SCRIPT_RE = re.compile(r"^Bash\(([^)\s]+)(?:\s[^)]*)?\)$")
 NETWORK_TOOL_RE = re.compile(r"^(?:WebFetch(?:\(.*\))?|Bash\((?:curl|wget|nc)(?:[:\s].*)?\))$", re.IGNORECASE)
 WRITE_TOOL_RE = re.compile(r"^(?:Write|Edit|MultiEdit)(?:\(([^)]*)\))?$")
-CLI_AGENT_RUN_RE = re.compile(
-    r"(?:^|[;&|]\s*)(?:npx\s+|uvx\s+|python3?\s+-m\s+)?(?:claude|codex|aider)\b", re.IGNORECASE
-)
+_CLI_AGENT_NAMES = frozenset({"claude", "codex", "aider"})
+_NOOP_CMD_NAMES = frozenset({"echo", "printf", "true", "false", "set", "cd", "export", "cat"})
+_ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 RELEASE_JOB_RE = re.compile(r"(?:release|publish|deploy)", re.IGNORECASE)
 VALIDATOR_STEP_RE = re.compile(
     r"(?:_check\.py\b|\b(?:check|validate|validator|validation|verify|schema|gate)\b)", re.IGNORECASE
@@ -106,9 +107,7 @@ MUTATE_STEP_RE = re.compile(
     r"\bgh\s+(?:pr|issue)\s+(?:merge|comment|create|edit|close)\b|\b(?:publish|deploy)\b|\.post\()",
     re.IGNORECASE,
 )
-GH_API_MUTATE_RE = re.compile(
-    r"(?:(?:-X|--method)\s*(?:POST|PUT|PATCH|DELETE)\b|(?:-f|-F|--field|--raw-field)\b)", re.IGNORECASE
-)
+GH_API_MUTATE_RE = re.compile(r"(?:(?:-X|--method)\s*(?i:POST|PUT|PATCH|DELETE)\b|-[fF]\b|--(?:raw-)?field\b)")
 MUTATING_ACTION_RE = re.compile(r"(?:publish|deploy|create-pull-request|comment|release|gh-pages)", re.IGNORECASE)
 RUN_PR_CHECKOUT_RE = re.compile(r"(?:\bgh\s+pr\s+checkout\b|\bgit\s+fetch\b[^\n]*\bpull/)", re.IGNORECASE)
 WORKSPACE_PREFIX_RE = re.compile(
@@ -306,9 +305,38 @@ def _matches_agent(uses: str | None, patterns: tuple[str, ...]) -> bool:
     return bool(base) and any(p.lower() in base for p in patterns)
 
 
+def _iter_shell_segments(script: str) -> list[str]:
+    cleaned = _strip_shell_comments(script)
+    segments: list[str] = []
+    for line in cleaned.splitlines():
+        for part in re.split(r"[;&|]+", line):
+            seg = part.strip().lstrip("(").strip()
+            if seg:
+                segments.append(seg)
+    return segments
+
+
+def _strip_cmd_prefixes(tokens: list[str]) -> list[str]:
+    idx = 0
+    while idx < len(tokens):
+        tok = tokens[idx]
+        if tok == "env" or _ENV_ASSIGN_RE.match(tok):
+            idx += 1
+        elif tok in {"npx", "uvx"}:
+            idx += 1
+        elif tok in {"python", "python3"} and idx + 1 < len(tokens) and tokens[idx + 1] == "-m":
+            idx += 2
+        else:
+            break
+    return tokens[idx:]
+
+
 def _is_cli_agent_run(step: dict[str, Any]) -> bool:
-    cleaned = _strip_shell_comments(_safe_text(step.get("run")))
-    return bool(cleaned and CLI_AGENT_RUN_RE.search(cleaned))
+    for seg in _iter_shell_segments(_safe_text(step.get("run"))):
+        rest = _strip_cmd_prefixes(seg.split())
+        if rest and rest[0].lower() in _CLI_AGENT_NAMES:
+            return True
+    return False
 
 
 def _scan_text_secrets(text: str, hits: set[str]) -> None:
@@ -490,17 +518,23 @@ def _parse_claude_args(model_with: dict[str, Any]) -> tuple[list[str], list[str]
 
 
 def _extract_bash_script(tool: str) -> str | None:
-    if im := BASH_INTERP_RE.match(tool):
-        rest = (im.group(1) or "").strip()
-        if not rest or rest == "*":
-            return "*"
-        tokens = rest.split()
-        idx = 0
-        while idx < len(tokens) and tokens[idx].startswith("-"):
-            idx += 1
-        if any(tok in {"-c", "-m"} for tok in tokens[:idx]):
-            return "*"
-        return tokens[idx].removesuffix(":*") if idx < len(tokens) else "*"
+    if tool.startswith("Bash(") and tool.endswith(")"):
+        inner = tool[5:-1].strip()
+        end = 0
+        while end < len(inner) and inner[end] not in {" ", "\t", "\n", ":"}:
+            end += 1
+        cmd = inner[:end].lower()
+        if cmd in INTERP_WILDCARD_NAMES:
+            rest = inner[end:].lstrip(" \t\n:")
+            if not rest or rest == "*":
+                return "*"
+            tokens = rest.split()
+            idx = 0
+            while idx < len(tokens) and tokens[idx].startswith("-"):
+                idx += 1
+            if any(tok in {"-c", "-m"} for tok in tokens[:idx]):
+                return "*"
+            return tokens[idx].removesuffix(":*") if idx < len(tokens) else "*"
     if dm := BASH_DIRECT_SCRIPT_RE.match(tool):
         tok = dm.group(1).removesuffix(":*")
         if tok.lower() in INTERP_WILDCARD_NAMES:
@@ -649,7 +683,18 @@ def _is_validator_step(step: dict[str, Any], vetted_validators: tuple[str, ...])
         base = uses.split("@", 1)[0].rstrip("/").lower()
         return any(base == v.rstrip("/").lower() for v in vetted_validators)
     cleaned_run = _strip_shell_comments(_safe_text(step.get("run")))
-    return bool(cleaned_run and VALIDATOR_STEP_RE.search(cleaned_run) and not _is_mutating_run(cleaned_run))
+    if not cleaned_run or _is_mutating_run(cleaned_run):
+        return False
+    for seg in _iter_shell_segments(cleaned_run):
+        tokens = seg.split()
+        if not tokens:
+            continue
+        cmd = tokens[0].rsplit("/", 1)[-1].lower()
+        if cmd in _NOOP_CMD_NAMES:
+            continue
+        if VALIDATOR_STEP_RE.search(seg):
+            return True
+    return False
 
 
 def _is_mutating_step(step: dict[str, Any]) -> bool:
@@ -739,6 +784,8 @@ def _audit_inline_model(
         )
     if _safe_text(step.get("uses")):
         findings.extend(_audit_model_tools(wf_name, job_name, model_with))
+    else:
+        findings.extend(_audit_model_tools(wf_name, job_name, {"claude_args": _safe_text(step.get("run"))}))
     return findings
 
 
@@ -787,12 +834,23 @@ def _audit_step_fr3(
         findings.append(
             Finding(wf_name, job_name, "prt-head-checkout", "error", "Untrusted trigger checks out PR head ref")
         )
-    if uses.startswith("actions/cache") and isinstance(step_with.get("key"), str):
-        prefix = _normalize_cache_key(step_with["key"])
+    if uses.startswith("actions/cache"):
         is_rel = bool(RELEASE_JOB_RE.search(job_name)) or any(
             perms.get(sc) == "write" for sc in ("packages", "contents", "id-token", "pages")
         )
-        (r_caches if is_rel else (u_caches if has_untrusted else [])).append((job_name, prefix))
+        target = r_caches if is_rel else (u_caches if has_untrusted else None)
+        if target is not None:
+            if isinstance(step_with.get("key"), str):
+                target.append((job_name, _normalize_cache_key(step_with["key"])))
+            restore_raw = step_with.get("restore-keys")
+            restore_lines = (
+                restore_raw.splitlines()
+                if isinstance(restore_raw, str)
+                else ([_safe_text(x) for x in restore_raw] if isinstance(restore_raw, list) else [])
+            )
+            for line in restore_lines:
+                if line.strip():
+                    target.append((job_name, _normalize_cache_key(line)))
     return findings
 
 

@@ -768,3 +768,71 @@ waivers:
     )
     _, errs = load_waivers(no_acc, today=date(2026, 12, 26))
     assert any("accepted" in e for e in errs)
+
+
+def test_codeant_bracket_multiline_cli_echo_validator_cli_tools_and_restore_keys(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        "codeant_cases.yml",
+        """
+name: CodeAntCases
+on: [pull_request]
+permissions: {}
+jobs:
+  bracket_interp:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - run: |
+          echo "${{ github['event'].pull_request.title }}"
+          echo "${{ github['head_ref'] }}"
+      - uses: actions/cache@def
+        with:
+          key: unique-pr-key-1
+          path: ~/.cache
+  multiline_cli:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - run: |
+          echo "setup"
+          env FOO=bar claude --dangerously-skip-permissions -p "fix"
+  echo_validator_target:
+    needs: [multiline_cli]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@abc
+        with:
+          persist-credentials: false
+      - run: echo check && printf "gate"
+      - run: gh api repos/o/r/issues -f body=hi
+  release_restore_cache:
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    steps:
+      - uses: actions/cache@def
+        with:
+          key: release-only-key-v2
+          restore-keys: |
+            unique-pr-key-
+          path: ~/.cache
+""",
+    )
+    res = audit_workflows(tmp_path / "workflows", today=date(2026, 12, 26))
+    assert res.errors == []
+    assert any(f.job == "bracket_interp" and f.rule == "unsafe-run-interpolation" for f in res.findings)
+    assert any(f.job == "multiline_cli" and f.rule == "agent-write-permission" for f in res.findings)
+    cli_tools = {
+        d
+        for f in res.findings
+        if f.job == "multiline_cli" and f.rule == "split-trust-tool-allowlist"
+        for d in f.details
+    }
+    assert "flag:--dangerously-skip-permissions" in cli_tools
+    assert any(f.job == "echo_validator_target" and f.rule == "split-trust-write-job" for f in res.findings)
+    assert any(f.job == "release_restore_cache" and f.rule == "shared-untrusted-cache" for f in res.findings)

@@ -54,9 +54,7 @@ OWNER_REPO_RE = re.compile(r"^(?!\.{1,2}$)[A-Za-z0-9._-]+$")
 TAG_DELIMITER_RE = re.compile(
     r"<(?:/\s*)?(?:untrusted|system|instructions|assistant|developer|tool_result)", re.IGNORECASE
 )
-FENCE_ROLE_RE = re.compile(
-    r"(?:(?<!`)`{3,}|(?<!~)~{3,})[ \t]*(?:system|assistant|instructions|developer)\b", re.IGNORECASE
-)
+_ROLE_FENCE_WORDS = frozenset({"system", "assistant", "instructions", "developer"})
 MAX_COMMENT_PASSES = 16
 PullsFetcher = Callable[[str, str, int], tuple[int, dict[str, Any] | None]]
 
@@ -266,6 +264,38 @@ def normalize_and_strip(raw_text: str) -> StripResult:
     return StripResult(current, comments, counts, sorted(cps))
 
 
+def _neutralize_fences(text: str) -> tuple[str, int]:
+    """Linear-time scanner neutralizing 3+ backtick/tilde role-header fences (zero regex backtracking)."""
+    out: list[str] = []
+    count = 0
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch in {"`", "~"}:
+            j = i
+            while j < n and text[j] == ch:
+                j += 1
+            if j - i >= 3:
+                k = j
+                while k < n and text[k] in {" ", "\t"}:
+                    k += 1
+                m = k
+                while m < n and (text[m].isalnum() or text[m] == "_"):
+                    m += 1
+                if text[k:m].lower() in _ROLE_FENCE_WORDS:
+                    out.append("\\" + text[i:m])
+                    count += 1
+                    i = m
+                    continue
+            out.append(text[i:j])
+            i = j
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out), count
+
+
 def neutralize_delimiters(text: str) -> tuple[str, int]:
     """Neutralize prompt-delimiter and fenced role-header breakouts."""
     count = 0
@@ -275,12 +305,9 @@ def neutralize_delimiters(text: str) -> tuple[str, int]:
         count += 1
         return "&lt;" + m.group(0)[1:]
 
-    def _esc_fence(m: re.Match[str]) -> str:
-        nonlocal count
-        count += 1
-        return "\\" + m.group(0)
-
-    return FENCE_ROLE_RE.sub(_esc_fence, TAG_DELIMITER_RE.sub(_esc_tag, text)), count
+    tag_escaped = TAG_DELIMITER_RE.sub(_esc_tag, text)
+    fence_escaped, fence_count = _neutralize_fences(tag_escaped)
+    return fence_escaped, count + fence_count
 
 
 def wrap_with_nonce(
