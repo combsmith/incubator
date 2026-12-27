@@ -62,12 +62,24 @@ class CorpusSummary:
     elapsed_ms: float
 
 
-_DIFF_PATH_RE = re.compile(r"^diff --git a/(.+?) b/(.+)$", re.MULTILINE)
-
-
 def _touched_paths(diff_text: str) -> list[str]:
-    """Return head-side paths touched by a unified diff."""
-    return [m.group(2) for m in _DIFF_PATH_RE.finditer(diff_text)]
+    """Return head-side paths touched by a unified diff in linear time."""
+    paths: list[str] = []
+    prefix_hdr = "diff --git a/"
+    prefix_len = len(prefix_hdr)
+    for line in diff_text.splitlines():
+        if not line.startswith(prefix_hdr):
+            continue
+        rest = line[prefix_len:]
+        if len(rest) >= 5 and (len(rest) - 3) % 2 == 0:
+            mid = (len(rest) - 3) // 2
+            if rest[mid : mid + 3] == " b/" and rest[:mid] == rest[mid + 3 :]:
+                paths.append(rest[mid + 3 :])
+                continue
+        old_path, sep, head_path = rest.rpartition(" b/")
+        if old_path and sep and head_path:
+            paths.append(head_path)
+    return paths
 
 
 def _percentile_ms(samples: list[float], pct: float) -> float:

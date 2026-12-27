@@ -18,6 +18,7 @@ from replay_eval import (
     _commit_diff,
     _git_show,
     _percentile_ms,
+    _touched_paths,
     _valid_sha,
     evaluate_seeded_corpus,
     replay_git_commits,
@@ -410,3 +411,22 @@ def test_replay_git_commits_ignores_color_ui_always(tmp_path: Path, monkeypatch:
     assert summary.warnings == 0
     assert summary.unverified == 0
     assert summary.ecosystem_totals == {"pip": 1}
+
+
+def test_touched_paths_linear_parsing_cases() -> None:
+    diff = "\n".join(
+        [
+            "diff --git a/README.md b/README.md",
+            "diff --git a/x b/x",
+            "diff --git a/dir b/file.py b/dir b/file.py",
+            "diff --git a/old.py b/new.py",
+            "diff --git a/ b/empty_old.py",
+            "not a header",
+        ]
+    )
+    assert _touched_paths(diff) == [
+        "README.md",
+        "x",
+        "dir b/file.py",
+        "new.py",
+    ]
