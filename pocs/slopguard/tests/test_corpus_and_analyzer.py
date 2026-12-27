@@ -247,7 +247,7 @@ def test_cross_registry_outage_emits_sg008_and_exit_3() -> None:
     def tr(url: str, h: dict[str, str], t: float) -> HttpResponse:
         if url == "https://pypi.org/pypi/fresh-py/json":
             return _jr(200, {"releases": {"1": [{"upload_time_iso_8601": "2026-10-01T00:00:00Z"}]}})
-        if "crates.io" in url:
+        if urlparse(url).hostname == "crates.io":
             return HttpResponse(503, {}, b"")
         return HttpResponse(404, {}, b"{}")
 

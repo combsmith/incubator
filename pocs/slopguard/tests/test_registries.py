@@ -219,12 +219,13 @@ def test_singleflight_and_npm_shared_cache_and_safe_redirect() -> None:
     release = threading.Event()
 
     def tr(url: str, h: dict[str, str], t: float) -> HttpResponse:
-        if "registry.npmjs.org/shared" in url:
+        parsed = urllib.parse.urlparse(url)
+        if parsed.hostname == "registry.npmjs.org" and parsed.path == "/shared":
             entered.set()
             release.wait(timeout=2)
         with lock:
             calls[url] = calls.get(url, 0) + 1
-        if urllib.parse.urlparse(url).hostname == "api.npmjs.org":
+        if parsed.hostname == "api.npmjs.org":
             return _jr(200, {"downloads": 1234})
         return _jr(200, {"time": {"created": "2020-01-01T00:00:00Z"}})
 
