@@ -201,7 +201,10 @@ jobs:
 
       - name: Run gitleaks
         # Requires a .gitleaks.toml at repo root (seeded by seed-repo-template.sh).
-        run: gitleaks detect --source . --config .gitleaks.toml --redact --verbose --exit-code 1
+        # Scan scope (issue #268): the full history of the commit under test, not every
+        # fetched branch. gitleaks defaults to `git log --all`, so one PR's finding failed
+        # this check on every other open PR. These are its defaults with --all -> HEAD.
+        run: gitleaks detect --source . --config .gitleaks.toml --redact --verbose --exit-code 1 --log-opts="--full-history --diff-filter=tuxdb HEAD"
 
   # Stack-aware coverage — produces the `coverage` required check. Default stack is
   # shell/bats via kcov. GREEN-UNTIL-TESTS: when a stack emits no coverage yet, the
