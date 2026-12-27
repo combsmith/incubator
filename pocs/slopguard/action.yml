@@ -76,7 +76,7 @@ runs:
           sleep 15
           "$@"
         }
-        retry python3 -m pip install -q --only-binary :all: --require-hashes -r "${SLOPGUARD_DIR}/../requirements-ci.txt"
+        retry python3 -m pip install -q --only-binary :all: --require-hashes -r "${SLOPGUARD_DIR}/requirements.txt"
     - name: Run SlopGuard
       id: scan
       shell: bash

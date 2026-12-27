@@ -284,3 +284,18 @@ def test_pkgjson_alias_with_ctx_scripts_guard_and_pyproject_scalars() -> None:
     )
     py_got = [(d.ecosystem, d.name) for d in extract_from_diff(py_diff)]
     assert py_got == [("pip", "gamma")]
+
+
+def test_pkgjson_no_context_section_tracking_dist_tags() -> None:
+    diff = (
+        "diff --git a/package.json b/package.json\n+++ b/package.json\n@@ -1,0 +1,8 @@\n"
+        '+  "dependencies": {\n'
+        '+    "foo-dist": "latest",\n'
+        '+    "bar-next": "next"\n'
+        "+  },\n"
+        '+  "scripts": {\n'
+        '+    "build": "latest"\n'
+        "+  }\n"
+    )
+    got = [(d.ecosystem, d.name, d.version) for d in extract_from_diff(diff)]
+    assert got == [("npm", "foo-dist", "latest"), ("npm", "bar-next", "next")]

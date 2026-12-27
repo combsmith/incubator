@@ -923,9 +923,22 @@ def _process_file_lines(
     deps: list[Dependency] = []
     cur_sec: str | None = None
     go_blk = ""
+    j_depth = 0
     for it in items:
         if kind in {"pyproject", "cargo_toml"} and not ctx and (found := _toml_section(it.content)) is not None:
             cur_sec = found
+        if kind == "package_json" and not ctx:
+            st_j = it.content.strip()
+            if j_depth == 0 and (jsec := _json_sec_open(it.content)) is not None:
+                cur_sec = jsec
+                j_depth = 1
+                continue
+            if j_depth > 0:
+                j_depth += st_j.count("{") - st_j.count("}")
+                if j_depth <= 0:
+                    cur_sec = None
+                    j_depth = 0
+                    continue
         if kind == "go_mod" and not ctx:
             st = it.content.split("//", 1)[0].strip()
             if (blk := _go_block_name(st)) is not None:

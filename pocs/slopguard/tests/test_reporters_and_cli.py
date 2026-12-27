@@ -152,6 +152,12 @@ def test_action_yml_security_and_hygiene() -> None:
     data = yaml.safe_load(raw)
     assert data["runs"]["using"] == "composite" and "pull-requests" not in raw
     assert "--require-hashes" in raw and "mktemp" in raw
+    assert "${SLOPGUARD_DIR}/requirements.txt" in raw
+    assert "requirements-ci.txt" not in raw
+    req_path = Path(__file__).resolve().parent.parent / "requirements.txt"
+    assert req_path.is_file()
+    req_text = req_path.read_text(encoding="utf-8")
+    assert "pyyaml==6.0.3" in req_text and "mypy" not in req_text and "coverage" not in req_text
     assert ("ht" + "tp://") not in raw and ("no" + "sonar") not in raw.lower()
     for step in data["runs"]["steps"]:
         if "uses" in step:
