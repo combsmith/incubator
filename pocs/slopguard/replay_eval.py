@@ -40,6 +40,10 @@ class ReplaySummary:
     p95_ms: float
     max_ms: float
     ecosystem_totals: dict[str, int]
+    commits_with_entries: int = 0
+    markdown_commits: int = 0
+    workflow_commits: int = 0
+    unverified_shas: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -56,6 +60,14 @@ class CorpusSummary:
     control_false_positives: int
     unverified_count: int
     elapsed_ms: float
+
+
+_DIFF_PATH_RE = re.compile(r"^diff --git a/(.+?) b/(.+)$", re.MULTILINE)
+
+
+def _touched_paths(diff_text: str) -> list[str]:
+    """Return head-side paths touched by a unified diff."""
+    return [m.group(2) for m in _DIFF_PATH_RE.finditer(diff_text)]
 
 
 def _percentile_ms(samples: list[float], pct: float) -> float:
@@ -169,6 +181,8 @@ def replay_git_commits(
     warnings = 0
     unverified = 0
     timings_ms: list[float] = []
+    commits_with_entries = markdown_commits = workflow_commits = 0
+    unverified_shas: list[str] = []
     ecosystem_totals: Counter[str] = Counter()
 
     for sha in raw_shas:
@@ -199,6 +213,15 @@ def replay_git_commits(
         hard_blocks += report.hard_block_count
         warnings += report.warning_count
         unverified += report.unverified_count
+        if deps:
+            commits_with_entries += 1
+        paths = _touched_paths(diff_text)
+        if any(p.lower().endswith((".md", ".markdown")) for p in paths):
+            markdown_commits += 1
+        if any(p.startswith(".github/workflows/") for p in paths):
+            workflow_commits += 1
+        if report.unverified_count:
+            unverified_shas.append(sha)
         timings_ms.append(elapsed_ms)
         ecosystem_totals.update(dep.ecosystem for dep in deps)
 
@@ -213,6 +236,10 @@ def replay_git_commits(
         p95_ms=_percentile_ms(timings_ms, 95.0),
         max_ms=max(timings_ms, default=0.0),
         ecosystem_totals=dict(ecosystem_totals),
+        commits_with_entries=commits_with_entries,
+        markdown_commits=markdown_commits,
+        workflow_commits=workflow_commits,
+        unverified_shas=tuple(unverified_shas),
     )
 
 

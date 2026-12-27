@@ -236,6 +236,8 @@ def test_synthetic_55_commit_replay_gate(tmp_path: Path) -> None:
     assert summary.hard_blocks == 0
     assert summary.warnings == 0
     assert summary.unverified == 0
+    assert summary.unverified_shas == ()
+    assert summary.commits_with_entries == 55
     assert summary.hard_block_fp_rate == 0.0
     assert summary.p95_ms < 15000.0
     assert summary.max_ms >= summary.p95_ms
@@ -266,6 +268,10 @@ def test_real_incubator_repo_replay_gate() -> None:
     assert summary.unverified == 2
     assert summary.hard_block_fp_rate == 0.0
     assert summary.ecosystem_totals == {"github_actions": 50, "pip": 33, "install_url": 14}
+    assert summary.commits_with_entries == 26
+    assert summary.markdown_commits == 23
+    assert summary.workflow_commits == 36
+    assert [s[:7] for s in summary.unverified_shas] == ["d9d1aaa", "5da84b2"]
     warning_rate = summary.warnings / summary.total_dependencies_extracted
     assert warning_rate < 0.1
     assert summary.p95_ms < 15000.0
