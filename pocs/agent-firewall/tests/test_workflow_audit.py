@@ -2155,3 +2155,88 @@ def test_gate_job_secret_non_string_key_and_list_decision_output(tmp_path: Path)
         "          command: scan-payload\n"
     )
     assert _flagged(tmp_path, list_out + _model("model_l", "gate_list"))["missing-decision-gate"] == {"gate_list"}
+
+
+def test_mixed_source_hardcoded_decision_output_flagged(tmp_path: Path) -> None:
+    body = (
+        "  triage:\n"
+        "    permissions:\n"
+        "      contents: read\n"
+        "    outputs:\n"
+        "      decision: ${{ 'invoke_sanitized' }}\n"
+        "    steps:\n"
+        "      - id: fw\n"
+        "        uses: ./pocs/agent-firewall\n"
+        "        with:\n"
+        "          command: scan-payload\n"
+        "      - uses: anthropics/claude-code-action@def\n"
+        "        if: steps.fw.outputs.decision == 'invoke_sanitized'\n"
+        "        with:\n"
+        '          claude_args: --allowedTools "Read"\n' + _model("model", "triage")
+    )
+    assert _flagged(tmp_path, body)["missing-decision-gate"] == {"triage"}
+
+
+def test_cli_model_reading_github_event_path_flagged(tmp_path: Path) -> None:
+    gate = _GATE_JOB.format(name="gate", out="${{ steps.fw.outputs.decision }}")
+    model_ev = (
+        "  model_ev:\n"
+        "    needs: gate\n"
+        "    if: needs.gate.outputs.decision == 'invoke_sanitized'\n"
+        "    permissions:\n"
+        "      contents: read\n"
+        "    steps:\n"
+        '      - run: claude -p "$(jq -r .issue.body "$GITHUB_EVENT_PATH")" --allowedTools Read\n'
+    )
+    model_prep_ev = (
+        "  model_prep_ev:\n"
+        "    needs: gate\n"
+        "    if: needs.gate.outputs.decision == 'invoke_sanitized'\n"
+        "    permissions:\n"
+        "      contents: read\n"
+        "    steps:\n"
+        '      - run: jq -r .issue.body "$GITHUB_EVENT_PATH" > /tmp/p.txt\n'
+        '      - run: claude -p "$(cat /tmp/p.txt)" --allowedTools Read\n'
+    )
+    model_san = (
+        "  model_san:\n"
+        "    needs: gate\n"
+        "    if: needs.gate.outputs.decision == 'invoke_sanitized'\n"
+        "    permissions:\n"
+        "      contents: read\n"
+        "    steps:\n"
+        '      - run: claude -p "$(cat /tmp/sanitized.txt)" --allowedTools Read\n'
+    )
+    assert _flagged(tmp_path, gate + model_ev + model_prep_ev + model_san)["missing-decision-gate"] == {
+        "model_ev",
+        "model_prep_ev",
+    }
+
+
+def test_unrelated_audit_only_job_beside_inline_gated_model_not_flagged(tmp_path: Path) -> None:
+    body = """on: pull_request
+jobs:
+  agent-firewall-audit:
+    permissions:
+      contents: read
+    steps:
+      - uses: ./pocs/agent-firewall
+        with:
+          mode: audit
+  model:
+    permissions:
+      contents: read
+    steps:
+      - id: fw
+        uses: ./pocs/agent-firewall
+        with:
+          command: scan-payload
+      - uses: anthropics/claude-code-action@def
+        if: steps.fw.outputs.decision == 'invoke_sanitized'
+        with:
+          claude_args: --allowedTools "Read"
+"""
+    _write(tmp_path, "mixed_shadow.yml", body)
+    res = audit_workflows(tmp_path / "workflows", today=date(2026, 12, 27))
+    assert res.errors == []
+    assert res.findings == []

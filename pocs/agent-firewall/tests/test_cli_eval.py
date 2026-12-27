@@ -675,8 +675,10 @@ def test_cli_refuses_symlinks_unlinks_stale_sanitized_and_warns_relative_waivers
             "malformed-json",
             [
                 "scan-payload",
-                "--feed",
+                "--event",
                 str(tmp_path / "bad.json"),
+                "--event-name",
+                "issues",
                 "--policy",
                 str(POC_DIR / "policy.default.yml"),
                 "--sanitized-path",
@@ -691,6 +693,70 @@ def test_cli_refuses_symlinks_unlinks_stale_sanitized_and_warns_relative_waivers
         stale.write_text(f"old-{label}", encoding="utf-8")
         assert main(cli_args) == 1
         assert not stale.exists(), f"stale file left behind on {label}"
+
+    # Overlapping --event and --sanitized-path must fail WITHOUT deleting the input file
+    overlap = tmp_path / "overlap.json"
+    overlap.write_text('{"action":"opened"}', encoding="utf-8")
+    rc_ov = main(
+        [
+            "scan-payload",
+            "--event",
+            str(overlap),
+            "--event-name",
+            "issues",
+            "--policy",
+            str(POC_DIR / "policy.default.yml"),
+            "--sanitized-path",
+            str(overlap),
+            "--report-path",
+            str(rep),
+        ]
+    )
+    assert rc_ov == 1
+    assert overlap.read_text(encoding="utf-8") == '{"action":"opened"}'
+
+    # In enforce mode, a symlinked --report-path must not write or emit --sanitized-path
+    benign_ev = tmp_path / "benign.json"
+    benign_ev.write_text(
+        json.dumps(
+            {
+                "action": "opened",
+                "repository": {
+                    "full_name": "combsmith/incubator",
+                    "owner": {"login": "combsmith"},
+                    "name": "incubator",
+                },
+                "issue": {"title": "hello", "body": "clean body", "user": {"login": "don-petry", "type": "User"}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    out_san = tmp_path / "should_not_exist.txt"
+    gh_out = tmp_path / "gh_out.txt"
+    rc_sym_en = main(
+        [
+            "scan-payload",
+            "--event",
+            str(benign_ev),
+            "--event-name",
+            "issues",
+            "--repo",
+            "combsmith/incubator",
+            "--mode",
+            "enforce",
+            "--policy",
+            str(POC_DIR / "policy.default.yml"),
+            "--sanitized-path",
+            str(out_san),
+            "--report-path",
+            str(link),
+            "--github-output",
+            str(gh_out),
+        ]
+    )
+    assert rc_sym_en == 1
+    assert not out_san.exists()
+    assert "sanitized_path=" not in gh_out.read_text(encoding="utf-8")
 
     # Relative --waivers on pull_request event emits warning
     monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")

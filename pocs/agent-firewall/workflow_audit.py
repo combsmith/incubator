@@ -1651,20 +1651,25 @@ def _gate_publishes_firewall_decision(job: dict[str, Any], vetted_validators: tu
     return False
 
 
+_RAW_EVENT_PATH_RE = re.compile(r"\bGITHUB_EVENT_PATH\b|\bgithub\.event_path\b")
+
+
+def _text_reads_raw_event(text: str) -> bool:
+    return _has_unsafe_interpolation(text) or bool(_RAW_EVENT_PATH_RE.search(text))
+
+
 def _mapping_reads_raw_event(mapping: Any) -> bool:
-    return isinstance(mapping, dict) and any(
-        isinstance(v, str) and _has_unsafe_interpolation(v) for v in mapping.values()
-    )
+    return isinstance(mapping, dict) and any(isinstance(v, str) and _text_reads_raw_event(v) for v in mapping.values())
 
 
 def _step_reads_raw_event(step: dict[str, Any], patterns: tuple[str, ...], vetted_validators: tuple[str, ...]) -> bool:
     if _is_inline_firewall_step(step, vetted_validators):
         return False
-    if _mapping_reads_raw_event(step.get("env")):
+    run_cmd = _safe_text(step.get("run"))
+    if _mapping_reads_raw_event(step.get("env")) or (run_cmd and _RAW_EVENT_PATH_RE.search(run_cmd)):
         return True
     if not (_matches_agent(_safe_text(step.get("uses")), patterns) or _is_cli_agent_run(step)):
         return False
-    run_cmd = _safe_text(step.get("run"))
     return _mapping_reads_raw_event(step.get("with")) or bool(run_cmd and _has_unsafe_interpolation(run_cmd))
 
 
@@ -1706,10 +1711,20 @@ def _audit_cross_job_decision_gates(
     def flag(job_name: str, message: str) -> None:
         findings.append(Finding(wf_name, job_name, "missing-decision-gate", "error", message))
 
-    for gate_name, gate_job in gate_jobs:
-        if not _gate_publishes_firewall_decision(gate_job, vetted_validators):
-            flag(gate_name, "Gate job outputs.decision must be ${{ steps.<firewall_step_id>.outputs.decision }}")
     gate_names_list = [g for g, _ in gate_jobs]
+    gate_map = dict(gate_jobs)
+    mixed_map = {name: job for name, job, has_fw in agent_jobs if has_fw}
+    used_gates = {g for _, job, _ in agent_jobs for g in gate_names_list if g in _needs_list(job)}
+    used_mixed = {
+        m
+        for other_name, other_job, _ in agent_jobs
+        for m in mixed_map
+        if m != other_name and m in _needs_list(other_job)
+    }
+    for src_name in sorted(used_gates | used_mixed):
+        src_job = gate_map[src_name] if src_name in gate_map else mixed_map[src_name]
+        if not _gate_publishes_firewall_decision(src_job, vetted_validators):
+            flag(src_name, "Gate job outputs.decision must be ${{ steps.<firewall_step_id>.outputs.decision }}")
     for name, job, has_fw in agent_jobs:
         my_gates = [g for g in gate_names_list if g in _needs_list(job)]
         if not my_gates and gate_jobs and not has_fw:
