@@ -524,7 +524,10 @@ def _check_baseline_summary(summary: ReplaySummary) -> None:
         (summary.hard_blocks == 0, f"hard_blocks={summary.hard_blocks} != 0"),
         (summary.warnings == 0, f"warnings={summary.warnings} != 0"),
         (summary.unverified == 2, f"unverified={summary.unverified} != 2"),
-        (summary.hard_block_fp_rate == 0.0, f"hard_block_fp_rate={summary.hard_block_fp_rate} != 0.0"),
+        (
+            math.isclose(summary.hard_block_fp_rate, 0.0, abs_tol=1e-12),
+            f"hard_block_fp_rate={summary.hard_block_fp_rate} != 0.0",
+        ),
         (summary.ecosystem_totals == _EXPECTED_ECOSYSTEMS, f"ecosystem_totals={summary.ecosystem_totals}"),
         (summary.commits_with_entries == 26, f"commits_with_entries={summary.commits_with_entries} != 26"),
         (summary.markdown_commits == 23, f"markdown_commits={summary.markdown_commits} != 23"),

@@ -289,8 +289,10 @@ def test_replay_default_client_fails_closed(tmp_path: Path) -> None:
     _init_repo(repo)
     _commit_file(repo, "README.md", "# root\n", "chore: root")
     _commit_file(repo, "requirements.txt", "established-pkg-0==1.0.0\n", "feat: add dep")
+    _commit_file(repo, "README.md", "# updated\n", "docs: update")
     summary = replay_git_commits(repo)
-    assert summary.commits_scanned == 1
+    assert summary.commits_scanned == 2
+    assert summary.markdown_commits == 1
     assert summary.total_dependencies_extracted == 1
     assert summary.hard_blocks == 0
     assert summary.unverified == 1
