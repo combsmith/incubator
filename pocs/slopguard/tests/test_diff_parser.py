@@ -463,3 +463,24 @@ def test_cycle2_toml_comments_pep508_quotes_ctl_chars_multi_json_meta_and_cargo_
         '+source = "git+https://github.com/org/dup-only#abc"\n'
     )
     assert [(d.name, d.line) for d in extract_from_diff(dup_diff_only)] == [("dup-only", 2)]
+
+
+def test_codeant_pyproject_meta_arrays_and_pkgjson_closing_line() -> None:
+    # PRRT_kwDOTWRdAs7JOxIN: keywords/classifiers arrays must not emit pip deps with or without [project] ctx.
+    kw_diff = (
+        "diff --git a/pyproject.toml b/pyproject.toml\n+++ b/pyproject.toml\n@@ -1,0 +2,1 @@\n"
+        '+keywords = ["cli", "security"]\n'
+    )
+    assert extract_from_diff(kw_diff) == []
+    kw_file = '[project]\nkeywords = ["cli", "security"]\n'
+    assert extract_from_diff(kw_diff, file_reader=lambda _p: kw_file) == []
+
+    # PRRT_kwDOTWRdAs7JOxIU: closing line carrying final pair and single-line inline object in no-context diff.
+    pkg_diff = (
+        "diff --git a/package.json b/package.json\n+++ b/package.json\n@@ -1,0 +1,3 @@\n"
+        '+  "dependencies": {\n'
+        '+    "lodash": "^4.17.21" }\n'
+        '+  "devDependencies": {"vitest": "^2.0.0"}\n'
+    )
+    got = [(d.ecosystem, d.name, d.version) for d in extract_from_diff(pkg_diff)]
+    assert got == [("npm", "lodash", "^4.17.21"), ("npm", "vitest", "^2.0.0")]

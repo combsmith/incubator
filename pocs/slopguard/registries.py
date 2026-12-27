@@ -203,9 +203,10 @@ class _SafeRedirect(urllib.request.HTTPRedirectHandler):
         self._resolver = resolver
 
     def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> Any:
-        validate_https_url(newurl, resolver=self._resolver)
-        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
-        if new_req is not None and _origin(req.full_url) != _origin(newurl):
+        resolved_url = urllib.parse.urljoin(req.full_url, newurl)
+        validate_https_url(resolved_url, resolver=self._resolver)
+        new_req = super().redirect_request(req, fp, code, msg, headers, resolved_url)
+        if new_req is not None and _origin(req.full_url) != _origin(resolved_url):
             _strip_auth_headers(new_req)
         return new_req
 

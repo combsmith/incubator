@@ -791,6 +791,8 @@ def _structured(it: AddedLine, kind: str, ctx: dict[str, Any], sec_override: str
         kv = _toml_kv(it.content)
         rhs_val = kv[1].lstrip() if kv else ""
         if kv and rhs_val.startswith("["):
+            if (sec is None and kv[0].lower() in _PY_META) or (sec == "project" and kv[0].lower() != "dependencies"):
+                return []
             quote: str | None = None
             end_idx = len(rhs_val)
             for idx, ch in enumerate(rhs_val[1:], 1):
@@ -1223,6 +1225,7 @@ def _process_file_lines(
             if j_depth > 0:
                 j_depth += st_j.count("{") - st_j.count("}")
                 if j_depth <= 0:
+                    deps.extend(_line(it, kind, ctx, skip_l, skip_d, sec_override=cur_sec, go_blk=go_blk))
                     cur_sec = None
                     j_depth = 0
                     continue

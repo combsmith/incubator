@@ -274,6 +274,9 @@ def test_singleflight_and_npm_shared_cache_and_safe_redirect() -> None:
     assert cross is not None and "Authorization" not in cross.headers and "Authorization" not in cross.unredirected_hdrs
     same = redir.redirect_request(req, None, 302, "Found", {}, "https://api.github.com/repos/c/d")
     assert same is not None and same.get_header("Authorization") == "Bearer secret"
+    rel = redir.redirect_request(req, None, 302, "Found", {}, "/repos/c/e")
+    assert rel is not None and rel.full_url == "https://api.github.com/repos/c/e"
+    assert rel.get_header("Authorization") == "Bearer secret"
     with pytest.raises(SSRFError):
         redir.redirect_request(req, None, 302, "Found", {}, f"{'ht' + 'tp'}://api.github.com/x")
 
