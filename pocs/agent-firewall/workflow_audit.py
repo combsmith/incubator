@@ -62,7 +62,7 @@ NETWORK_TOOL_RE = re.compile(r"^(?:WebFetch(?:\(.*\))?|Bash\((?:curl|wget|nc)(?:
 WRITE_TOOL_RE = re.compile(r"^(?:Write|Edit|MultiEdit)(?:\(([^)]*)\))?$")
 RELEASE_JOB_RE = re.compile(r"(?:release|publish|deploy)", re.IGNORECASE)
 VALIDATOR_STEP_RE = re.compile(r"(?:_check\.py|\bcheck\b|validat|gate|verify)", re.IGNORECASE)
-MUTATE_STEP_RE = re.compile(r"(?:post_signals|post|publish|comment|deploy)", re.IGNORECASE)
+MUTATE_STEP_RE = re.compile(r"(?:post_signals|post(?:\s|_)|publish|deploy|\.post\()", re.IGNORECASE)
 REQUIRED_TEXT_WAIVER_FIELDS = ("id", "workflow", "rule", "owner", "reason", "ref")
 
 
@@ -233,6 +233,12 @@ def _has_sensitive_secret(workflow_doc: dict[str, Any], job_doc: dict[str, Any])
         for k, v in sec.items():
             if SENSITIVE_SECRET_NAME_RE.match(str(k)) or SENSITIVE_SECRET_REF_RE.search(str(v)):
                 hits.add(str(k))
+    container = _as_dict(job_doc.get("container"))
+    _scan_mapping_secrets(_as_dict(container.get("env")), "job.container.env", hits)
+    for service in (job_doc.get("services") or {}).values() if isinstance(job_doc.get("services"), dict) else []:
+        if isinstance(service, dict):
+            svc_container = _as_dict(service.get("container"))
+            _scan_mapping_secrets(_as_dict(svc_container.get("env")), "job.services.container.env", hits)
     for step in job_doc.get("steps") or []:
         if isinstance(step, dict):
             _scan_mapping_secrets(_as_dict(step.get("env")), "step.env", hits)
@@ -437,8 +443,16 @@ def _audit_write_job(wf_name: str, d_name: str, d_job: dict[str, Any]) -> list[F
         uses = str(s.get("uses") or "")
         name = s.get("name", "")
         run = s.get("run", "")
-        label = f"{name} {run}" if not uses else f"{uses}"
-        if val_idx is None and VALIDATOR_STEP_RE.search(label):
+        parts = []
+        if name:
+            parts.append(name)
+        if run:
+            parts.append(run)
+        if uses:
+            parts.append(uses)
+        label = " ".join(parts)
+        is_checkout = uses.startswith("actions/checkout")
+        if val_idx is None and not is_checkout and VALIDATOR_STEP_RE.search(label):
             val_idx = idx
         if mut_idx is None and MUTATE_STEP_RE.search(label):
             mut_idx = idx
