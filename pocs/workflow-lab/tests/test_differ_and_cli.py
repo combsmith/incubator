@@ -671,3 +671,122 @@ def test_permission_increased_metadata_drives_blast_radius(tmp_path: Path) -> No
     impacts = compute_blast_radius([custom], [caller_ok, caller_missing])
     assert [i.repo for i in impacts] == ["org/miss"]
     assert "contents: read" in impacts[0].reason
+
+
+def test_check_relative_workflow_dirs_and_empty_target_exit_1(tmp_path: Path, monkeypatch, capsys) -> None:
+    from contracts import discover_workflow_files
+
+    r2 = tmp_path / "r2"
+    _write(
+        r2 / ".github/workflows/a.yml",
+        (
+            "name: A\n"
+            "on: issues\n"
+            "permissions: {}\n"
+            "jobs:\n"
+            "  j:\n"
+            "    runs-on: ubuntu-latest\n"
+            "    timeout-minutes: 5\n"
+            "    steps:\n"
+            '      - run: echo "${{ github.event.issue.title }}"\n'
+        ),
+    )
+
+    monkeypatch.chdir(r2 / ".github" / "workflows")
+    assert main(["check", "."]) == 2
+    assert "WL024" in capsys.readouterr().out
+
+    monkeypatch.chdir(r2 / ".github")
+    assert main(["check", "workflows"]) == 2
+    assert "WL024" in capsys.readouterr().out
+
+    assert main(["check", "."]) == 2
+    assert "WL024" in capsys.readouterr().out
+
+    empty_dir = tmp_path / "empty"
+    empty_dir.mkdir()
+    assert main(["check", str(empty_dir)]) == 1
+    assert "No workflow files found" in capsys.readouterr().err
+
+    empty_wf_repo = tmp_path / "empty_wf_repo"
+    (empty_wf_repo / ".github" / "workflows").mkdir(parents=True)
+    assert main(["check", str(empty_wf_repo)]) == 1
+    assert "No workflow files found" in capsys.readouterr().err
+
+    empty_manifest = _write(tmp_path / "empty_m.yaml", f"repos:\n  org/empty: {empty_dir}\n")
+    assert main(["check", "--manifest", str(empty_manifest)]) == 1
+    assert "No workflow files found" in capsys.readouterr().err
+
+    outside = tmp_path / "outside"
+    ext_dir = _write(outside / "wfs" / "e.yml", "name: E\non: push\n").parent
+    esc = tmp_path / "esc"
+    (esc / ".github").mkdir(parents=True)
+    (esc / ".github" / "workflows").symlink_to(ext_dir)
+    assert discover_workflow_files(esc / ".github") == []
+
+
+def test_extract_with_manifest_targets_repo_and_resolves_nested_callees(tmp_path: Path, capsys) -> None:
+    r6 = tmp_path / "r6"
+    _write(
+        r6 / ".github/workflows/leaf.yml",
+        (
+            "name: Leaf\n"
+            "on:\n"
+            "  workflow_call: {}\n"
+            "permissions:\n"
+            "  issues: write\n"
+            "jobs:\n"
+            "  j:\n"
+            "    runs-on: ubuntu-latest\n"
+            "    timeout-minutes: 5\n"
+            "    steps:\n"
+            "      - run: echo ok\n"
+        ),
+    )
+    _write(
+        r6 / ".github/workflows/other-broken.yml",
+        "name: BrokenOther\non:\n  workflow_call: {}\njobs:\n  j:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo a: b\n",
+    )
+    r7 = tmp_path / "r7"
+    _write(
+        r7 / ".github/workflows/b.yml",
+        (
+            "name: B\n"
+            "on:\n"
+            "  workflow_call: {}\n"
+            "permissions:\n"
+            "  contents: read\n"
+            "jobs:\n"
+            "  sub:\n"
+            "    uses: acme/other/.github/workflows/leaf.yml@v1\n"
+        ),
+    )
+    m_yaml = _write(tmp_path / "m.yaml", f"repos:\n  acme/other: {r6}\n")
+
+    assert main(["extract", str(r7), "--repo", "acme/central", "--manifest", str(m_yaml), "--format", "json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert list(payload["contracts"].keys()) == ["acme/central/.github/workflows/b.yml"]
+    assert payload["contracts"]["acme/central/.github/workflows/b.yml"]["transitive_permissions"] == {
+        "contents": "read",
+        "issues": "write",
+    }
+    assert payload["diagnostics"] == []
+
+    # Non-existent and empty targets must exit 1 even when --manifest is provided.
+    assert main(["extract", str(tmp_path / "nonexistent"), "--manifest", str(m_yaml)]) == 1
+    capsys.readouterr()
+
+    empty_dir = tmp_path / "empty_ext"
+    empty_dir.mkdir()
+    assert main(["extract", str(empty_dir), "--manifest", str(m_yaml)]) == 1
+    capsys.readouterr()
+
+    # Without --repo and when target isn't in manifest, emit only target under empty key.
+    assert main(["extract", str(r7), "--manifest", str(m_yaml), "--format", "json"]) == 0
+    anon = json.loads(capsys.readouterr().out)
+    assert list(anon["contracts"].keys()) == [".github/workflows/b.yml"]
+
+    # Manifest colliding on empty key without --repo exits 1 cleanly.
+    m_empty_key = _write(tmp_path / "m_empty.yaml", f"repos:\n  '': {r6}\n")
+    assert main(["extract", str(r7), "--manifest", str(m_empty_key)]) == 1
+    assert "empty repo key" in capsys.readouterr().err

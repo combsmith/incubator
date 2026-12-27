@@ -8,7 +8,14 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from checker import Policy, check_workspace, load_policy
-from contracts import ConfigError, canonical_callee_id, load_manifest, load_workspace, resolve_callee_graph
+from contracts import (
+    ConfigError,
+    canonical_callee_id,
+    discover_workflow_files,
+    load_manifest,
+    load_workspace,
+    resolve_callee_graph,
+)
 from differ import compute_blast_radius, diff_contracts
 from reporters import (
     format_check_json,
@@ -58,6 +65,8 @@ def _cmd_check(args: argparse.Namespace) -> int:
         target = Path(args.target)
         if not target.exists():
             raise ConfigError(f"Path does not exist: {target}")
+        if not discover_workflow_files(target):
+            raise ConfigError(f"No workflow files found under '{target}'")
         repos = {args.repo or "": target}
         has_manifest = False
         policy_base = target
@@ -72,6 +81,8 @@ def _cmd_check(args: argparse.Namespace) -> int:
 
     policy = _resolve_policy(policy_base, args.policy)
     ws = load_workspace(repos, has_manifest=has_manifest)
+    if not ws.workflows:
+        raise ConfigError("No workflow files found in workspace")
     findings = check_workspace(ws, policy=policy)
 
     if args.format == "json":
@@ -90,21 +101,41 @@ def _cmd_check(args: argparse.Namespace) -> int:
 
 def _cmd_extract(args: argparse.Namespace) -> int:
     target = Path(args.target)
+    if not target.exists():
+        raise ConfigError(f"Path does not exist: {target}")
+    if not discover_workflow_files(target):
+        raise ConfigError(f"No workflow files found under '{target}'")
+
     if args.manifest:
         repos = load_manifest(Path(args.manifest))
+        if args.repo:
+            target_key = args.repo
+            repos[target_key] = target
+        else:
+            matching_keys = [k for k, v in sorted(repos.items()) if v.resolve() == target.resolve()]
+            if len(matching_keys) == 1:
+                target_key = matching_keys[0]
+            else:
+                target_key = ""
+                if target_key in repos and repos[target_key].resolve() != target.resolve():
+                    raise ConfigError("Manifest already defines empty repo key ''; pass --repo explicitly")
+                repos[target_key] = target
         ws = load_workspace(repos, has_manifest=True)
     else:
-        repos = {args.repo or "": target}
+        target_key = args.repo or ""
+        repos = {target_key: target}
         ws = load_workspace(repos, has_manifest=False)
 
     graph_diags = resolve_callee_graph(ws.callees)
-    contracts = {cid: ws.callees[cid].to_dict() for cid in sorted(ws.callees)}
+    scoped_callees = {cid: c for cid, c in ws.callees.items() if c.repo == target_key}
+    contracts = {cid: scoped_callees[cid].to_dict() for cid in sorted(scoped_callees)}
+    scoped_diags = [d for d in [*ws.diagnostics, *graph_diags] if d.repo == target_key]
     if args.format == "json":
         sys.stdout.write(
             format_json(
                 {
                     "contracts": contracts,
-                    "diagnostics": [d.to_dict() for d in [*ws.diagnostics, *graph_diags]],
+                    "diagnostics": [d.to_dict() for d in scoped_diags],
                     "schema_version": "1.0",
                 }
             )
@@ -123,10 +154,9 @@ def _cmd_extract(args: argparse.Namespace) -> int:
             lines.append(f"  - {cid}")
         sys.stdout.write("\n".join(lines) + "\n")
 
-    all_diags = [*ws.diagnostics, *graph_diags]
     if args.fail_on == "warning":
-        return 2 if all_diags else 0
-    return 2 if any(d.severity == "error" for d in all_diags) else 0
+        return 2 if scoped_diags else 0
+    return 2 if any(d.severity == "error" for d in scoped_diags) else 0
 
 
 def _load_side(path_str: str, repo_name: str, extra_repos: dict[str, Path] | None = None):

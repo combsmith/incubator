@@ -886,3 +886,204 @@ def test_read_bounded_text_rejects_nul_byte_and_reads_valid_file(tmp_path: Path)
 
     ok = _write(tmp_path / "ok.yml", "repos: {}\n")
     assert read_bounded_text(ok) == "repos: {}\n"
+
+
+def test_expr_span_scanner_handles_escaped_braces_and_quotes_in_wl024_and_wl023(tmp_path: Path) -> None:
+    from checker import _iter_expr_spans
+
+    assert _iter_expr_spans("echo ${{ format('it''s {{ok}} {0}', github.event.issue.title) }}") == [
+        " format('it''s {{ok}} {0}', github.event.issue.title) "
+    ]
+    assert _iter_expr_spans("echo ${{ unclosed") == []
+
+    repo = tmp_path / "repo"
+    _write(
+        repo / ".github/workflows/fmt_inj.yml",
+        (
+            "name: FmtInj\n"
+            "on: [issues, push]\n"
+            "run-name: \"${{ format('{{x}} {0}', inputs.tag) }}\"\n"
+            "permissions: {}\n"
+            "jobs:\n"
+            "  j:\n"
+            "    runs-on: ubuntu-latest\n"
+            "    timeout-minutes: 5\n"
+            "    steps:\n"
+            '      - run: echo "${{ format(\'{{\\"title\\":\\"{0}\\"}}\', github.event.issue.title) }}"\n'
+            '      - run: echo "${{ format(\'{{\\"title\\":\\"{{0}}\\"}}\', github.event.issue.body) }}"\n'
+            "      - run: echo \"${{ format('it''s {{ok}} {0}', github.event.comment.body) }}\"\n"
+            "      - run: echo \"${{ 'github.event.issue.title' }}\"\n"
+        ),
+    )
+    findings = check_workspace(load_workspace({"org/repo": repo}))
+    wl023 = [f for f in findings if f.rule_id == "WL023"]
+    assert len(wl023) == 1
+    assert "run-name" in wl023[0].message
+
+    wl024_msgs = [f.message for f in findings if f.rule_id == "WL024" and f.severity == "error"]
+    assert any("github.event.issue.title" in m for m in wl024_msgs)
+    assert any("github.event.issue.body" in m for m in wl024_msgs)
+    assert any("github.event.comment.body" in m for m in wl024_msgs)
+    assert len(wl024_msgs) == 3
+
+
+def test_wl024_catches_bare_github_and_wildcard_object_filters(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    _write(
+        repo / ".github/workflows/a.yml",
+        (
+            "name: A\n"
+            "on: issues\n"
+            "permissions: {}\n"
+            "jobs:\n"
+            "  j:\n"
+            "    runs-on: ubuntu-latest\n"
+            "    timeout-minutes: 5\n"
+            "    steps:\n"
+            "      - run: echo '${{ toJSON(github) }}'\n"
+            '      - run: echo "${{ github.event.issue.body }}"\n'
+            '      - run: echo "${{ github[env.KEY] }}"\n'
+            '      - run: echo "${{ toJSON(github.*) }}"\n'
+            '      - run: echo "${{ toJSON(github.event.*) }}"\n'
+            '      - run: echo "${{ github.sha }}"\n'
+            '      - run: echo "${{ steps.*.outputs.x }}"\n'
+        ),
+    )
+    _write(
+        repo / ".github/workflows/c.yml",
+        (
+            "name: C\n"
+            "on: workflow_dispatch\n"
+            "permissions: {}\n"
+            "jobs:\n"
+            "  j:\n"
+            "    runs-on: ubuntu-latest\n"
+            "    timeout-minutes: 5\n"
+            "    steps:\n"
+            "      - run: echo \"${{ join(inputs.*, ' ') }}\"\n"
+            '      - run: echo "${{ inputs.x }}"\n'
+        ),
+    )
+    findings = check_workspace(load_workspace({"org/repo": repo}))
+    a_errors = [f for f in findings if f.file.endswith("a.yml") and f.rule_id == "WL024" and f.severity == "error"]
+    a_msgs = [f.message for f in a_errors]
+    assert "Raw '${{ github }}' interpolated in shell 'run:' block" in a_msgs
+    assert "Raw '${{ github.event.issue.body }}' interpolated in shell 'run:' block" in a_msgs
+    assert "Raw '${{ github[...] }}' interpolated in shell 'run:' block" in a_msgs
+    assert "Raw '${{ github.* }}' interpolated in shell 'run:' block" in a_msgs
+    assert "Raw '${{ github.event.* }}' interpolated in shell 'run:' block" in a_msgs
+    assert len(a_errors) == 5
+
+    a_warns = [
+        f.message for f in findings if f.file.endswith("a.yml") and f.rule_id == "WL024" and f.severity == "warning"
+    ]
+    assert any("steps.*" in m for m in a_warns)
+
+    c_errors = [
+        f.message for f in findings if f.file.endswith("c.yml") and f.rule_id == "WL024" and f.severity == "error"
+    ]
+    assert "Raw '${{ inputs.* }}' interpolated in shell 'run:' block" in c_errors
+    assert "Raw '${{ inputs.x }}' interpolated in shell 'run:' block" in c_errors
+    assert len(c_errors) == 2
+
+
+def test_local_uses_with_ref_and_dot_owner_repo_emit_wl010(tmp_path: Path) -> None:
+    from contracts import parse_uses
+
+    for bad in [
+        "./.github/workflows/x.yml@main",
+        "./.github/workflows/b.yml@main",
+        "../other/.github/workflows/b.yml",
+        "../other/.github/workflows/b.yml@v1",
+        "./a/../b.yml",
+        "org/./.github/workflows/b.yml@v1",
+        "org/../.github/workflows/b.yml@v1",
+        "./.github/workflows/b.yml",
+    ]:
+        if bad == "./.github/workflows/b.yml":
+            assert parse_uses(bad) is not None
+        else:
+            assert parse_uses(bad) is None, f"Expected None for {bad}"
+
+    ok_remote = parse_uses("combsmith/.github/.github/workflows/x.yml@v1")
+    assert ok_remote is not None and ok_remote.kind == "remote"
+
+    repo = tmp_path / "r7"
+    _write(
+        repo / ".github/workflows/b.yml",
+        _callee_yaml(inputs="      x:\n        type: string\n        required: true\n"),
+    )
+    _write(
+        repo / ".github/workflows/a.yml",
+        (
+            "name: A\n"
+            "on: push\n"
+            "permissions: {}\n"
+            "jobs:\n"
+            "  call:\n"
+            "    uses: ./.github/workflows/b.yml@main\n"
+            "    with:\n"
+            "      nope: 1\n"
+        ),
+    )
+    findings = check_workspace(load_workspace({"org/r7": repo}, has_manifest=False))
+    wl010 = [f for f in findings if f.rule_id == "WL010"]
+    assert len(wl010) == 1
+    assert "./.github/workflows/b.yml@main" in wl010[0].message
+
+
+def test_wl022_allows_dynamic_expression_timeout_minutes_but_warns_invalid(tmp_path: Path) -> None:
+    repo = tmp_path / "r3"
+    _write(
+        repo / ".github/workflows/dyn.yml",
+        (
+            "name: Dyn\n"
+            "on:\n"
+            "  workflow_call:\n"
+            "    inputs:\n"
+            "      t:\n"
+            "        type: number\n"
+            "        required: false\n"
+            "        default: 5\n"
+            "permissions: {}\n"
+            "jobs:\n"
+            "  j:\n"
+            "    runs-on: ubuntu-latest\n"
+            "    timeout-minutes: ${{ inputs.t }}\n"
+            "    steps:\n"
+            "      - run: echo ok\n"
+        ),
+    )
+    _write(
+        repo / ".github/workflows/invalid_tm.yml",
+        (
+            "name: InvalidTm\n"
+            "on: push\n"
+            "permissions: {}\n"
+            "jobs:\n"
+            "  j_bool:\n"
+            "    runs-on: ubuntu-latest\n"
+            "    timeout-minutes: true\n"
+            "    steps:\n"
+            "      - run: echo ok\n"
+            "  j_str:\n"
+            "    runs-on: ubuntu-latest\n"
+            "    timeout-minutes: '15'\n"
+            "    steps:\n"
+            "      - run: echo ok\n"
+            "  j_zero:\n"
+            "    runs-on: ubuntu-latest\n"
+            "    timeout-minutes: 0\n"
+            "    steps:\n"
+            "      - run: echo ok\n"
+            "  j_high:\n"
+            "    runs-on: ubuntu-latest\n"
+            "    timeout-minutes: 61\n"
+            "    steps:\n"
+            "      - run: echo ok\n"
+        ),
+    )
+    findings = check_workspace(load_workspace({"org/r3": repo}, has_manifest=False))
+    assert not any(f.file.endswith("dyn.yml") and f.rule_id == "WL022" for f in findings)
+    bad_jobs = {f.job for f in findings if f.file.endswith("invalid_tm.yml") and f.rule_id == "WL022"}
+    assert bad_jobs == {"j_bool", "j_str", "j_zero", "j_high"}
