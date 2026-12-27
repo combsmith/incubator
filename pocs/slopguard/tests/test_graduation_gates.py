@@ -230,6 +230,8 @@ def test_real_incubator_repo_replay_gate() -> None:
     assert summary.hard_blocks == 0
     assert summary.hard_block_fp_rate < 0.02
     assert summary.hard_block_fp_rate == 0.0
+    warning_rate = (summary.warnings / summary.total_dependencies_extracted) if summary.total_dependencies_extracted else 0.0
+    assert warning_rate < 0.1
     assert summary.p95_ms < 15000.0
 
 

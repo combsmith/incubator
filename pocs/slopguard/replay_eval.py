@@ -32,6 +32,7 @@ class ReplaySummary:
     hard_block_fp_rate: float
     p95_ms: float
     max_ms: float
+    ecosystem_totals: dict[str, int]
 
 
 @dataclass(frozen=True)
@@ -116,6 +117,7 @@ def replay_git_commits(
     warnings = 0
     unverified = 0
     timings_ms: list[float] = []
+    ecosystem_totals: dict[str, int] = {}
 
     for sha in raw_shas:
         if not _valid_sha(sha):
@@ -158,6 +160,8 @@ def replay_git_commits(
         warnings += report.warning_count
         unverified += report.unverified_count
         timings_ms.append(elapsed_ms)
+        for dep in deps:
+            ecosystem_totals[dep.ecosystem] = ecosystem_totals.get(dep.ecosystem, 0) + 1
 
     fp_rate = (hard_blocks / total_deps) if total_deps else 0.0
     p95_ms = _percentile_ms(timings_ms, 95.0)
@@ -171,6 +175,7 @@ def replay_git_commits(
         hard_block_fp_rate=fp_rate,
         p95_ms=p95_ms,
         max_ms=max_ms,
+        ecosystem_totals=ecosystem_totals,
     )
 
 
