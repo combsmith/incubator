@@ -1413,13 +1413,13 @@ def _tokenize_gha_expr(expr: str) -> list[str] | None:
     return tokens
 
 
-def _is_decision_ref(ref_tokens: list[str], fw_id: str) -> bool:
+def _is_decision_ref(ref_tokens: list[str], fw_id: str, scope: str = "steps") -> bool:
     fw_low = fw_id.lower()
     if len(ref_tokens) == 1:
-        return ref_tokens[0].lower() == f"steps.{fw_low}.outputs.decision"
+        return ref_tokens[0].lower() == f"{scope}.{fw_low}.outputs.decision"
     if (
         len(ref_tokens) == 5
-        and ref_tokens[0].lower() == "steps"
+        and ref_tokens[0].lower() == scope
         and ref_tokens[1] == "["
         and ref_tokens[2].startswith("'")
         and ref_tokens[2][1:-1].replace("''", "'").lower() == fw_low
@@ -1430,7 +1430,7 @@ def _is_decision_ref(ref_tokens: list[str], fw_id: str) -> bool:
     return False
 
 
-def _parse_and_check_decision(tokens: list[str], fw_id: str) -> bool:
+def _parse_and_check_decision(tokens: list[str], fw_id: str, scope: str = "steps") -> bool:
     """Return True iff the parsed boolean expression guarantees decision in {invoke_sanitized, read_only_only}."""
     pos = 0
 
@@ -1496,9 +1496,9 @@ def _parse_and_check_decision(tokens: list[str], fw_id: str) -> bool:
         if atom.count("==") == 1:
             eq_idx = atom.index("==")
             lhs, rhs = atom[:eq_idx], atom[eq_idx + 1 :]
-            if len(rhs) == 1 and rhs[0].lower() in _ALLOWED_DECISIONS and _is_decision_ref(lhs, fw_id):
+            if len(rhs) == 1 and rhs[0].lower() in _ALLOWED_DECISIONS and _is_decision_ref(lhs, fw_id, scope):
                 return True
-            if len(lhs) == 1 and lhs[0].lower() in _ALLOWED_DECISIONS and _is_decision_ref(rhs, fw_id):
+            if len(lhs) == 1 and lhs[0].lower() in _ALLOWED_DECISIONS and _is_decision_ref(rhs, fw_id, scope):
                 return True
         return False
 
@@ -1506,7 +1506,7 @@ def _parse_and_check_decision(tokens: list[str], fw_id: str) -> bool:
     return bool(result) and pos == len(tokens)
 
 
-def _if_gates_decision(cond: Any, fw_id: str) -> bool:
+def _if_gates_decision(cond: Any, fw_id: str, scope: str = "steps") -> bool:
     if not isinstance(cond, str):
         return False
     expr = cond.strip()
@@ -1524,7 +1524,7 @@ def _if_gates_decision(cond: Any, fw_id: str) -> bool:
     for idx in range(len(tokens) - 1):
         if tokens[idx].lower() in {"always", "failure", "cancelled"} and tokens[idx + 1] == "(":
             return False
-    return _parse_and_check_decision(tokens, fw_id)
+    return _parse_and_check_decision(tokens, fw_id, scope)
 
 
 def _audit_inline_decision_gates(
@@ -1549,6 +1549,54 @@ def _audit_inline_decision_gates(
                         "missing-decision-gate",
                         "error",
                         "Inline agent step after AgentFirewall must gate 'if:' on steps.<id>.outputs.decision",
+                    )
+                )
+    return findings
+
+
+def _needs_list(job_doc: dict[str, Any]) -> set[str]:
+    needs = job_doc.get("needs")
+    if isinstance(needs, str):
+        return {needs}
+    if isinstance(needs, list):
+        return {n for n in needs if isinstance(n, str)}
+    return set()
+
+
+def _audit_cross_job_decision_gates(
+    wf_name: str,
+    jobs: dict[str, Any],
+    patterns: tuple[str, ...],
+    vetted_validators: tuple[str, ...],
+    skip_jobs: set[str],
+) -> list[Finding]:
+    """FR-2 split topology: model jobs must need: and gate on a dedicated upstream firewall gate job."""
+    gate_jobs: list[str] = []
+    model_jobs: list[tuple[str, dict[str, Any]]] = []
+    for name, job in jobs.items():
+        if not isinstance(job, dict) or str(name) in skip_jobs:
+            continue
+        steps = [s for s in (job.get("steps") or []) if isinstance(s, dict)]
+        has_fw = any(_is_inline_firewall_step(s, vetted_validators) for s in steps)
+        has_agent = _matches_agent(_safe_text(job.get("uses")), patterns) or any(
+            _matches_agent(_safe_text(s.get("uses")), patterns) or _is_cli_agent_run(s) for s in steps
+        )
+        if has_fw and not has_agent:
+            gate_jobs.append(str(name))
+        elif has_agent and not has_fw:
+            model_jobs.append((str(name), job))
+    findings: list[Finding] = []
+    for name, job in model_jobs:
+        needs = _needs_list(job)
+        for gate in gate_jobs:
+            if gate not in needs or not _if_gates_decision(job.get("if"), gate, "needs"):
+                findings.append(
+                    Finding(
+                        wf_name,
+                        name,
+                        "missing-decision-gate",
+                        "error",
+                        f"Model job must list gate job '{gate}' in needs: and gate 'if:' on needs.{gate}.outputs.decision",
                     )
                 )
     return findings
@@ -1748,6 +1796,7 @@ def _audit_single(
             if job_errs:
                 errors.extend(job_errs)
                 bad_jobs.add(str(job_name))
+    findings.extend(_audit_cross_job_decision_gates(wf_name, jobs, patterns, vetted_validators, bad_jobs))
     for job_name, job_doc in jobs.items():
         if not isinstance(job_doc, dict) or str(job_name) in bad_jobs:
             continue

@@ -1783,3 +1783,42 @@ jobs:
         "check_actor_cmd",
         "dynamic_cmd",
     }
+
+
+def test_cross_job_decision_gate_required(tmp_path: Path) -> None:
+    gate = """  gate:
+    permissions:
+      contents: read
+    outputs:
+      decision: ${{ steps.fw.outputs.decision }}
+    steps:
+      - id: fw
+        uses: ./pocs/agent-firewall
+        with:
+          command: scan-payload
+"""
+    cond = "needs.gate.outputs.decision == 'invoke_sanitized' || needs.gate.outputs.decision == 'read_only_only'"
+
+    def model(name: str, needs: str, if_line: str) -> str:
+        return f"""  {name}:
+{needs}{if_line}    permissions:
+      contents: read
+    steps:
+      - uses: anthropics/claude-code-action@def
+        with:
+          claude_args: --allowedTools "Read"
+"""
+
+    body = (
+        "on: pull_request\njobs:\n"
+        + gate
+        + model("ok", "    needs: gate\n", f"    if: {cond}\n")
+        + model("no_needs", "", f"    if: {cond}\n")
+        + model("no_if", "    needs: [gate]\n", "")
+        + model("bypassed", "    needs: gate\n", f"    if: always() && ({cond})\n")
+    )
+    _write(tmp_path, "split.yml", body)
+    res = audit_workflows(tmp_path / "workflows", today=date(2026, 12, 27))
+    assert res.errors == []
+    flagged = {f.job for f in res.findings if f.rule == "missing-decision-gate"}
+    assert flagged == {"no_needs", "no_if", "bypassed"}
