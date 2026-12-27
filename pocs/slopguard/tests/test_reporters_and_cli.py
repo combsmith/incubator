@@ -266,6 +266,27 @@ def test_cli_end_to_end_and_errors(tmp_path: Path) -> None:
         == 0
     )
 
+    # CLI --base/--head wires base_reader so AST diff catches inline optional-dependencies table.
+    (repo / "pyproject.toml").write_text('[project]\nname = "d"\ndependencies = []\n', encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "py-base"], check=True)
+    (repo / "pyproject.toml").write_text(
+        '[project]\nname = "d"\ndependencies = []\noptional-dependencies = { dev = ["ast-caught-pkg>=1.0"] }\n',
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "py-opt"], check=True)
+    ast_out = io.StringIO()
+    assert (
+        main(
+            ["--repo-root", str(repo), "--base", "HEAD~1", "--head", "HEAD", "--format", "json"],
+            client=cl404,
+            stdout=ast_out,
+        )
+        == 2
+    )
+    assert [f["name"] for f in json.loads(ast_out.getvalue())["findings"]] == ["ast-caught-pkg"]
+
 
 def test_action_yml_security_and_hygiene() -> None:
     raw = (Path(__file__).resolve().parent.parent / "action.yml").read_text(encoding="utf-8")

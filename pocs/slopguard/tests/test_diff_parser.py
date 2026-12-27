@@ -746,3 +746,148 @@ def test_ordinary_pkgjson_poetry_and_cargo_multiline_and_target_syntax() -> None
         ("cargo", "ghost-unix"),
         ("cargo", "ghost-linux"),
     }
+
+
+def test_cycle1_reset_aot_hunk_gap_poetry_array_dotted_ast_v1_reqs_and_quoted_uses() -> None:
+    # Major #1: [[bin]] / [[tool.poetry.source]] array-of-tables and hunk gaps must flush subtables.
+    c_aot_file = '[dependencies.ghost-crate]\nversion = "1.0"\n\n[[bin]]\nname = "app"\npath = "src/main.rs"\n'
+    c_aot_diff = (
+        "diff --git a/Cargo.toml b/Cargo.toml\n+++ b/Cargo.toml\n@@ -1,0 +1,6 @@\n"
+        "+[dependencies.ghost-crate]\n"
+        '+version = "1.0"\n'
+        "+\n"
+        "+[[bin]]\n"
+        '+name = "app"\n'
+        '+path = "src/main.rs"\n'
+    )
+    assert [(d.ecosystem, d.name) for d in extract_from_diff(c_aot_diff, file_reader=lambda _p: c_aot_file)] == [
+        ("cargo", "ghost-crate")
+    ]
+    assert [(d.ecosystem, d.name) for d in extract_from_diff(c_aot_diff)] == [("cargo", "ghost-crate")]
+
+    # Non-contiguous hunk gap must not bleed [[bin]] path into [dependencies.ghost-gap].
+    c_gap_file = '[dependencies.ghost-gap]\nversion = "1.0"\n[[bin]]\npath = "src/main.rs"\n'
+    c_gap_diff = (
+        "diff --git a/Cargo.toml b/Cargo.toml\n+++ b/Cargo.toml\n"
+        '@@ -1,0 +1,2 @@\n+[dependencies.ghost-gap]\n+version = "1.0"\n'
+        '@@ -1,0 +4,1 @@\n+path = "src/main.rs"\n'
+    )
+    assert [(d.ecosystem, d.name) for d in extract_from_diff(c_gap_diff, file_reader=lambda _p: c_gap_file)] == [
+        ("cargo", "ghost-gap")
+    ]
+
+    p_aot_file = (
+        "[tool.poetry.dependencies.ghost-py-aot]\n"
+        'version = "^1.0"\n'
+        "[[tool.poetry.source]]\n"
+        'url = "https://example.test/simple"\n'
+    )
+    p_aot_diff = (
+        "diff --git a/pyproject.toml b/pyproject.toml\n+++ b/pyproject.toml\n@@ -1,0 +1,4 @@\n"
+        "+[tool.poetry.dependencies.ghost-py-aot]\n"
+        '+version = "^1.0"\n'
+        "+[[tool.poetry.source]]\n"
+        '+url = "https://example.test/simple"\n'
+    )
+    assert [(d.ecosystem, d.name) for d in extract_from_diff(p_aot_diff, file_reader=lambda _p: p_aot_file)] == [
+        ("pip", "ghost-py-aot")
+    ]
+    assert [(d.ecosystem, d.name) for d in extract_from_diff(p_aot_diff)] == [("pip", "ghost-py-aot")]
+
+    # Major #2: Poetry multiple-constraints array (single-line and multi-line, context and diff-only).
+    p_arr_file = (
+        "[tool.poetry.dependencies]\n"
+        'python = "^3.11"\n'
+        'ghost-multi = [{version = "<=1.9", python = "<3.8"}, {version = "^2.0", python = ">=3.8"}]\n'
+        'local-multi = [{path = "../a"}, {git = "https://github.com/o/r"}]\n'
+    )
+    p_arr_diff = (
+        "diff --git a/pyproject.toml b/pyproject.toml\n+++ b/pyproject.toml\n@@ -1,0 +3,2 @@\n"
+        '+ghost-multi = [{version = "<=1.9", python = "<3.8"}, {version = "^2.0", python = ">=3.8"}]\n'
+        '+local-multi = [{path = "../a"}, {git = "https://github.com/o/r"}]\n'
+    )
+    assert [(d.ecosystem, d.name) for d in extract_from_diff(p_arr_diff, file_reader=lambda _p: p_arr_file)] == [
+        ("pip", "ghost-multi")
+    ]
+    assert [(d.ecosystem, d.name) for d in extract_from_diff(p_arr_diff)] == [("pip", "ghost-multi")]
+
+    p_arr_ml = (
+        "diff --git a/pyproject.toml b/pyproject.toml\n+++ b/pyproject.toml\n@@ -1,0 +1,5 @@\n"
+        "+[tool.poetry.dependencies]\n"
+        "+ghost-ml-arr = [\n"
+        '+  {version = "<=1.9", python = "<3.8"},\n'
+        '+  {version = "^2.0", python = ">=3.8"},\n'
+        "+]\n"
+    )
+    assert [(d.ecosystem, d.name) for d in extract_from_diff(p_arr_ml)] == [("pip", "ghost-ml-arr")]
+
+    # Minor #1: top-level dotted Cargo keys before any [section] header in context mode.
+    top_cargo = 'dependencies.ghost-top = "1.0"\n[package]\nname = "demo"\n'
+    top_cargo_diff = (
+        'diff --git a/Cargo.toml b/Cargo.toml\n+++ b/Cargo.toml\n@@ -1,0 +1,1 @@\n+dependencies.ghost-top = "1.0"\n'
+    )
+    assert [(d.ecosystem, d.name) for d in extract_from_diff(top_cargo_diff, file_reader=lambda _p: top_cargo)] == [
+        ("cargo", "ghost-top")
+    ]
+
+    # Minor #2: [project] optional-dependencies.dev + inline table caught via base_reader AST diff safety net.
+    opt_base = '[project]\nname = "demo"\ndependencies = ["requests>=2.31"]\n'
+    opt_head = (
+        '[project]\nname = "demo"\ndependencies = ["requests>=2.31"]\n'
+        'optional-dependencies = { dev = ["ghost-inline-opt>=1.0"] }\n'
+    )
+    opt_diff = (
+        "diff --git a/pyproject.toml b/pyproject.toml\n+++ b/pyproject.toml\n@@ -3,0 +4,1 @@\n"
+        '+optional-dependencies = { dev = ["ghost-inline-opt>=1.0"] }\n'
+    )
+    assert {
+        (d.ecosystem, d.name)
+        for d in extract_from_diff(opt_diff, file_reader=lambda _p: opt_head, base_reader=lambda _p: opt_base)
+    } == {("pip", "ghost-inline-opt")}
+
+    # Minor #3: requirements/dev.txt, dev-requirements.txt, and package-lock.json v1 dependencies.
+    v1_lock = (
+        "{\n"
+        '  "lockfileVersion": 1,\n'
+        '  "dependencies": {\n'
+        '    "ghost-v1": {\n'
+        '      "version": "1.0.0",\n'
+        '      "resolved": "https://registry.npmjs.org/ghost-v1/-/ghost-v1-1.0.0.tgz"\n'
+        "    },\n"
+        '    "bundled-v1": {\n'
+        '      "version": "1.0.0",\n'
+        '      "bundled": true\n'
+        "    },\n"
+        '    "file-v1": {\n'
+        '      "version": "1.0.0",\n'
+        '      "resolved": "file:../local"\n'
+        "    }\n"
+        "  }\n"
+        "}\n"
+    )
+    req_v1_diff = (
+        "diff --git a/requirements/dev.txt b/requirements/dev.txt\n+++ b/requirements/dev.txt\n@@ -1,0 +1,1 @@\n"
+        "+ghost-nested-req==1.0\n"
+        "diff --git a/dev-requirements.txt b/dev-requirements.txt\n+++ b/dev-requirements.txt\n@@ -1,0 +1,1 @@\n"
+        "+ghost-prefix-req==1.0\n"
+        "diff --git a/package-lock.json b/package-lock.json\n+++ b/package-lock.json\n@@ -1,0 +4,1 @@\n"
+        '+    "ghost-v1": {\n'
+    )
+    req_v1_got = {
+        (d.ecosystem, d.name)
+        for d in extract_from_diff(req_v1_diff, file_reader=lambda _p: v1_lock, base_reader=lambda _p: None)
+    }
+    assert {("pip", "ghost-nested-req"), ("pip", "ghost-prefix-req"), ("npm", "ghost-v1")} <= req_v1_got
+    assert ("npm", "bundled-v1") not in req_v1_got and ("npm", "file-v1") not in req_v1_got
+
+    # Minor #4: quoted "uses": and 'uses': in block-style workflow steps.
+    qu_diff = (
+        "diff --git a/.github/workflows/qu.yml b/.github/workflows/qu.yml\n+++ b/.github/workflows/qu.yml\n"
+        "@@ -1,0 +1,2 @@\n"
+        '+  - "uses": acme/dq-act@v1\n'
+        "+  - 'uses': acme/sq-act@v2\n"
+    )
+    assert {(d.ecosystem, d.name) for d in extract_from_diff(qu_diff)} == {
+        ("github_actions", "acme/dq-act"),
+        ("github_actions", "acme/sq-act"),
+    }

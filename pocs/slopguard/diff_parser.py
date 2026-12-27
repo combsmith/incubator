@@ -231,8 +231,85 @@ def _json_pairs(line: str) -> list[tuple[str, str]]:
 
 def _toml_section(line: str) -> str | None:
     s = _strip_hash_comment(line).strip()
+    if len(s) >= 4 and s.startswith("[[") and s.endswith("]]") and "]" not in s[2:-2]:
+        return s.strip()
     if len(s) >= 2 and s[0] == "[" and s[-1] == "]" and "]" not in s[1:-1]:
         return s[1:-1].strip()
+    return None
+
+
+def _strip_matching_quotes(raw: str) -> str:
+    s = raw.strip()
+    return s[1:-1] if len(s) >= 2 and s[0] in ('"', "'") and s[-1] == s[0] else s
+
+
+def _toml_bracket_delta(line: str) -> int:
+    """Count `[` minus `]` outside TOML comments and quoted strings."""
+    s = _strip_hash_comment(line)
+    delta = 0
+    quote: str | None = None
+    i, n = 0, len(s)
+    while i < n:
+        ch = s[i]
+        if quote:
+            if ch == "\\" and quote == '"':
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+        elif ch in ('"', "'"):
+            quote = ch
+        elif ch == "[":
+            delta += 1
+        elif ch == "]":
+            delta -= 1
+        i += 1
+    return delta
+
+
+def _poetry_array_has_registry_source(rhs_clean: str) -> bool:
+    """Return True unless every top-level `{...}` dict in a Poetry constraint array is path/git/url/file."""
+    dicts: list[str] = []
+    depth = 0
+    start = -1
+    quote: str | None = None
+    i, n = 0, len(rhs_clean)
+    while i < n:
+        ch = rhs_clean[i]
+        if quote:
+            if ch == "\\" and quote == '"':
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+        elif ch in ('"', "'"):
+            quote = ch
+        elif ch == "{":
+            if depth == 0:
+                start = i
+            depth += 1
+        elif ch == "}":
+            if depth > 0:
+                depth -= 1
+                if depth == 0 and start >= 0:
+                    dicts.append(rhs_clean[start : i + 1])
+                    start = -1
+        i += 1
+    if not dicts:
+        return True
+    return any(not _NON_REG_PATH_RE.search(item) for item in dicts)
+
+
+def _dotted_cargo_dep_key(cargo_key: str) -> tuple[str, str] | None:
+    parts = _split_toml_key_path(cargo_key)
+    if not parts or len(parts) < 2:
+        return None
+    if parts[0] in _CRG_SECS:
+        return parts[1], (parts[-1] if len(parts) >= 3 else "")
+    if len(parts) >= 3 and parts[0] == "workspace" and parts[1] == "dependencies":
+        return parts[2], (parts[-1] if len(parts) >= 4 else "")
+    if len(parts) >= 4 and parts[0] == "target" and parts[2] in _CRG_SECS:
+        return parts[3], (parts[-1] if len(parts) >= 5 else "")
     return None
 
 
@@ -485,28 +562,54 @@ def _is_registry_resolved(resolved: str) -> bool:
     return not resolved or resolved.startswith(("https://", "ht" + "tp://"))
 
 
+def _walk_v1_lock_deps(deps_obj: dict[str, Any], out: dict[str, str | None]) -> None:
+    for pkg_name, meta in deps_obj.items():
+        if not isinstance(pkg_name, str) or not isinstance(meta, dict):
+            continue
+        key = f"v1:{pkg_name}"
+        resolved = meta.get("resolved")
+        if (
+            meta.get("bundled") is True
+            or meta.get("link") is True
+            or (isinstance(resolved, str) and not _is_registry_resolved(resolved))
+        ):
+            out[key] = None
+        else:
+            out.setdefault(key, pkg_name)
+        if isinstance(nested := meta.get("dependencies"), dict):
+            _walk_v1_lock_deps(nested, out)
+
+
 def _package_lock_map(text: str) -> dict[str, str | None] | None:
     try:
         data = json.loads(_strip_bom(text))
     except json.JSONDecodeError:
         return None
-    if not isinstance(data, dict) or not isinstance(pkgs := data.get("packages"), dict):
+    if not isinstance(data, dict):
         return None
-    out: dict[str, str | None] = {}
-    for pkg_key, meta in pkgs.items():
-        if not isinstance(pkg_key, str) or "node_modules/" not in pkg_key or not isinstance(meta, dict):
-            continue
-        resolved = meta.get("resolved")
-        if meta.get("link") is True or (isinstance(resolved, str) and not _is_registry_resolved(resolved)):
-            out[pkg_key] = None
-            continue
-        alias = meta.get("name")
-        if isinstance(alias, str) and alias.strip():
-            out[pkg_key] = alias.strip()
-        else:
-            fallback = pkg_key.rsplit("node_modules/", 1)[1].strip()
-            out[pkg_key] = fallback or None
-    return out
+    pkgs = data.get("packages")
+    if isinstance(pkgs, dict):
+        out: dict[str, str | None] = {}
+        for pkg_key, meta in pkgs.items():
+            if not isinstance(pkg_key, str) or "node_modules/" not in pkg_key or not isinstance(meta, dict):
+                continue
+            resolved = meta.get("resolved")
+            if meta.get("link") is True or (isinstance(resolved, str) and not _is_registry_resolved(resolved)):
+                out[pkg_key] = None
+                continue
+            alias = meta.get("name")
+            if isinstance(alias, str) and alias.strip():
+                out[pkg_key] = alias.strip()
+            else:
+                fallback = pkg_key.rsplit("node_modules/", 1)[1].strip()
+                out[pkg_key] = fallback or None
+        return out
+    v1_deps = data.get("dependencies")
+    if isinstance(v1_deps, dict):
+        out_v1: dict[str, str | None] = {}
+        _walk_v1_lock_deps(v1_deps, out_v1)
+        return out_v1
+    return None
 
 
 def _flush_lock_block(path: str, ln: int, fallback: str, raw_header: str, buf: list[str]) -> Dependency | None:
@@ -569,11 +672,11 @@ def _parse_uses(line: str) -> str | None:
         inner = s[1:].split("}", 1)[0]
         for part in inner.split(","):
             key, sep, rhs = part.partition(":")
-            if sep and key.strip().strip("\"'") == "uses":
+            if sep and _strip_matching_quotes(key) == "uses":
                 return _extract_uses_val(rhs)
         return None
     key, sep, rhs = s.partition(":")
-    if not sep or key.strip() != "uses":
+    if not sep or _strip_matching_quotes(key) != "uses":
         return None
     return _extract_uses_val(rhs)
 
@@ -751,9 +854,14 @@ def parse_unified_diff(diff_text: str) -> list[AddedLine]:
 
 
 def _kind(path: str) -> str | None:
-    name = PurePosixPath(path).name
+    p = PurePosixPath(path)
+    name = p.name
     low = name.lower()
-    if low.startswith("requirements") and low.endswith(".txt"):
+    if (
+        (low.startswith("requirements") and low.endswith(".txt"))
+        or low.endswith(("-requirements.txt", "_requirements.txt"))
+        or (p.parent.name.lower() == "requirements" and low.endswith(".txt"))
+    ):
         return "requirements"
     if name in _EXACT:
         return _EXACT[name]
@@ -932,6 +1040,12 @@ def _py_names(text: str) -> set[str] | None:
                         continue
                     if isinstance(v, dict) and any(x in v for x in ("path", "git", "url", "file")):
                         continue
+                    if isinstance(v, list):
+                        dict_items = [x for x in v if isinstance(x, dict)]
+                        if dict_items and all(
+                            any(src in x for src in ("path", "git", "url", "file")) for x in dict_items
+                        ):
+                            continue
                     names.add(k.lower())
     return names
 
@@ -1023,9 +1137,24 @@ def _structured(it: AddedLine, kind: str, ctx: dict[str, Any], sec_override: str
         kv = _toml_kv(it.content)
         rhs_val = kv[1].lstrip() if kv else ""
         if kv and rhs_val.startswith("["):
+            is_poetry_arr = (sec is not None and "poetry" in sec) or rhs_val[1:].lstrip().startswith("{")
+            if is_poetry_arr:
+                if kv[0].lower() == "python" or (sec is None and kv[0].lower() in _PY_META):
+                    return []
+                rhs_arr_clean = _strip_hash_comment(rhs_val).strip()
+                if not _poetry_array_has_registry_source(rhs_arr_clean):
+                    return []
+                if kn is None or kv[0].lower() in kn:
+                    ver_arr = _toml_str_field(rhs_arr_clean, "version")
+                    return [Dependency("pip", kv[0], ver_arr, it.path, it.line, it.content.strip(), "manifest")]
+                return []
             if (
                 (sec is None and kv[0].lower() in _PY_META)
-                or (sec == "project" and kv[0].lower() != "dependencies")
+                or (
+                    sec == "project"
+                    and kv[0].lower() != "dependencies"
+                    and not kv[0].lower().startswith("optional-dependencies.")
+                )
                 or (sec == "build-system" and kv[0].lower() != "requires")
             ):
                 return []
@@ -1108,18 +1237,20 @@ def _structured(it: AddedLine, kind: str, ctx: dict[str, Any], sec_override: str
     if sec is not None and _cargo_sub_crate(sec) is not None:
         return []
     kv_c = _toml_kv(it.content)
-    if (sec is not None and not _crg_sec(sec)) or kv_c is None:
+    if kv_c is None:
         return []
     cargo_key, raw_cargo_rhs = kv_c
+    dk = _dotted_cargo_dep_key(cargo_key) if "." in cargo_key else None
+    if sec is not None and not _crg_sec(sec):
+        if not (sec == "" and dk is not None):
+            return []
     cargo_rhs = _strip_hash_comment(raw_cargo_rhs).strip()
     if "." in cargo_key:
-        parts = cargo_key.split(".")
-        if sec in (None, "") and parts[0] in _CRG_SECS and len(parts) >= 2:
-            cargo_key = parts[1]
-            leaf = parts[-1] if len(parts) >= 3 else ""
+        if dk is not None and sec in (None, ""):
+            cargo_key, leaf = dk
         else:
-            cargo_key = parts[0]
-            leaf = parts[-1]
+            parts = _split_toml_key_path(cargo_key) or cargo_key.split(".")
+            cargo_key, leaf = parts[0], parts[-1]
         if leaf in {"path", "git", "url", "file"} or (leaf == "workspace" and cargo_rhs.lower() == "true"):
             return []
         if leaf and leaf != "version":
@@ -1140,18 +1271,24 @@ def _structured(it: AddedLine, kind: str, ctx: dict[str, Any], sec_override: str
     return [Dependency("cargo", crate_name, cargo_ver, it.path, it.line, it.content.strip(), "manifest")]
 
 
-def _cargo_subtables(items: list[AddedLine], known: dict[str, str | None] | None) -> list[Dependency]:
+def _cargo_subtables(
+    items: list[AddedLine],
+    known: dict[str, str | None] | None,
+    sections: dict[int, str] | None = None,
+) -> list[Dependency]:
     """Extract `[dependencies.<crate>]` table declarations from sequential lines."""
     out: list[Dependency] = []
     cur_crate: str | None = None
+    cur_sec_val: str | None = None
     cur_line = 1
+    prev_line: int | None = None
     buf: list[str] = []
 
     def _flush() -> None:
         if cur_crate is None:
             return
         body = "\n".join(_strip_hash_comment(ln) for ln in buf)
-        if _NON_REG_PATH_RE.search(body) or _WS_TRUE_RE.search(body):
+        if known is None and (_NON_REG_PATH_RE.search(body) or _WS_TRUE_RE.search(body)):
             return
         name = _toml_str_field(body, "package") or cur_crate
         if known is not None and name not in known:
@@ -1163,25 +1300,41 @@ def _cargo_subtables(items: list[AddedLine], known: dict[str, str | None] | None
         if (found := _toml_section(it.content)) is not None:
             _flush()
             sub = _cargo_sub_crate(found)
-            cur_crate, cur_line, buf = (sub, it.line, []) if sub is not None else (None, 1, [])
+            if sub is not None:
+                cur_crate, cur_sec_val, cur_line, prev_line, buf = sub, found, it.line, it.line, []
+            else:
+                cur_crate, cur_sec_val, cur_line, prev_line, buf = None, None, 1, None, []
         elif cur_crate is not None:
+            if (prev_line is not None and it.line != prev_line + 1) or (
+                sections is not None and sections.get(it.line) != cur_sec_val
+            ):
+                _flush()
+                cur_crate, cur_sec_val, prev_line, buf = None, None, None, []
+                continue
             buf.append(it.content)
+            prev_line = it.line
     _flush()
     return out
 
 
-def _poetry_subtables(items: list[AddedLine], known: set[str] | None) -> list[Dependency]:
+def _poetry_subtables(
+    items: list[AddedLine],
+    known: set[str] | None,
+    sections: dict[int, str] | None = None,
+) -> list[Dependency]:
     """Extract `[tool.poetry.*.dependencies.<pkg>]` table declarations from sequential lines."""
     out: list[Dependency] = []
     cur_pkg: str | None = None
+    cur_sec_val: str | None = None
     cur_line = 1
+    prev_line: int | None = None
     buf: list[str] = []
 
     def _flush() -> None:
         if cur_pkg is None or cur_pkg.lower() == "python":
             return
         body = "\n".join(_strip_hash_comment(ln) for ln in buf)
-        if _NON_REG_PATH_RE.search(body):
+        if known is None and _NON_REG_PATH_RE.search(body):
             return
         if known is not None and cur_pkg.lower() not in known:
             return
@@ -1192,9 +1345,19 @@ def _poetry_subtables(items: list[AddedLine], known: set[str] | None) -> list[De
         if (found := _toml_section(it.content)) is not None:
             _flush()
             sub = _poetry_sub_pkg(found)
-            cur_pkg, cur_line, buf = (sub, it.line, []) if sub is not None else (None, 1, [])
+            if sub is not None:
+                cur_pkg, cur_sec_val, cur_line, prev_line, buf = sub, found, it.line, it.line, []
+            else:
+                cur_pkg, cur_sec_val, cur_line, prev_line, buf = None, None, 1, None, []
         elif cur_pkg is not None:
+            if (prev_line is not None and it.line != prev_line + 1) or (
+                sections is not None and sections.get(it.line) != cur_sec_val
+            ):
+                _flush()
+                cur_pkg, cur_sec_val, prev_line, buf = None, None, None, []
+                continue
             buf.append(it.content)
+            prev_line = it.line
     _flush()
     return out
 
@@ -1388,15 +1551,19 @@ def _line(
             out.append(d)
     elif kind in {"pyproject", "package_json", "cargo_toml"}:
         out.extend(_structured(it, kind, ctx, sec_override=sec_override))
-    elif kind == "package_lock" and (entry := _lock_npm_entry(it.content)):
-        pkg_key, fallback = entry
+    elif kind == "package_lock":
         lock_pkgs: dict[str, str | None] | None = ctx.get("lock_pkgs")
-        if lock_pkgs is not None and pkg_key in lock_pkgs:
-            resolved_name = lock_pkgs[pkg_key]
-            if resolved_name is not None:
-                out.append(Dependency("npm", resolved_name, None, it.path, it.line, it.content.strip(), "manifest"))
-        else:
-            out.append(Dependency("npm", fallback, None, it.path, it.line, it.content.strip(), "manifest"))
+        if entry := _lock_npm_entry(it.content):
+            pkg_key, fallback = entry
+            if lock_pkgs is not None and pkg_key in lock_pkgs:
+                resolved_name = lock_pkgs[pkg_key]
+                if resolved_name is not None:
+                    out.append(Dependency("npm", resolved_name, None, it.path, it.line, it.content.strip(), "manifest"))
+            else:
+                out.append(Dependency("npm", fallback, None, it.path, it.line, it.content.strip(), "manifest"))
+        elif lock_pkgs is not None and (v1_key := _json_sec_open(it.content)) is not None:
+            if (v1_name := lock_pkgs.get(f"v1:{v1_key}")) is not None:
+                out.append(Dependency("npm", v1_name, None, it.path, it.line, it.content.strip(), "manifest"))
     elif kind == "cargo_lock":
         kv = _toml_kv(it.content)
         if kv and kv[0] == "name" and (cn := _leading_quoted(kv[1])):
@@ -1465,6 +1632,8 @@ def _process_file_lines(
     pending_jkey: tuple[int, str, str] | None = None
     ml_buf: tuple[int, str, str | None, list[str]] | None = None
     ml_depth = 0
+    py_arr_buf: tuple[int, str, str | None, list[str]] | None = None
+    py_arr_depth = 0
     pl_depth = 0
     pl_head: tuple[int, str, str] | None = None
     pl_buf: list[str] = []
@@ -1481,12 +1650,29 @@ def _process_file_lines(
         deps.extend(_structured(synth, kind, ctx, sec_override=s_sec))
         ml_buf, ml_depth = None, 0
 
+    def _flush_py_arr() -> None:
+        nonlocal py_arr_buf, py_arr_depth
+        if py_arr_buf is None or kind is None:
+            return
+        s_ln, s_lhs, s_sec, parts = py_arr_buf
+        joined = " ".join(_strip_hash_comment(p).strip() for p in parts if _strip_hash_comment(p).strip())
+        synth = AddedLine(path_ref, s_ln, f"{s_lhs} = {joined}")
+        deps.extend(_structured(synth, kind, ctx, sec_override=s_sec))
+        py_arr_buf, py_arr_depth = None, 0
+
     for it in items:
         if kind in {"pyproject", "cargo_toml"}:
             if (found := _toml_section(it.content)) is not None:
                 _flush_ml()
+                _flush_py_arr()
                 if not ctx:
                     cur_sec = found
+                continue
+            if py_arr_buf is not None:
+                py_arr_buf[3].append(it.content)
+                py_arr_depth += _toml_bracket_delta(it.content)
+                if py_arr_depth <= 0:
+                    _flush_py_arr()
                 continue
             if ml_buf is not None:
                 ml_buf[3].append(it.content)
@@ -1501,6 +1687,13 @@ def _process_file_lines(
                     ml_buf = (it.line, raw_lhs, cur_sec, [kv_ml[1]])
                     ml_depth = d_ml
                     continue
+                if kind == "pyproject" and rhs_ml.startswith("[") and (d_ar := _toml_bracket_delta(kv_ml[1])) > 0:
+                    eff_sec = ctx.get("sections", {}).get(it.line) if ctx else cur_sec
+                    if (eff_sec is not None and "poetry" in eff_sec) or rhs_ml[1:].lstrip().startswith("{"):
+                        raw_lhs = it.content.partition("=")[0].strip()
+                        py_arr_buf = (it.line, raw_lhs, cur_sec, [kv_ml[1]])
+                        py_arr_depth = d_ar
+                        continue
         if kind == "cargo_lock" and not ctx:
             st_cl = _strip_hash_comment(it.content).strip()
             if st_cl == "[[package]]":
@@ -1568,6 +1761,7 @@ def _process_file_lines(
                 continue
         deps.extend(_line(it, kind, ctx, skip_l, skip_d, sec_override=cur_sec, go_blk=go_blk))
     _flush_ml()
+    _flush_py_arr()
     if cl_buf is not None and items:
         if d := _flush_cargo_lock_block(items[0].path, cl_buf):
             deps.append(d)
@@ -1575,10 +1769,86 @@ def _process_file_lines(
         if d := _flush_lock_block(items[0].path, pl_head[0], pl_head[1], pl_head[2], pl_buf):
             deps.append(d)
     if kind == "cargo_toml":
-        deps.extend(_cargo_subtables(items, ctx.get("deps")))
+        deps.extend(_cargo_subtables(items, ctx.get("deps"), sections=ctx.get("sections")))
     if kind == "pyproject":
-        deps.extend(_poetry_subtables(items, ctx.get("names")))
+        deps.extend(_poetry_subtables(items, ctx.get("names"), sections=ctx.get("sections")))
     return deps
+
+
+def _canon_dep_key(eco: str, name: str) -> str:
+    s = name.strip()
+    if eco == "pip":
+        out: list[str] = []
+        prev_sep = False
+        for ch in s.lower():
+            if ch in "-_.":
+                if not prev_sep:
+                    out.append("-")
+                    prev_sep = True
+            else:
+                out.append(ch)
+                prev_sep = False
+        return "".join(out)
+    if eco == "cargo":
+        return s.lower().replace("_", "-")
+    return s
+
+
+def _manifest_deps(path: str, kind: str, text: str, line: int) -> dict[tuple[str, str], Dependency] | None:
+    """Parse canonical registry dependencies from a full manifest for head-vs-base AST diff fallback."""
+    out: dict[tuple[str, str], Dependency] = {}
+    if kind == "pyproject":
+        names = _py_names(text)
+        if names is None:
+            return None
+        for n in names:
+            out[("pip", _canon_dep_key("pip", n))] = Dependency(
+                "pip", n, None, path, line, "<manifest-diff>", "manifest"
+            )
+        return out
+    if kind == "cargo_toml":
+        cdeps = _cargo_deps(text)
+        if cdeps is None:
+            return None
+        for n, v in cdeps.items():
+            out[("cargo", _canon_dep_key("cargo", n))] = Dependency(
+                "cargo", n, v, path, line, "<manifest-diff>", "manifest"
+            )
+        return out
+    if kind == "package_json":
+        nnames = _npm_names(text)
+        if nnames is None:
+            return None
+        for n in nnames:
+            out[("npm", n)] = Dependency("npm", n, None, path, line, "<manifest-diff>", "manifest")
+        return out
+    if kind == "package_lock":
+        lmap = _package_lock_map(text)
+        if lmap is None:
+            return None
+        for v in lmap.values():
+            if v is not None:
+                out[("npm", v)] = Dependency("npm", v, None, path, line, "<manifest-diff>", "manifest")
+        return out
+    if kind == "cargo_lock":
+        parsed = _toml(text)
+        if parsed is None:
+            return None
+        pkgs = parsed.get("package", [])
+        if not isinstance(pkgs, list):
+            return None
+        for pkg in pkgs:
+            if (
+                isinstance(pkg, dict)
+                and isinstance(pname := pkg.get("name"), str)
+                and isinstance(src := pkg.get("source"), str)
+                and src.startswith("registry+")
+            ):
+                out[("cargo", _canon_dep_key("cargo", pname))] = Dependency(
+                    "cargo", pname, None, path, line, "<manifest-diff>", "manifest"
+                )
+        return out
+    return None
 
 
 def extract_from_diff(
@@ -1586,6 +1856,7 @@ def extract_from_diff(
     file_reader: Callable[[str], str | None] | None = None,
     skip_local_actions: bool = True,
     skip_docker_actions: bool = True,
+    base_reader: Callable[[str], str | None] | None = None,
 ) -> list[Dependency]:
     grouped: dict[str, list[AddedLine]] = {}
     for it in parse_unified_diff(diff_text):
@@ -1596,7 +1867,23 @@ def extract_from_diff(
         ctx = _ctx(path, k, file_reader)
         if ctx and "raw" in ctx and not _context_matches(ctx["raw"], items):
             ctx = {}
-        deps.extend(_process_file_lines(items, k, ctx, skip_local_actions, skip_docker_actions))
+        file_deps = _process_file_lines(items, k, ctx, skip_local_actions, skip_docker_actions)
+        deps.extend(file_deps)
+        if (
+            base_reader is not None
+            and file_reader is not None
+            and ctx
+            and "raw" in ctx
+            and k in {"pyproject", "cargo_toml", "package_json", "package_lock", "cargo_lock"}
+        ):
+            head_ast = _manifest_deps(path, k, ctx["raw"], items[0].line)
+            base_text = base_reader(path)
+            base_ast = {} if base_text is None else _manifest_deps(path, k, base_text, 1)
+            if head_ast is not None and base_ast is not None:
+                emitted = {(d.ecosystem, _canon_dep_key(d.ecosystem, d.name)) for d in file_deps}
+                for key in sorted(head_ast):
+                    if key not in base_ast and key not in emitted:
+                        deps.append(head_ast[key])
     return _dedupe(deps)
 
 

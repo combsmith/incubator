@@ -201,17 +201,25 @@ def _run_cli(
 
                 def _reader(rel: str) -> str | None:
                     return _read_repo_file(args.repo_root, rel)
+
+                base_reader = None
             else:
                 diff_text = _git_diff(args.repo_root, args.base, args.head)
 
                 def _reader(rel: str) -> str | None:
                     return _git_show(args.repo_root, args.head, rel)
 
+                def _base_reader(rel: str) -> str | None:
+                    return _git_show(args.repo_root, args.base, rel)
+
+                base_reader = _base_reader
+
             deps = extract_from_diff(
                 diff_text,
                 _reader,
                 policy.skip_local_actions,
                 policy.skip_docker_actions,
+                base_reader=base_reader,
             )
     except (PolicyError, OSError, subprocess.SubprocessError, ValueError) as exc:
         err_s.write(f"slopguard: {exc}\n")
