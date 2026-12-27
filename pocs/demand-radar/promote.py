@@ -210,6 +210,20 @@ def _sanitize_external(text):
     return s.replace("<", "‹").replace(">", "›")
 
 
+def _one_line(text):
+    return " ".join(_sanitize_external(text).split())
+
+
+_PLACEHOLDER_RE = re.compile(r"\*\*\*REDACTED_SECRET_ASSIGNMENT\*\*\*|<[A-Za-z][^>\n]*>|<YYYY-MM-DD>")
+
+
+def _sanitize_deep_dive(text):
+    """Like _sanitize_external but keeps Markdown/Mermaid angle brackets; only gate placeholders are neutralized."""
+    s = CLEARTEXT_HTTP_RE.sub(CLEARTEXT_SAFE, str(text))
+    s = TODO_PLACEHOLDER_RE.sub("unknown — needs discovery", s)
+    return _PLACEHOLDER_RE.sub(lambda m: m.group(0).replace("<", "‹").replace(">", "›").replace("*", "∗"), s)
+
+
 def _sanitize_dict_strings(obj):
     if isinstance(obj, str):
         return _sanitize_external(obj)
@@ -220,13 +234,20 @@ def _sanitize_dict_strings(obj):
     return obj
 
 
+def _sanitize_keyword(k):
+    clean = _sanitize_dict_strings(k)
+    if isinstance(clean, dict) and isinstance(clean.get("kw"), str):
+        clean["kw"] = " ".join(clean["kw"].split())
+    return clean
+
+
 def _sanitize_entry_for_package(entry):
     return {
         **entry,
-        "target": _sanitize_external(entry["target"]),
+        "target": _one_line(entry["target"]),
         "cats": [_sanitize_external(c) for c in (entry.get("cats") or [])],
         "gripes": [_sanitize_dict_strings(g) for g in (entry.get("gripes") or [])],
-        "keywords": [_sanitize_dict_strings(k) for k in (entry.get("keywords") or [])],
+        "keywords": [_sanitize_keyword(k) for k in (entry.get("keywords") or [])],
     }
 
 
@@ -578,7 +599,7 @@ def _render_ost(ctx):
 
 def _render_package_files(entry, slug_value, today, deep_dive_text, deep_dive_ref):
     clean_entry = _sanitize_entry_for_package(entry)
-    clean_dive = _sanitize_external(deep_dive_text) if deep_dive_text else deep_dive_text
+    clean_dive = _sanitize_deep_dive(deep_dive_text) if deep_dive_text else deep_dive_text
     ctx = _package_context(clean_entry, slug_value, today, deep_dive_ref)
     marked_dive = (
         _apply_provenance_markers(clean_dive, f"deep-dive: {deep_dive_ref}")

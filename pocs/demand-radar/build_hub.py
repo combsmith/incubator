@@ -125,6 +125,8 @@ def _first_https(text):
 
 
 def _classify_stage(fm_status, body_status):
+    if fm_status.lower() in ("graduated", "parked"):
+        return fm_status.lower()
     combined = f"{fm_status} {body_status}".lower()
     if "graduated" in combined:
         return "graduated"

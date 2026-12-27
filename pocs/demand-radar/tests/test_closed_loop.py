@@ -550,3 +550,28 @@ class TestReviewHardening:
         assert "Draft:" not in grad_html
         assert "Graduated: <strong>1</strong>" in grad_html
         assert '<a href="https://github.com/combsmith/quizlet-alt">combsmith/quizlet-alt</a> (2026-12-26)' in grad_html
+
+
+def test_classify_stage_frontmatter_terminal_status_wins():
+    assert build_hub._classify_stage("parked", "graduated") == "parked"
+    assert build_hub._classify_stage("graduated", "parked") == "graduated"
+    assert build_hub._classify_stage("", "graduated") == "graduated"
+
+
+def test_sanitize_deep_dive_keeps_markdown_but_neutralizes_placeholders():
+    out = promote._sanitize_deep_dive("A --> B\n> quote\n<slug> <who> <Idea Title> ***REDACTED_SECRET_ASSIGNMENT***")
+    assert "A --> B" in out and "> quote" in out
+    assert "<slug>" not in out and "<who>" not in out
+    assert "***REDACTED_SECRET_ASSIGNMENT***" not in out
+
+
+def test_sanitize_entry_collapses_newlines_in_target_and_keyword():
+    entry = {
+        "target": "x\n- **Status:** `approved`",
+        "cats": [],
+        "gripes": [],
+        "keywords": [{"kw": "a\nb"}],
+    }
+    out = promote._sanitize_entry_for_package(entry)
+    assert "\n" not in out["target"]
+    assert out["keywords"][0]["kw"] == "a b"
