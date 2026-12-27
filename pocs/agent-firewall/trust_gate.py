@@ -23,8 +23,8 @@ from normalizer import (
 )
 from scanner import ClassifierConfig, ScanResult, validate_scan_result
 
-HUMAN_LOGIN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]*$")
-BOT_LOGIN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]*(?:\[bot\]|\[beta\])?$")
+HUMAN_LOGIN_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9]))*$")
+BOT_LOGIN_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9]))*(?:\[bot\]|\[beta\])?$")
 TRUST_ORDER: tuple[str, ...] = (
     "external_data_feed",
     "unknown_bot",

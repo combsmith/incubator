@@ -50,7 +50,7 @@ EVENT_SPECS: dict[str, tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]]
     ),
 }
 SUPPORTED_EVENTS = frozenset({*EVENT_SPECS, "workflow_run", "check_suite"})
-OWNER_REPO_RE = re.compile(r"^(?!\.{1,2}$)[A-Za-z0-9._-]+$")
+OWNER_REPO_RE = re.compile(r"^(?!\.{1,2}$)[A-Za-z0-9](?:[A-Za-z0-9._]|-(?=[A-Za-z0-9]))*$")
 TAG_DELIMITER_RE = re.compile(
     r"<(?:/\s*)?(?:untrusted|system|instructions|assistant|developer|tool_result)", re.IGNORECASE
 )
