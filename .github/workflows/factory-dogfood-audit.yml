@@ -1,0 +1,80 @@
+# Shadow-mode dogfooding for AgentFirewall (Layer 2/3) and SlopGuard PR-diff gate.
+# Authorized by ideas/agent-firewall/brief.md §7 and ideas/slopguard/brief.md §7.
+name: Factory Dogfood Audit
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  issues:
+    types: [opened, edited]
+  issue_comment:
+    types: [created, edited]
+  discussion:
+    types: [created, edited]
+  discussion_comment:
+    types: [created, edited]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: factory-dogfood-audit-${{ github.event_name }}-${{ github.ref }}-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  agent-firewall-audit:
+    name: agent-firewall-audit
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      decision: ${{ steps.fw.outputs.decision }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: AgentFirewall payload audit (shadow mode)
+        id: fw
+        uses: ./pocs/agent-firewall
+        with:
+          command: scan-payload
+          mode: audit
+
+  slopguard-pr-diff:
+    name: slopguard-pr-diff
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch base ref for PR diff
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          retry() {
+            "$@" && return 0
+            echo "::warning::'$*' failed (momentary network blip) — retrying once in 15s"
+            sleep 15
+            "$@"
+          }
+          retry git fetch -q --no-tags origin "${BASE_REF}:refs/remotes/origin/${BASE_REF}"
+
+      - name: SlopGuard PR-diff check
+        uses: ./pocs/slopguard
+        with:
+          base: origin/${{ github.base_ref }}
+          head: HEAD
+          cache_dir: ${{ runner.temp }}/slopguard-cache
+          github_token: ${{ github.token }}

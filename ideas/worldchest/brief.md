@@ -1,8 +1,10 @@
 ---
 artifact: brief
-status: final
+status: graduated
 product_repo_scaffold: combsmith/worldchest
 evidence_sprint: pending-execution
+graduated_repo: combsmith/worldchest
+graduated_at: 2026-12-25
 ---
 
 # Decision Brief — WorldChest (formerly BlockVault): backup, sync, restore & versioning for Minecraft Bedrock worlds
@@ -10,8 +12,8 @@ evidence_sprint: pending-execution
 - **Slug:** `worldchest`
 - **Source Discussion:** https://github.com/combsmith/incubator/discussions/5
 - **Author / owner:** don-petry (idea); Mary 📊 (Analyst, brief)
-- **Status:** `ready-for-decision`
-- **Last updated:** 2026-10-20
+- **Status:** `graduated`
+- **Last updated:** 2026-12-25
 
 ## 1. Problem
 Kids' Minecraft **Bedrock** worlds live in one on-device folder. A new phone, a broken

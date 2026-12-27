@@ -24,9 +24,10 @@ portfolio cohort gates, and next-horizon factory capabilities.
   - **WorkflowLab** (`#98`, PR `#241`, `ideas/workflow-lab/`)
   - **SlopGuard** (`#96`, merges `#156`, PR `#242`, `ideas/slopguard/`)
   - **AgentFirewall** (`#115`, PR `#243`, `ideas/agent-firewall/`)
-- **WorldChest 4/4 package** (`#5`, `ideas/worldchest/`): complete incubation package
-  with `product_repo_scaffold: combsmith/worldchest`; evidence sprint queued before
-  product build.
+- **WorldChest graduation** (`#5`, → [`combsmith/worldchest`](https://github.com/combsmith/worldchest)):
+  complete 4/4 incubation package graduated to its standalone product repository on
+  `2026-12-25` (`ideas/worldchest/brief.md`), where `v0.1.0`/`v0.2.0` engineering and
+  `_bmad-output/` planning/evidence specs are active.
 - **Agent-pointer, CI compliance & engine resilience baseline** (`#221`, `#223`, `#232`, `combsmith/.github-private#2993`):
   unified `AGENTS.md` pointers (`CLAUDE.md`, `GEMINI.md`, `.github/copilot-instructions.md`),
   `bats` compliance guards, SonarCloud coverage wiring, `pyyaml==6.0.3` CI pin, and
@@ -43,7 +44,7 @@ portfolio cohort gates, and next-horizon factory capabilities.
     `scripts/idea-triage.sh` (with hermetic `bats` test suites).
   - Reconciled `README.md`, `ideas/README.md`, `ideas/PACKAGE.md`, `docs/agent-context.md`,
     and `BOOTSTRAP.md`.
-- **Multi-POC CI/Sonar & Next-Horizon Factory Automation** (`feat/next-horizon-factory-and-reconciliation`):
+- **Multi-POC CI/Sonar & Next-Horizon Factory Automation** (PR `#249`):
   - Multi-POC Python CI & SonarCloud coverage support (`09687a6`): shared hash-pinned
     `pocs/requirements-ci.txt`, automatic `pocs/*/` discovery in `ci.yml` and
     `sonarcloud.yml`, and generalized `sonar-project.properties` exclusions.
@@ -56,21 +57,45 @@ portfolio cohort gates, and next-horizon factory capabilities.
     discussion/graduation age summaries in Markdown or JSON.
   - Scheduled triage refresh workflow (`.github/workflows/idea-triage-refresh.yml`,
     Mondays `14:13 UTC`, 30m before `decision-brief.yml`'s `14:43 UTC` sweep).
+- **DemandRadar closed-loop scaffolding & Hub lifecycle funnel** (PR `#247`):
+  - `--full-package` 5-file BMAD draft scaffolding in `pocs/demand-radar/promote.py` with
+    provenance markers and external-text sanitization.
+  - Portfolio lifecycle funnel bar and graduated-repo badges in
+    `pocs/demand-radar/build_hub.py`.
+- **Wave-2 factory-native POC spikes delivered** (PR `#248`, PR `#250`, PR `#251`):
+  - **WorkflowLab** (`pocs/workflow-lab/`, PR `#248`): offline static GitHub Actions
+    reusable-workflow contract verifier and blast-radius differ (`FR-1`–`FR-13`).
+  - **AgentFirewall** (`pocs/agent-firewall/`, PR `#250` + `.github/agent-firewall-waivers.yml`):
+    zero-secret 4-layer prompt-injection & privilege-separation harness (`FR-1`–`FR-14`),
+    isolated composite Action, and 39-fixture evaluation corpus.
+  - **SlopGuard** (`pocs/slopguard/`, PR `#251`): PR-diff + parsed-AST hallucinated
+    dependency, Actions `uses:`, cross-registry collision, and HalluSquatting gate
+    (`FR-1`–`FR-14`) with DNS-pinned SSRF-safe HTTP client and isolated composite Action.
+- **Wave-3 bug/security remediation, POC gate validation & live dogfooding** (PRs `#261`–`#264`, `#269`):
+  - Resolved DemandRadar PR `#247` deferred findings (`#226`, PR `#261`), WorkflowLab
+    `#252`–`#257` + 22-reusable fleet validation (PR `#262`), SlopGuard `#265`–`#266` +
+    offline replay/corpus graduation gate suite (PR `#263`), AgentFirewall `#258`–`#260` +
+    Phase 0 audit (PR `#264`), and CI `gitleaks` `HEAD`-scoped secret scan (`#268`, PR
+    `#269`).
+  - Hardened `.github/workflows/incubation-gate.yml` (`timeout-minutes`,
+    `persist-credentials: false`, `env:` bindings), added `.workflow-lab.yml`,
+    `.slopguard.yml`, CI dogfood gates in `ci.yml`,
+    `.github/workflows/factory-dogfood-audit.yml` (shadow `mode: audit` + PR-diff checks),
+    and Dependabot `pip` entries for `/pocs/agent-firewall` and `/pocs/slopguard`.
 
 ## Active Sprint Deliverables
 
-1. **Factory Next-Horizon & Portfolio Reconciliation** *(this branch)*: ship CloudAlbumSync
-   and LedgerComb graduations, Tier-3 PRD gate, `portfolio-telemetry.sh`,
-   `idea-triage-refresh.yml`, synced Discussion labels, and reconciled docs.
-2. **Wave-2 POC Spikes** *(parallel branches)*: validate riskiest assumptions under
-   `pocs/<slug>/` using the multi-POC CI/SonarCloud pipeline (`workflow-lab`,
-   `slopguard`, `agent-firewall`).
-3. **DemandRadar Closed-Loop Hardening** *(parallel lane)*: drive promoted Discussions
-   through triage toward the graduation trigger (≥3 promoted Discussions surviving triage
-   and ≥1 reaching a decision brief).
-4. **WorldChest Evidence Sprint & Graduated Product Execution**: execute the WorldChest
-   parent-interview/hallway-test sprint and iterate in standalone repos
-   (`cloudalbumsync`, `spendcomb`, `ledgercomb`).
+1. **Wave-3 Shadow Soak & Telemetry** *(live)*: monitor `factory-dogfood-audit.yml`
+   (`mode: audit`) and `slopguard-pr-diff` across real PRs, Issues, and Discussions to
+   measure benign false-positive rates before any `mode: enforce` rollout.
+2. **DemandRadar Closed-Loop Execution**: promote top eligible entries from the live
+   weekly `promotion-queue.md` into Ideas Discussions toward the graduation trigger
+   (≥3 promoted Discussions surviving triage and ≥1 reaching a decision brief).
+3. **Graduated Product Execution**: continue delivery inside standalone product repos
+   ([`combsmith/cloudalbumsync`](https://github.com/combsmith/cloudalbumsync),
+   [`combsmith/spendcomb`](https://github.com/combsmith/spendcomb),
+   [`combsmith/ledgercomb`](https://github.com/combsmith/ledgercomb),
+   [`combsmith/worldchest`](https://github.com/combsmith/worldchest)).
 
 ## Portfolio Cohort Gates
 
@@ -79,12 +104,12 @@ portfolio cohort gates, and next-horizon factory capabilities.
 | **CloudAlbumSync** *(PhotoSpool)* | [#227](https://github.com/combsmith/incubator/discussions/227) | `4/4 — GRADUATED` (`2026-12-24`) | Ship & iterate in standalone repo | [`combsmith/cloudalbumsync`](https://github.com/combsmith/cloudalbumsync) |
 | **SpendComb** | [#229](https://github.com/combsmith/incubator/discussions/229) | `4/4 — GRADUATED` (`2026-12-24`) | Pass POC container, cross-adapter parity, and real-ledger recall gates | [`combsmith/spendcomb`](https://github.com/combsmith/spendcomb) |
 | **LedgerComb** | [#239](https://github.com/combsmith/incubator/discussions/239) | `4/4 — GRADUATED` (`2026-12-26`) | Deliver `v1.0` soak reliability, fixture coverage, and SpendComb CSV export | [`combsmith/ledgercomb`](https://github.com/combsmith/ledgercomb) |
-| **WorldChest** *(BlockVault)* | [#5](https://github.com/combsmith/incubator/discussions/5) | `4/4 — COMPLETE` (`evidence_sprint: pending-execution`) | Complete 5 parent interviews, fake-door test, Shizuku hallway test, EULA/COPPA check | [`combsmith/worldchest`](https://github.com/combsmith/worldchest) |
+| **WorldChest** *(BlockVault)* | [#5](https://github.com/combsmith/incubator/discussions/5) | `4/4 — GRADUATED` (`2026-12-25`) | Execute evidence field checks alongside `v0.1.0`/`v0.2.0` builds in standalone repo | [`combsmith/worldchest`](https://github.com/combsmith/worldchest) |
 | **DemandRadar** | [#44](https://github.com/combsmith/incubator/discussions/44) | `4/4 — COMPLETE` (`idea:approved`, internal feeder) | Track weekly pipeline + trigger graduation review once ≥3 promoted ideas survive triage & ≥1 reaches a brief | `pocs/demand-radar/` (until trigger) |
 | **ContentTwin** | [#6](https://github.com/combsmith/incubator/discussions/6) | `PARKED` (`ICE 6/125`) | Re-open only after 5–10 small-org problem interviews & API cost spike | [`combsmith/ContentTwin`](https://github.com/combsmith/ContentTwin) |
-| **SlopGuard** | [#96](https://github.com/combsmith/incubator/discussions/96) | `4/4 — COMPLETE` (`idea:approved`, merges `#156`) | Validate POC recall/false-positive gates under `pocs/slopguard/` | TBD on graduation |
-| **WorkflowLab** | [#98](https://github.com/combsmith/incubator/discussions/98) | `4/4 — COMPLETE` (`idea:approved`) | Validate static contract verifier against fleet stubs under `pocs/workflow-lab/` | TBD on graduation |
-| **AgentFirewall** | [#115](https://github.com/combsmith/incubator/discussions/115) | `4/4 — COMPLETE` (`idea:approved`) | Validate L1–L3 injection detection & fail-closed behavior under `pocs/agent-firewall/` | TBD on graduation |
+| **SlopGuard** | [#96](https://github.com/combsmith/incubator/discussions/96) | `4/4 — COMPLETE` (`idea:approved`, merges `#156`) | Complete live CI PR-diff soak (`factory-dogfood-audit.yml`) in `pocs/slopguard/` | TBD on graduation |
+| **WorkflowLab** | [#98](https://github.com/combsmith/incubator/discussions/98) | `4/4 — COMPLETE` (`idea:approved`) | Enforce live dogfood check in `ci.yml` & track `.bats` consolidation under `pocs/workflow-lab/` | TBD on graduation |
+| **AgentFirewall** | [#115](https://github.com/combsmith/incubator/discussions/115) | `4/4 — COMPLETE` (`idea:approved`) | Run shadow `mode: audit` soak (`factory-dogfood-audit.yml`) before central reusable `enforce` wiring | TBD on graduation |
 
 ## Next-Horizon Factory Capabilities
 
@@ -93,11 +118,15 @@ portfolio cohort gates, and next-horizon factory capabilities.
   `idea-triage` and `bmad-prd`.
 - **Automated PRD content-quality gate tier *(shipped)*:** Tier-3 BMAD PRD checks enforced
   in `scripts/incubation-gate.sh` (`final` and `graduated` packages).
-- **Closed-loop DemandRadar → Queue → Package feed *(in progress)*:** persistence,
-  corroboration normalization, and `recheck_by` decay shipped (`#245`); automated draft
-  handoff into pre-populated `market-research.md` remains next horizon.
+- **Closed-loop DemandRadar → Queue → Package feed *(shipped — awaiting human promotion)*:**
+  persistence, corroboration normalization, `recheck_by` decay (`#245`), `--full-package`
+  5-file BMAD draft handoff (`#247`), and per-claim source attribution + atomic staging
+  are live; operator promotion of ≥3 Discussions into triage remains the graduation gate.
 - **Scheduled triage refresh workflow *(shipped)*:** `.github/workflows/idea-triage-refresh.yml`
   runs Mondays `14:13 UTC` (30m before `decision-brief.yml`'s `43 14 * * 1`) to keep
   **"🧭 Idea Promotion Queue"** synchronized automatically.
 - **Portfolio lifecycle telemetry *(shipped)*:** `scripts/portfolio-telemetry.sh` reports
   stage counts, conversion rates, and package/discussion age summaries in Markdown or JSON.
+- **Live factory dogfooding *(shipped)*:** `workflow-lab` and `agent-firewall` Layer 1
+  run in `ci.yml`; `factory-dogfood-audit.yml` runs AgentFirewall `mode: audit` and
+  SlopGuard PR-diff checks against live repository activity.

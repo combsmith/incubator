@@ -30,6 +30,7 @@ concurrency:
 jobs:
   gate:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: write
@@ -37,6 +38,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Resolve touched idea packages
         id: slugs
@@ -56,9 +58,12 @@ jobs:
       - name: Run completeness gate
         id: gate
         if: steps.slugs.outputs.count != '0'
+        env:
+          TOUCHED_DIRS: ${{ steps.slugs.outputs.dirs }}
         run: |
           set +e
-          report="$(bash scripts/incubation-gate.sh ${{ steps.slugs.outputs.dirs }})"
+          read -r -a dir_arr <<< "$TOUCHED_DIRS"
+          report="$(bash scripts/incubation-gate.sh "${dir_arr[@]}")"
           code=$?
           {
             echo 'report<<GATE_EOF'
@@ -88,8 +93,10 @@ jobs:
 
       - name: Enforce gate
         if: steps.slugs.outputs.count != '0'
+        env:
+          GATE_CODE: ${{ steps.gate.outputs.code }}
         run: |
-          if [ "${{ steps.gate.outputs.code }}" != "0" ]; then
+          if [ "$GATE_CODE" != "0" ]; then
             echo "::error::Incubation package incomplete — see the checklist comment on the PR."
             exit 1
           fi

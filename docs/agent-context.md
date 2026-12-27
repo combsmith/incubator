@@ -9,8 +9,9 @@ the same baseline.
 `combsmith/incubator` is the pre-product front-of-funnel repository for the `combsmith`
 organization: raw idea Discussions, 4-artifact incubation packages under `ideas/<slug>/`,
 lifecycle automation scripts under `scripts/`, and throwaway or internal-feeder spikes
-under `pocs/` (currently `pocs/demand-radar/`). Proven products graduate to their own
-repositories via `scripts/graduate-idea.sh` rather than growing up here.
+under `pocs/` (`demand-radar`, `workflow-lab`, `agent-firewall`, `slopguard`). Proven
+products graduate to their own repositories via `scripts/graduate-idea.sh` rather than
+growing up here.
 
 ## Tech Stack
 
@@ -22,9 +23,12 @@ repositories via `scripts/graduate-idea.sh` rather than growing up here.
   `.py` files outside `pocs/<slug>/` (with a `tests/` suite) because SonarCloud scans
   `sonar.sources=.` while dynamically importing Python coverage from `pocs/*/coverage.xml`.
 - **CI / config:** GitHub Actions workflows under `.github/workflows/` (org-standard
-  thin-caller stubs plus repo-local `incubation-gate.yml`, `idea-triage-refresh.yml`, and
-  `demand-radar-signal.yml`); Dependabot (`pip` security updates for `/pocs/demand-radar`
-  + `github-actions` version updates for `/`); multi-POC SonarCloud coverage wiring.
+  thin-caller stubs plus repo-local `incubation-gate.yml`, `idea-triage-refresh.yml`,
+  `factory-dogfood-audit.yml`, and `demand-radar-signal.yml`); root dogfood policies
+  (`.workflow-lab.yml`, `.slopguard.yml`) and `.github/agent-firewall-waivers.yml`;
+  Dependabot (`pip` security updates for `/pocs/demand-radar`, `/pocs`,
+  `/pocs/agent-firewall`, and `/pocs/slopguard` + `github-actions` version updates for
+  `/`); multi-POC SonarCloud coverage wiring.
 - **Docs & specs:** Markdown (`README.md`, `ROADMAP.md`, `ideas/PACKAGE.md`, `ideas/<slug>/*.md`)
   and JSON contract (`ideas/package-spec.json`).
 - **Testing:** `bats` (`tests/*.bats`) for workflow/compliance regression guards and
@@ -34,10 +38,13 @@ repositories via `scripts/graduate-idea.sh` rather than growing up here.
 
 ```
 .github/
-  dependabot.yml            # pip (/pocs/demand-radar, /pocs, limit 0) + github-actions (/, limit 10)
-  workflows/                # org-standard stubs + incubation-gate.yml + idea-triage-refresh.yml + decision-brief.yml + demand-radar-signal.yml
+  agent-firewall-waivers.yml # expiring scope-pinned waivers for AgentFirewall Layer 1
+  dependabot.yml            # pip (/pocs/demand-radar, /pocs, /pocs/agent-firewall, /pocs/slopguard, limit 0) + github-actions (/, limit 10)
+  workflows/                # org-standard stubs + incubation-gate.yml + idea-triage-refresh.yml + factory-dogfood-audit.yml + decision-brief.yml + demand-radar-signal.yml
   CODEOWNERS
   copilot-instructions.md   # pointer stub -> AGENTS.md
+.slopguard.yml              # SlopGuard dogfood policy (trusted_orgs)
+.workflow-lab.yml           # WorkflowLab dogfood policy (paired_refs, enterprise_owners, ignores)
 ideas/
   package-spec.json         # machine-readable 4-artifact + terminal_statuses contract
   PACKAGE.md                # human-readable package lifecycle guide
@@ -45,7 +52,10 @@ ideas/
   <slug>/                   # brainstorm.md, market-research.md, brief.md, prd.md (+ optional ost.md)
 pocs/
   requirements-ci.txt       # shared hash-pinned CI tools for additional Python POCs
+  agent-firewall/           # 4-layer prompt-injection & privilege-separation harness (composite Action + CLI)
   demand-radar/             # internal feeder-tool spike (Python, weekly signal pipeline + Pages dashboard)
+  slopguard/                # hallucinated dependency & Actions uses: gate (composite Action + CLI)
+  workflow-lab/             # offline static GitHub Actions contract verifier & blast-radius differ
 scripts/
   incubation-gate.sh        # structural, Tier-2 provenance, Tier-3 PRD, and parked/graduated gate
   idea-triage.sh            # classifies open Ideas Discussions -> "🧭 Idea Promotion Queue" (General)
@@ -84,9 +94,14 @@ bash scripts/portfolio-telemetry.sh --input <discussions.json> --ideas-dir ideas
   `decision-brief.yml`) and on `workflow_dispatch` to refresh **"🧭 Idea Promotion Queue"**
   via `scripts/idea-triage.sh --upsert-discussion` (SHA-pinned resilient checkout + single
   15s transient-network retry).
+- **`.github/workflows/factory-dogfood-audit.yml`:** shadow-mode dogfooding running
+  `pocs/agent-firewall` (`mode: audit`) on untrusted events (`pull_request`, `issues`,
+  `issue_comment`, `discussion`, `discussion_comment`) and `pocs/slopguard` PR-diff checks
+  on `pull_request` (zero required secrets).
 - **`.github/workflows/ci.yml`:** runs org-standard checks alongside `pocs/demand-radar/`
-  and auto-discovered `pocs/*/` (with `tests/`) `ruff`, `mypy`, `pytest`, and 80% coverage
-  gates.
+  and auto-discovered `pocs/*/` (with `tests/`) `ruff`, `mypy`, `pytest`, 80% coverage
+  gates, and live `workflow-lab` + `agent-firewall` Layer 1 dogfood checks (loading
+  waivers from `origin/${GITHUB_BASE_REF}` on PRs).
 - **`.github/workflows/sonarcloud.yml`:** generates `coverage.xml` across all `pocs/*/`
   with `tests/` and dynamically updates `sonar.tests` and `sonar.python.coverage.reportPaths`
   before scanning (requires `SONAR_TOKEN`; green no-op otherwise).
@@ -106,8 +121,8 @@ No application secrets are needed for local `bats`, `incubation-gate.sh`, or off
 
 - **Shell & compliance guards:** `bats tests/*.bats` validates workflow YAML syntax,
   agent-pointer conformance, org-wide `SECURITY.md` inheritance, Dependabot/CI policies,
-  `idea-triage-refresh.yml`, and all four lifecycle scripts (`incubation-gate.sh`,
-  `graduate-idea.sh`, `idea-triage.sh`, `portfolio-telemetry.sh`).
+  `idea-triage-refresh.yml`, `factory-dogfood-audit.yml`, and all four lifecycle scripts
+  (`incubation-gate.sh`, `graduate-idea.sh`, `idea-triage.sh`, `portfolio-telemetry.sh`).
 - **Python POCs (`pocs/*/`):** `ruff check`, `ruff format --check`, `mypy`, and
   `pytest --cov-fail-under=80` (using per-POC `requirements-ci.txt` or shared
   `pocs/requirements-ci.txt`, hash-pinned).
