@@ -14,26 +14,28 @@ repositories via `scripts/graduate-idea.sh` rather than growing up here.
 
 ## Tech Stack
 
-- **Python (`pocs/demand-radar/`):** stdlib-first Python (`>=3.11`) package with hash-pinned
-  CI tools (`requirements-ci.txt`), `ruff`, `mypy`, and `pytest` with an 80% coverage floor.
+- **Python (`pocs/*/`):** stdlib-first Python (`>=3.11`) POC packages with hash-pinned
+  CI tools (`pocs/demand-radar/requirements-ci.txt` for DemandRadar; shared
+  `pocs/requirements-ci.txt` or per-POC override for additional `pocs/*/` packages with
+  `tests/`), `ruff`, `mypy`, and `pytest` with an 80% coverage floor.
 - **Lifecycle scripts (`scripts/`):** pure `bash` + `jq` (plus `awk`/`grep`). Never add
-  `.py` files outside `pocs/demand-radar/` because SonarCloud scans `sonar.sources=.` while
-  importing Python coverage solely from `pocs/demand-radar/coverage.xml`.
+  `.py` files outside `pocs/<slug>/` (with a `tests/` suite) because SonarCloud scans
+  `sonar.sources=.` while dynamically importing Python coverage from `pocs/*/coverage.xml`.
 - **CI / config:** GitHub Actions workflows under `.github/workflows/` (org-standard
-  thin-caller stubs plus repo-local `incubation-gate.yml` and `demand-radar-signal.yml`);
-  Dependabot (`pip` security updates for `/pocs/demand-radar` + `github-actions` version
-  updates for `/`); SonarCloud.
+  thin-caller stubs plus repo-local `incubation-gate.yml`, `idea-triage-refresh.yml`, and
+  `demand-radar-signal.yml`); Dependabot (`pip` security updates for `/pocs/demand-radar`
+  + `github-actions` version updates for `/`); multi-POC SonarCloud coverage wiring.
 - **Docs & specs:** Markdown (`README.md`, `ROADMAP.md`, `ideas/PACKAGE.md`, `ideas/<slug>/*.md`)
   and JSON contract (`ideas/package-spec.json`).
 - **Testing:** `bats` (`tests/*.bats`) for workflow/compliance regression guards and
-  lifecycle scripts; `pytest` for `pocs/demand-radar/tests/`.
+  lifecycle scripts; `pytest` for `pocs/*/tests/`.
 
 ## Project Structure
 
 ```
 .github/
-  dependabot.yml            # pip (/pocs/demand-radar, limit 0) + github-actions (/, limit 10)
-  workflows/                # org-standard stubs + incubation-gate.yml + decision-brief.yml + demand-radar-signal.yml
+  dependabot.yml            # pip (/pocs/demand-radar, /pocs, limit 0) + github-actions (/, limit 10)
+  workflows/                # org-standard stubs + incubation-gate.yml + idea-triage-refresh.yml + decision-brief.yml + demand-radar-signal.yml
   CODEOWNERS
   copilot-instructions.md   # pointer stub -> AGENTS.md
 ideas/
@@ -42,16 +44,18 @@ ideas/
   _TEMPLATE/                # scaffold for new idea packages
   <slug>/                   # brainstorm.md, market-research.md, brief.md, prd.md (+ optional ost.md)
 pocs/
+  requirements-ci.txt       # shared hash-pinned CI tools for additional Python POCs
   demand-radar/             # internal feeder-tool spike (Python, weekly signal pipeline + Pages dashboard)
 scripts/
-  incubation-gate.sh        # structural, Tier-2 provenance, and parked/graduated gate
+  incubation-gate.sh        # structural, Tier-2 provenance, Tier-3 PRD, and parked/graduated gate
   idea-triage.sh            # classifies open Ideas Discussions -> "🧭 Idea Promotion Queue" (General)
   graduate-idea.sh          # promotes a 4/4 package to graduated + optional artifact export
+  portfolio-telemetry.sh    # stage counts, conversion rates, and age summaries (markdown/json)
 tests/
-  *.bats                    # compliance guards + script unit tests (incubation-gate, graduate-idea, idea-triage)
+  *.bats                    # compliance guards + script/workflow unit tests
 ROADMAP.md                  # milestones, active sprint, portfolio cohort gates, next horizon
 BOOTSTRAP.md                # inherited combsmith/repo-template reference notes
-sonar-project.properties    # SonarCloud project key, sources, exclusions, and Python coverage path
+sonar-project.properties    # SonarCloud project key, sources, exclusions (`pocs/*/output/**,pocs/*/tests/**`), coverage path
 ```
 
 ## Local Dev Commands
@@ -63,6 +67,7 @@ Run the repo-root `bats` and `pocs/demand-radar/` quality-check blocks documente
 bash scripts/incubation-gate.sh --all
 bash scripts/idea-triage.sh --input <discussions.json> --ideas-dir ideas
 bash scripts/graduate-idea.sh ideas/<slug> <owner/repo> [--date YYYY-MM-DD] [--export-dir <dir>]
+bash scripts/portfolio-telemetry.sh --input <discussions.json> --ideas-dir ideas --pocs-dir pocs --format markdown
 ```
 
 ## Key Workflows
@@ -75,8 +80,16 @@ bash scripts/graduate-idea.sh ideas/<slug> <owner/repo> [--date YYYY-MM-DD] [--e
   weekly (Mondays 14:43 UTC) or drafts a brief on `needs-brief` label.
 - **`.github/workflows/demand-radar-signal.yml`:** weekly DemandRadar pipeline run and
   GitHub Pages dashboard staging/deployment.
-- **`.github/workflows/ci.yml`:** runs org-standard checks alongside the DemandRadar
-  `ruff`, `mypy`, `pytest`, and 80% coverage gate.
+- **`.github/workflows/idea-triage-refresh.yml`:** runs Mondays at `14:13 UTC` (30m before
+  `decision-brief.yml`) and on `workflow_dispatch` to refresh **"🧭 Idea Promotion Queue"**
+  via `scripts/idea-triage.sh --upsert-discussion` (SHA-pinned resilient checkout + single
+  15s transient-network retry).
+- **`.github/workflows/ci.yml`:** runs org-standard checks alongside `pocs/demand-radar/`
+  and auto-discovered `pocs/*/` (with `tests/`) `ruff`, `mypy`, `pytest`, and 80% coverage
+  gates.
+- **`.github/workflows/sonarcloud.yml`:** generates `coverage.xml` across all `pocs/*/`
+  with `tests/` and dynamically updates `sonar.tests` and `sonar.python.coverage.reportPaths`
+  before scanning (requires `SONAR_TOKEN`; green no-op otherwise).
 
 ## Required Environment Variables
 
@@ -93,9 +106,11 @@ No application secrets are needed for local `bats`, `incubation-gate.sh`, or off
 
 - **Shell & compliance guards:** `bats tests/*.bats` validates workflow YAML syntax,
   agent-pointer conformance, org-wide `SECURITY.md` inheritance, Dependabot/CI policies,
-  and all three lifecycle scripts (`incubation-gate.sh`, `graduate-idea.sh`, `idea-triage.sh`).
-- **Python POC (`pocs/demand-radar/`):** `ruff check`, `ruff format --check`, `mypy`, and
-  `pytest --cov-fail-under=80` (with `requirements-ci.txt` hash-pinned).
+  `idea-triage-refresh.yml`, and all four lifecycle scripts (`incubation-gate.sh`,
+  `graduate-idea.sh`, `idea-triage.sh`, `portfolio-telemetry.sh`).
+- **Python POCs (`pocs/*/`):** `ruff check`, `ruff format --check`, `mypy`, and
+  `pytest --cov-fail-under=80` (using per-POC `requirements-ci.txt` or shared
+  `pocs/requirements-ci.txt`, hash-pinned).
 
 ## Repo-Specific Overrides
 

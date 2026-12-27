@@ -5,8 +5,26 @@ Throwaway spikes for ideas that have passed the `idea:approved` gate and need a
 decides go/no-go faster than more documents.
 
 ```
-pocs/<slug>/     # one folder per POC; match the idea's slug
+pocs/requirements-ci.txt  # shared hash-pinned CI tooling for additional Python POCs
+pocs/<slug>/              # one folder per POC; match the idea's slug
 ```
+
+## Active POCs
+
+- `pocs/demand-radar/` — internal feeder-tool spike (`#44`, PR `#121`, PR `#245`).
+
+## Multi-POC CI & SonarCloud Support
+
+`.github/workflows/ci.yml` and `.github/workflows/sonarcloud.yml` automatically discover
+every `pocs/*/` directory containing a `tests/` folder:
+
+- Install hash-pinned, wheels-only tooling from `pocs/<slug>/requirements-ci.txt` if
+  present, otherwise from the shared `pocs/requirements-ci.txt`.
+- Run `ruff check .`, `ruff format --check .`, `mypy --ignore-missing-imports .`, and
+  `pytest tests/` with an 80% coverage floor (`coverage.xml`).
+- Dynamically register each POC's `tests/` and `coverage.xml` in `sonar-project.properties`
+  during SonarCloud runs (`pocs/*/output/**` and `pocs/*/tests/**` are excluded from
+  `sonar.sources`).
 
 ## Rules
 

@@ -1,0 +1,9 @@
+# Shared top-level CI tools for additional Python POCs under pocs/*/.
+# Compile to requirements-ci.txt (fully pinned, hashed) with:
+#   pip-compile --generate-hashes --output-file=requirements-ci.txt --strip-extras requirements-ci.in
+ruff==0.16.5
+mypy==2.3.1
+pytest==9.1.1
+pytest-cov==7.1.0
+pyyaml==6.0.3
+types-pyyaml==6.0.12.20261226

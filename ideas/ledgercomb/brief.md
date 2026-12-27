@@ -1,6 +1,8 @@
 ---
 artifact: brief
-status: final
+status: graduated
+graduated_repo: combsmith/ledgercomb
+graduated_at: 2026-12-26
 ---
 
 # Decision Brief — LedgerComb

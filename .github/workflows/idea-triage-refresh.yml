@@ -1,0 +1,40 @@
+name: Idea Triage Queue Refresh
+
+on:
+  schedule:
+    # Monday 14:13 UTC — 30m before decision-brief.yml (43 14 * * 1)
+    - cron: '13 14 * * 1'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: idea-triage-refresh
+  cancel-in-progress: false
+
+jobs:
+  refresh-queue:
+    name: refresh-queue
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      discussions: write
+      pull-requests: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Refresh Idea Promotion Queue discussion
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          retry() {
+            "$@" && return 0
+            echo "::warning::'$*' failed (momentary network blip) — retrying once in 15s"
+            sleep 15
+            "$@"
+          }
+          retry bash scripts/idea-triage.sh --repo "${GITHUB_REPOSITORY}" --ideas-dir ideas --upsert-discussion
