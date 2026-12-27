@@ -422,7 +422,7 @@ def _check_workflow_hygiene(parsed: ParsedWorkflow, policy: Policy, out: list[Di
             )
         else:
             tm = job_def.get("timeout-minutes")
-            if isinstance(tm, str) and "${{" in tm:
+            if isinstance(tm, str) and _iter_expr_spans(tm):
                 pass
             elif isinstance(tm, bool) or not isinstance(tm, int) or tm <= 0 or tm > policy.max_timeout_minutes:
                 out.append(
