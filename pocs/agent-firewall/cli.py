@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 import secrets
 import sys
 from datetime import date
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 from eval_runner import run_eval
 from normalizer import (
@@ -229,7 +232,8 @@ def _cmd_scan_payload(args: argparse.Namespace) -> int:
             score=score,
             verdict=verdict,
         )
-    except Exception:
+    except Exception as exc:
+        logger.exception("Unexpected error in scan_payload")
         rec = build_quarantine_record(
             run_id=run_id,
             raw_sha256=raw_hash,
@@ -284,7 +288,8 @@ def _cmd_check_actor(args: argparse.Namespace) -> int:
             score=0,
             verdict="block",
         )
-    except Exception:
+    except Exception as exc:
+        logger.exception("Unexpected error in check_actor")
         rec = build_quarantine_record(
             run_id=run_id,
             raw_sha256=actor_hash,
