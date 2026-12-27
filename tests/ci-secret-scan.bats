@@ -52,6 +52,11 @@ GITLEAKS_TOML="${BATS_TEST_DIRNAME}/../.gitleaks.toml"
 # git, as gitleaks does, against a scratch repo shaped like a CI checkout.
 
 # Print the value of --log-opts from the `gitleaks detect` command in ci.yml.
+# Limitation: this is a line-based parse. It expects the command and a
+# double-quoted --log-opts="..." on one line; a multi-line, backslash-continued
+# or single-quoted form will not match. scanned_files then fails loudly
+# ("no --log-opts ...") rather than passing silently, so update this helper if
+# the workflow is reformatted. (No YAML tool is assumed in the test environment.)
 scan_log_opts() {
   sed -nE 's/^[[:space:]]*(run: )?gitleaks detect .*--log-opts="([^"]*)".*/\2/p' "$CI_YML"
 }
@@ -64,23 +69,25 @@ make_ci_checkout() {
   git -C "$REPO" config user.name test
   git -C "$REPO" config user.email test@example.com
   git -C "$REPO" config commit.gpgsign false
-  commit_file main-old
+  commit_file "$REPO" main-old
   git -C "$REPO" checkout -q -b pr
-  commit_file pr-first
-  commit_file pr-second
+  commit_file "$REPO" pr-first
+  commit_file "$REPO" pr-second
   git -C "$REPO" checkout -q -b unrelated main
-  commit_file unrelated
+  commit_file "$REPO" unrelated
   git -C "$REPO" update-ref refs/remotes/origin/unrelated unrelated
   git -C "$REPO" checkout -q main
-  commit_file main-new
+  commit_file "$REPO" main-new
   git -C "$REPO" checkout -q --detach
   git -C "$REPO" merge -q --no-ff -m merge pr
 }
 
+# Usage: commit_file <repo-path> <name>
 commit_file() {
-  echo "$1" > "${REPO}/$1.txt"
-  git -C "$REPO" add "$1.txt"
-  git -C "$REPO" commit -q -m "$1"
+  local repo="$1" name="$2"
+  echo "$name" > "${repo}/${name}.txt"
+  git -C "$repo" add "${name}.txt"
+  git -C "$repo" commit -q -m "$name"
 }
 
 # List the files whose patches the configured scan would read.
