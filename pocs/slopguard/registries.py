@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import http.client
 import ipaddress
@@ -211,9 +212,15 @@ class _SafeRedirect(urllib.request.HTTPRedirectHandler):
         return new_req
 
 
-def _default_transport(url: str, headers: dict[str, str], timeout: float) -> HttpResponse:
-    validate_https_url(url, resolver=None)
-    opener = urllib.request.build_opener(_PinnedHTTPSHandler(socket.getaddrinfo), _SafeRedirect(socket.getaddrinfo))
+def _default_transport(
+    url: str,
+    headers: dict[str, str],
+    timeout: float,
+    resolver: Callable[..., Any] | None = None,
+) -> HttpResponse:
+    res = resolver or socket.getaddrinfo
+    validate_https_url(url, resolver=resolver)
+    opener = urllib.request.build_opener(_PinnedHTTPSHandler(res), _SafeRedirect(res))
     req = urllib.request.Request(url, headers=headers, method="GET")
     try:
         with opener.open(req, timeout=timeout) as r:
@@ -354,7 +361,7 @@ class RegistryClient:
         resolver: Callable[..., Any] | None = None,
     ) -> None:
         self._tr, self._to, self._retries, self._bo = (
-            transport or _default_transport,
+            transport or functools.partial(_default_transport, resolver=resolver),
             timeout,
             max_retries,
             backoff_base,

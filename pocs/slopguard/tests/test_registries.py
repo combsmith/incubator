@@ -331,3 +331,20 @@ def test_transient_dns_retries_and_pinned_https_connection() -> None:
 @pytest.mark.skipif(os.environ.get("SLOPGUARD_LIVE_SMOKE") != "1", reason="opt-in live smoke")
 def test_live_smoke_pypi_known_package() -> None:
     assert RegistryClient(timeout=5.0, max_retries=0).check_pypi("requests").exists is True
+
+
+def test_default_transport_uses_client_resolver() -> None:
+    """A RegistryClient(resolver=custom) must validate/pin with `custom`, not system DNS."""
+    from unittest.mock import patch
+
+    seen: list[str] = []
+
+    def custom(host: str, port: int, *a: object, **k: object) -> list[tuple[object, ...]]:
+        seen.append(host)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port))]
+
+    client = RegistryClient(resolver=custom, max_retries=0)
+    with patch("registries.socket.getaddrinfo", side_effect=AssertionError("system DNS used")):
+        with pytest.raises(SSRFError):
+            client._tr("https://custom-only.example.test/x", {}, 1.0)
+    assert seen == ["custom-only.example.test"]
