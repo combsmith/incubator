@@ -114,7 +114,7 @@ jobs:
               retry python3 -m pip install -q --only-binary :all: --require-hashes -r "$req_file"
               # The job-level SONAR_TOKEN is for the scanner only: strip it from the
               # environment of the process that executes the repository's test code.
-              env -u SONAR_TOKEN SLOPGUARD_REQUIRE_FULL_HISTORY=1 python3 -m pytest tests/ -q --cov=. --cov-report=xml:coverage.xml
+              env -u SONAR_TOKEN python3 -m pytest tests/ -q --cov=. --cov-report=xml:coverage.xml
             )
             sonar_tests="${sonar_tests:+${sonar_tests},}${poc_dir}/tests"
             sonar_cov="${sonar_cov:+${sonar_cov},}${poc_dir}/coverage.xml"

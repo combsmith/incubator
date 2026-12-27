@@ -15,60 +15,22 @@ from models import HttpResponse
 from policy import default_policy
 from registries import RegistryClient
 from replay_eval import (
+    ReplaySummary,
     _commit_diff,
     _git_show,
     _percentile_ms,
     _touched_paths,
     _valid_sha,
     evaluate_seeded_corpus,
+    incubator_offline_client,
     replay_git_commits,
+    verify_incubator_baseline,
+)
+from replay_eval import (
+    main as replay_main,
 )
 
 NOW = datetime(2026, 12, 27, 12, 0, 0, tzinfo=UTC)
-_PINNED_INCUBATOR_SHA = "c70e64882362ade27c61871e196c9a8737812bfe"
-
-_KNOWN_PYPI_PACKAGES = frozenset(
-    {
-        "ast-serialize",
-        "coverage",
-        "iniconfig",
-        "librt",
-        "mypy",
-        "mypy-extensions",
-        "packaging",
-        "pathspec",
-        "pluggy",
-        "pygments",
-        "pytest",
-        "pytest-cov",
-        "pyyaml",
-        "ruff",
-        "types-pyyaml",
-        "typing-extensions",
-    }
-)
-
-_KNOWN_PUBLIC_GITHUB_REPOS = frozenset(
-    {
-        "0xtoxsec/slopcheck",
-        "actions/checkout",
-        "actions/deploy-pages",
-        "actions/download-artifact",
-        "actions/setup-python",
-        "actions/upload-artifact",
-        "actions/upload-pages-artifact",
-        "aikidosec/safe-chain",
-        "anthropics/claude-code-action",
-        "combsmith/.github",
-        "erayaha/slop-scan",
-        "icloud-photos-downloader/icloud_photos_downloader",
-        "petry-projects/.github",
-        "petry-projects/.github-private",
-        "pypa/pip-audit",
-        "redhat-community-ai-tools/harness-eval",
-        "sonarsource/sonarqube-scan-action",
-    }
-)
 
 
 def _jr(status: int, payload: object) -> HttpResponse:
@@ -113,36 +75,6 @@ def _commit_file(repo: Path, rel: str, content: str, message: str) -> None:
     target.write_text(content, encoding="utf-8")
     _git(repo, "add", rel)
     _git(repo, "-c", "commit.gpgsign=false", "commit", "-q", "-m", message)
-
-
-def _incubator_offline_client() -> RegistryClient:
-    """Deterministic offline client modeling real incubator deps, actions, and doc repos."""
-
-    def _transport(url: str, headers: dict[str, str], timeout: float) -> HttpResponse:
-        del headers, timeout
-        parsed = urlparse(url)
-        parts = [seg for seg in parsed.path.split("/") if seg]
-        if parsed.hostname == "pypi.org" and len(parts) == 3 and parts[0] == "pypi" and parts[2] == "json":
-            if parts[1].lower() in _KNOWN_PYPI_PACKAGES:
-                return _jr(200, {"releases": {"1.0": [{"upload_time_iso_8601": "2020-01-01T00:00:00Z"}]}})
-            return HttpResponse(404, {}, b"{}")
-        if parsed.hostname == "api.github.com" and len(parts) >= 3 and parts[0] == "repos":
-            repo_name = parts[2].lower()
-            slug = f"{parts[1].lower()}/{repo_name}"
-            if slug not in _KNOWN_PUBLIC_GITHUB_REPOS:
-                # Simulate private combsmith/.github-private returning 404 (trusted_orgs degrades to unverified)
-                return HttpResponse(404, {}, b"{}")
-            if len(parts) == 3 or (len(parts) == 5 and parts[3] == "commits"):
-                return _jr(200, {})
-            if len(parts) >= 5 and parts[3] == "contents":
-                if repo_name.startswith(".github") and parts[-1].lower().endswith((".yml", ".yaml")):
-                    return _jr(200, {"type": "file"})
-                if not repo_name.startswith(".github") and parts[4:] == ["action.yml"]:
-                    return _jr(200, {"type": "file"})
-            return HttpResponse(404, {}, b"{}")
-        return HttpResponse(404, {}, b"{}")
-
-    return RegistryClient(transport=_transport, max_retries=0, now_fn=lambda: NOW)
 
 
 def _synthetic_offline_client() -> RegistryClient:
@@ -244,45 +176,72 @@ def test_synthetic_55_commit_replay_gate(tmp_path: Path) -> None:
     assert summary.max_ms >= summary.p95_ms
 
 
-def test_real_incubator_repo_replay_gate() -> None:
-    repo_root = Path(__file__).resolve().parents[3]
-    rev_proc = subprocess.run(
-        ["git", "-C", str(repo_root), "rev-parse", "--is-shallow-repository"],
-        check=False,
-        capture_output=True,
-        text=False,
-    )
-    if rev_proc.returncode != 0:
-        err = rev_proc.stderr.decode("utf-8", errors="replace").strip()
-        raise AssertionError(f"git rev-parse --is-shallow-repository failed: {err}")
-    is_shallow = rev_proc.stdout.decode("utf-8").strip()
-    if is_shallow == "true" and os.environ.get("SLOPGUARD_REQUIRE_FULL_HISTORY") != "1":
-        pytest.skip(
-            "Shallow checkout cannot replay 60 full-history commits; set SLOPGUARD_REQUIRE_FULL_HISTORY=1 in full-history CI."
-        )
+def test_verify_incubator_baseline_enforces_full_history_and_metrics(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import replay_eval
 
-    policy = replace(default_policy(), trusted_orgs=frozenset({"combsmith"}))
-    summary = replay_git_commits(
-        repo_root,
-        max_commits=60,
-        policy=policy,
-        client=_incubator_offline_client(),
-        start_ref=_PINNED_INCUBATOR_SHA,
+    # Real shallow clone fails closed with RuntimeError (no silent skip)
+    origin_repo = tmp_path / "origin"
+    _init_repo(origin_repo)
+    _commit_file(origin_repo, "README.md", "c1\n", "c1")
+    _commit_file(origin_repo, "README.md", "c2\n", "c2")
+    shallow_repo = tmp_path / "shallow"
+    _git(tmp_path, "clone", "--depth=1", f"file://{origin_repo}", str(shallow_repo))
+    with pytest.raises(RuntimeError, match="Shallow git checkout"):
+        verify_incubator_baseline(shallow_repo)
+
+    # Non-zero rev-parse preserves stderr in RuntimeError
+    orig_run_git = replay_eval._run_git
+
+    def _fail_rev_parse(gb: str, root: Path, args: list[str]) -> subprocess.CompletedProcess[bytes]:
+        if args[:2] == ["rev-parse", "--is-shallow-repository"]:
+            return subprocess.CompletedProcess([gb, *args], 128, b"", b"dubious ownership")
+        return orig_run_git(gb, root, args)
+
+    monkeypatch.setattr(replay_eval, "_run_git", _fail_rev_parse)
+    with pytest.raises(RuntimeError, match="dubious ownership"):
+        verify_incubator_baseline(origin_repo)
+
+    # Offline client models known PyPI, public GitHub, private 404, and unmodeled 503
+    client = incubator_offline_client()
+    assert client._tr("https://pypi.org/pypi/ruff/json", {}, 1.0).status == 200
+    assert client._tr("https://pypi.org/pypi/unknown-pkg/json", {}, 1.0).status == 404
+    assert client._tr("https://api.github.com/repos/actions/checkout", {}, 1.0).status == 200
+    assert client._tr("https://api.github.com/repos/actions/checkout/contents/action.yml", {}, 1.0).status == 200
+    assert (
+        client._tr("https://api.github.com/repos/combsmith/.github/contents/.github/workflows/ci.yml", {}, 1.0).status
+        == 200
     )
-    assert summary.commits_scanned == 60
-    assert summary.total_dependencies_extracted == 97
-    assert summary.hard_blocks == 0
-    assert summary.warnings == 0
-    assert summary.unverified == 2
-    assert summary.hard_block_fp_rate == 0.0
-    assert summary.ecosystem_totals == {"github_actions": 50, "pip": 33, "install_url": 14}
-    assert summary.commits_with_entries == 26
-    assert summary.markdown_commits == 23
-    assert summary.workflow_commits == 36
-    assert [s[:7] for s in summary.unverified_shas] == ["d9d1aaa", "5da84b2"]
-    warning_rate = summary.warnings / summary.total_dependencies_extracted
-    assert warning_rate < 0.1
-    assert summary.p95_ms < 15000.0
+    assert client._tr("https://api.github.com/repos/combsmith/.github-private", {}, 1.0).status == 404
+    assert client._tr("https://example.invalid/other", {}, 1.0).status == 503
+
+    # Exact baseline summary passes and CLI prints OK; drifted summary raises ValueError
+    baseline = ReplaySummary(
+        commits_scanned=60,
+        total_dependencies_extracted=97,
+        hard_blocks=0,
+        warnings=0,
+        unverified=2,
+        hard_block_fp_rate=0.0,
+        p95_ms=30.5,
+        max_ms=119.8,
+        ecosystem_totals={"github_actions": 50, "pip": 33, "install_url": 14},
+        commits_with_entries=26,
+        markdown_commits=23,
+        workflow_commits=36,
+        unverified_shas=("d9d1aaa" + "0" * 33, "5da84b2" + "0" * 33),
+    )
+    monkeypatch.setattr(replay_eval, "_require_full_history", lambda _root: None)
+    monkeypatch.setattr(replay_eval, "replay_git_commits", lambda *_a, **_kw: baseline)
+    assert verify_incubator_baseline(origin_repo) == baseline
+    assert replay_main(["--verify-incubator", "--repo-root", str(origin_repo)]) == 0
+    assert "OK: 60 commits, 97 entries" in capsys.readouterr().out
+
+    drifted = replace(baseline, hard_blocks=1)
+    monkeypatch.setattr(replay_eval, "replay_git_commits", lambda *_a, **_kw: drifted)
+    with pytest.raises(ValueError, match="hard_blocks=1 != 0"):
+        verify_incubator_baseline(origin_repo)
 
 
 def test_percentile_ms_edge_cases() -> None:

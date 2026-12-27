@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import math
 import re
@@ -9,9 +10,11 @@ import shutil
 import subprocess
 import time
 from collections import Counter
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import urlparse
 
 from analyzer import analyze
 from diff_parser import extract_from_diff
@@ -418,3 +421,156 @@ def evaluate_seeded_corpus(client: RegistryClient | None = None) -> CorpusSummar
         unverified_count=report.unverified_count,
         elapsed_ms=elapsed_ms,
     )
+
+
+PINNED_INCUBATOR_SHA = "c70e64882362ade27c61871e196c9a8737812bfe"
+
+_KNOWN_PYPI_PACKAGES = frozenset(
+    {
+        "ast-serialize",
+        "coverage",
+        "iniconfig",
+        "librt",
+        "mypy",
+        "mypy-extensions",
+        "packaging",
+        "pathspec",
+        "pluggy",
+        "pygments",
+        "pytest",
+        "pytest-cov",
+        "pyyaml",
+        "ruff",
+        "types-pyyaml",
+        "typing-extensions",
+    }
+)
+
+_KNOWN_PUBLIC_GITHUB_REPOS = frozenset(
+    {
+        "0xtoxsec/slopcheck",
+        "actions/checkout",
+        "actions/deploy-pages",
+        "actions/download-artifact",
+        "actions/setup-python",
+        "actions/upload-artifact",
+        "actions/upload-pages-artifact",
+        "aikidosec/safe-chain",
+        "anthropics/claude-code-action",
+        "combsmith/.github",
+        "erayaha/slop-scan",
+        "icloud-photos-downloader/icloud_photos_downloader",
+        "petry-projects/.github",
+        "petry-projects/.github-private",
+        "pypa/pip-audit",
+        "redhat-community-ai-tools/harness-eval",
+        "sonarsource/sonarqube-scan-action",
+    }
+)
+
+_EXPECTED_ECOSYSTEMS = {"github_actions": 50, "pip": 33, "install_url": 14}
+_EXPECTED_UNVERIFIED_PREFIXES = ["d9d1aaa", "5da84b2"]
+
+
+def _github_repo_response(parts: list[str]) -> HttpResponse:
+    repo_name = parts[2].lower()
+    slug = f"{parts[1].lower()}/{repo_name}"
+    if slug not in _KNOWN_PUBLIC_GITHUB_REPOS:
+        return HttpResponse(404, {}, b"{}")
+    if len(parts) == 3 or (len(parts) == 5 and parts[3] == "commits"):
+        return _json_response(200, {})
+    if len(parts) >= 5 and parts[3] == "contents":
+        if repo_name.startswith(".github") and parts[-1].lower().endswith((".yml", ".yaml")):
+            return _json_response(200, {"type": "file"})
+        if not repo_name.startswith(".github") and parts[4:] == ["action.yml"]:
+            return _json_response(200, {"type": "file"})
+    return HttpResponse(404, {}, b"{}")
+
+
+def incubator_offline_client() -> RegistryClient:
+    """Deterministic offline client modeling real incubator deps, actions, and doc repos."""
+
+    def _transport(url: str, headers: dict[str, str], timeout: float) -> HttpResponse:
+        del headers, timeout
+        parsed = urlparse(url)
+        parts = [seg for seg in parsed.path.split("/") if seg]
+        if parsed.hostname == "pypi.org" and len(parts) == 3 and parts[0] == "pypi" and parts[2] == "json":
+            if parts[1].lower() in _KNOWN_PYPI_PACKAGES:
+                return _json_response(200, {"releases": {"1.0": [{"upload_time_iso_8601": _SIBLING_TS}]}})
+            return HttpResponse(404, {}, b"{}")
+        if parsed.hostname == "api.github.com" and len(parts) >= 3 and parts[0] == "repos":
+            return _github_repo_response(parts)
+        return HttpResponse(503, {}, b"")
+
+    return RegistryClient(transport=_transport, max_retries=0, now_fn=lambda: _CORPUS_NOW)
+
+
+def _require_full_history(repo_root: Path) -> None:
+    git_bin = shutil.which("git")
+    if git_bin is None:
+        raise RuntimeError("git not found on PATH")
+    proc = _run_git(git_bin, repo_root.resolve(), ["rev-parse", "--is-shallow-repository"])
+    if proc.returncode != 0:
+        err = proc.stderr.decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"git rev-parse --is-shallow-repository failed: {err}")
+    if proc.stdout.decode("utf-8").strip() == "true":
+        raise RuntimeError("Shallow git checkout cannot verify the 60-commit incubator baseline.")
+
+
+def _check_baseline_summary(summary: ReplaySummary) -> None:
+    checks = [
+        (summary.commits_scanned == 60, f"commits_scanned={summary.commits_scanned} != 60"),
+        (summary.total_dependencies_extracted == 97, f"total_deps={summary.total_dependencies_extracted} != 97"),
+        (summary.hard_blocks == 0, f"hard_blocks={summary.hard_blocks} != 0"),
+        (summary.warnings == 0, f"warnings={summary.warnings} != 0"),
+        (summary.unverified == 2, f"unverified={summary.unverified} != 2"),
+        (summary.hard_block_fp_rate == 0.0, f"hard_block_fp_rate={summary.hard_block_fp_rate} != 0.0"),
+        (summary.ecosystem_totals == _EXPECTED_ECOSYSTEMS, f"ecosystem_totals={summary.ecosystem_totals}"),
+        (summary.commits_with_entries == 26, f"commits_with_entries={summary.commits_with_entries} != 26"),
+        (summary.markdown_commits == 23, f"markdown_commits={summary.markdown_commits} != 23"),
+        (summary.workflow_commits == 36, f"workflow_commits={summary.workflow_commits} != 36"),
+        (
+            [s[:7] for s in summary.unverified_shas] == _EXPECTED_UNVERIFIED_PREFIXES,
+            f"unverified_shas={[s[:7] for s in summary.unverified_shas]}",
+        ),
+        (summary.p95_ms < 15000.0, f"p95_ms={summary.p95_ms} >= 15000"),
+    ]
+    failures = [msg for ok, msg in checks if not ok]
+    if failures:
+        raise ValueError("Incubator baseline mismatch: " + "; ".join(failures))
+
+
+def verify_incubator_baseline(repo_root: Path, client: RegistryClient | None = None) -> ReplaySummary:
+    """Replay the pinned 60-commit incubator baseline and fail closed on shallow clones or drift."""
+    _require_full_history(repo_root)
+    policy = replace(default_policy(), trusted_orgs=frozenset({"combsmith"}))
+    active_client = client if client is not None else incubator_offline_client()
+    summary = replay_git_commits(
+        repo_root,
+        max_commits=60,
+        policy=policy,
+        client=active_client,
+        start_ref=PINNED_INCUBATOR_SHA,
+    )
+    _check_baseline_summary(summary)
+    return summary
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="SlopGuard offline replay and baseline verifier.")
+    parser.add_argument("--verify-incubator", action="store_true", help="Verify pinned 60-commit incubator baseline.")
+    parser.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parents[2])
+    args = parser.parse_args(argv)
+    if not args.verify_incubator:
+        parser.error("Specify --verify-incubator")
+    summary = verify_incubator_baseline(args.repo_root)
+    print(
+        f"OK: {summary.commits_scanned} commits, {summary.total_dependencies_extracted} entries, "
+        f"hard_blocks={summary.hard_blocks}, warnings={summary.warnings}, unverified={summary.unverified}, "
+        f"p95_ms={summary.p95_ms:.2f}"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
