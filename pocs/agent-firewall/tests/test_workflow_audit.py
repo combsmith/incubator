@@ -1912,3 +1912,69 @@ def test_mixed_job_agent_before_firewall_flagged_unless_upstream_gated(tmp_path:
     mixed_bad = f"  mixed_bad:\n{head}{agent}{fw_step}"
     flagged = _flagged(tmp_path, _GATE_JOB.format(name="gate", out=ok) + mixed_ok + mixed_bad)
     assert flagged["missing-decision-gate"] == {"mixed_bad"}
+
+
+def test_model_behind_gate_reading_raw_event_in_job_env_or_reusable_flagged(tmp_path: Path) -> None:
+    gate = _GATE_JOB.format(name="gate", out="${{ steps.fw.outputs.decision }}")
+    job_env_model = (
+        "  model_env:\n"
+        "    needs: gate\n"
+        "    if: needs.gate.outputs.decision == 'invoke_sanitized'\n"
+        "    permissions:\n"
+        "      contents: read\n"
+        "    env:\n"
+        "      PROMPT: ${{ github.event.issue.body }}\n"
+        "    steps:\n"
+        '      - run: claude -p "$PROMPT"\n'
+    )
+    reusable_with = (
+        "  model_with:\n"
+        "    needs: gate\n"
+        "    if: needs.gate.outputs.decision == 'invoke_sanitized'\n"
+        "    uses: anthropics/claude-code-action/.github/workflows/agent.yml@def\n"
+        "    with:\n"
+        "      prompt: ${{ github.event.issue.body }}\n"
+    )
+    reusable_secrets = (
+        "  model_secrets:\n"
+        "    needs: gate\n"
+        "    if: needs.gate.outputs.decision == 'invoke_sanitized'\n"
+        "    uses: anthropics/claude-code-action/.github/workflows/agent.yml@def\n"
+        "    secrets:\n"
+        "      raw_payload: ${{ github.event.comment.body }}\n"
+    )
+    assert _flagged(tmp_path, gate + job_env_model + reusable_with + reusable_secrets)["missing-decision-gate"] == {
+        "model_env",
+        "model_with",
+        "model_secrets",
+    }
+
+
+def test_model_behind_gate_reading_raw_event_in_workflow_env_flagged(tmp_path: Path) -> None:
+    body = (
+        "on: pull_request\n"
+        "env:\n"
+        "  RAW_BODY: ${{ github.event.issue.body }}\n"
+        "jobs:\n" + _GATE_JOB.format(name="gate", out="${{ steps.fw.outputs.decision }}") + _model("model", "gate")
+    )
+    _write(tmp_path, "wf_env.yml", body)
+    res = audit_workflows(tmp_path / "workflows", today=date(2026, 12, 27))
+    assert res.errors == []
+    assert {f.job for f in res.findings if f.rule == "missing-decision-gate"} == {"model"}
+
+
+def test_standalone_shadow_audit_without_agent_jobs_not_flagged(tmp_path: Path) -> None:
+    body = """on: pull_request
+jobs:
+  agent-firewall-audit:
+    permissions:
+      contents: read
+    steps:
+      - uses: ./pocs/agent-firewall
+        with:
+          mode: audit
+"""
+    _write(tmp_path, "shadow.yml", body)
+    res = audit_workflows(tmp_path / "workflows", today=date(2026, 12, 27))
+    assert res.errors == []
+    assert res.findings == []
