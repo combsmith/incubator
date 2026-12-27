@@ -1509,11 +1509,17 @@ def _parse_and_check_decision(tokens: list[str], fw_id: str, scope: str = "steps
 def _if_gates_decision(cond: Any, fw_id: str, scope: str = "steps") -> bool:
     if not isinstance(cond, str):
         return False
-    expr = cond.strip()
-    if "${{" in expr or "}}" in expr:
-        if not (expr.startswith("${{") and expr.endswith("}}")):
+    if "${{" in cond or "}}" in cond:
+        # GitHub Actions turns any field with characters outside a single ${{ ... }}
+        # (including trailing '\n' from YAML block scalars `|`/`>` or outer spaces)
+        # into a non-empty format string, which evaluates as truthy.
+        if not (cond.startswith("${{") and cond.endswith("}}")):
             return False
-        expr = expr[3:-2].strip()
+        expr = cond[3:-2].strip()
+        if "${{" in expr or "}}" in expr:
+            return False
+    else:
+        expr = cond.strip()
     if not expr:
         return False
     tokens = _tokenize_gha_expr(expr)
@@ -1637,10 +1643,12 @@ def _gate_publishes_firewall_decision(job: dict[str, Any], vetted_validators: tu
     raw_decision = _as_dict(job.get("outputs")).get("decision")
     if not isinstance(raw_decision, str):
         return False
-    value = raw_decision.strip()
-    if not (value.startswith("${{") and value.endswith("}}")):
+    if not (raw_decision.startswith("${{") and raw_decision.endswith("}}")):
         return False
-    tokens = _tokenize_gha_expr(value[3:-2].strip())
+    inner = raw_decision[3:-2].strip()
+    if "${{" in inner or "}}" in inner:
+        return False
+    tokens = _tokenize_gha_expr(inner)
     if not tokens:
         return False
     for step in job.get("steps") or []:
@@ -1713,7 +1721,11 @@ def _if_mentions_need(if_expr: Any, job_id: str) -> bool:
         return False
     low = if_expr.lower()
     jid = job_id.lower()
-    return f"needs.{jid}" in low or f"needs['{jid}']" in low or f'needs["{jid}"]' in low
+    return (
+        f"needs.{jid}.outputs.decision" in low
+        or f"needs['{jid}'].outputs.decision" in low
+        or f'needs["{jid}"].outputs.decision' in low
+    )
 
 
 def _upstream_mixed_gates(

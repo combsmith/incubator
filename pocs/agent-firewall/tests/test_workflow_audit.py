@@ -2226,6 +2226,63 @@ def test_mixed_source_downstream_gate_raw_event_and_two_stage_inline(tmp_path: P
     assert "missing-decision-gate" not in _flagged(tmp_path, two_stage)
 
 
+def test_fenced_block_scalar_and_whitespace_padded_conditions_flagged(tmp_path: Path) -> None:
+    def _inline(name: str, if_yaml: str) -> str:
+        return (
+            f"  {name}:\n"
+            "    permissions:\n"
+            "      contents: read\n"
+            "    steps:\n"
+            "      - id: fw\n"
+            "        uses: ./pocs/agent-firewall\n"
+            "        with:\n"
+            "          command: scan-payload\n"
+            "      - uses: anthropics/claude-code-action@def\n"
+            f"{if_yaml}"
+            "        with:\n"
+            '          claude_args: --allowedTools "Read"\n'
+        )
+
+    expr = "steps.fw.outputs.decision == 'invoke_sanitized'"
+    body = (
+        _inline("bad_literal", f"        if: |\n          ${{{{ {expr} }}}}\n")
+        + _inline("bad_folded", f"        if: >\n          ${{{{ {expr} }}}}\n")
+        + _inline("bad_padded", f'        if: " ${{{{ {expr} }}}} "\n')
+        + _inline("bad_multi", f"        if: \"${{{{ {expr} }}}} ${{{{ '' }}}}\"\n")
+        + _inline("ok_unwrapped_block", f"        if: |\n          {expr}\n")
+        + _inline("ok_exact_single", f'        if: "${{{{ {expr} }}}}"\n')
+        + "  gate_block:\n"
+        + "    permissions:\n"
+        + "      contents: read\n"
+        + "    outputs:\n"
+        + "      decision: |\n"
+        + "        ${{ steps.fw.outputs.decision }}\n"
+        + "    steps:\n"
+        + "      - id: fw\n"
+        + "        uses: ./pocs/agent-firewall\n"
+        + "        with:\n"
+        + "          command: scan-payload\n"
+        + "  model_block_if:\n"
+        + "    needs: gate_block\n"
+        + "    if: |\n"
+        + "      ${{ needs.gate_block.outputs.decision == 'invoke_sanitized' }}\n"
+        + "    permissions:\n"
+        + "      contents: read\n"
+        + "    steps:\n"
+        + "      - uses: anthropics/claude-code-action@def\n"
+        + "        with:\n"
+        + '          claude_args: --allowedTools "Read"\n'
+    )
+    assert _flagged(tmp_path, body)["missing-decision-gate"] == {
+        "bad_literal",
+        "bad_folded",
+        "bad_padded",
+        "bad_multi",
+        "gate_block",
+        "model_block_if",
+    }
+
+
 def test_cli_model_reading_github_event_path_flagged(tmp_path: Path) -> None:
     gate = _GATE_JOB.format(name="gate", out="${{ steps.fw.outputs.decision }}")
     model_ev = (

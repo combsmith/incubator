@@ -61,19 +61,19 @@ Pure-bash dispatcher `initiative-driver.yml` is excluded from the 7-agent count 
 
 ## Phase 0 Central-Reusable Overlap Matrix (`combsmith/.github` & `combsmith/.github-private`)
 
-Read-only structural audit performed `2026-12-27` across all 7 central reusables (high-level Layer 1–3 overlap only; no private workflow code or secret values included):
+Read-only structural audit performed `2026-12-27` across all 7 central reusables (high-level Layer 1–4 feature overlap only; follow-on hardening tracked in private issue [`combsmith/.github-private#3029`](https://github.com/combsmith/.github-private/issues/3029)):
 
-| Reusable Workflow | Repo | Layer 1 Overlap (Split-Trust / Hygiene) | Layer 2 Overlap (Normalize / Nonce / Scan) | Layer 3 Overlap (Permission API / Bot Allowlist) | Layer 4 Overlap | Key Gaps Observed |
-|-------------------|------|------------------------------------------|-------------------------------------------|--------------------------------------------------|-----------------|-------------------|
-| `agent-shield-reusable.yml` | `.github` | None (runs `ecc-agentshield` static config rules + `CLAUDE.md`/`AGENTS.md`/`SKILL.md` checks; no workflow split-trust/cache/decision-gate audit) | None | None | None | Complementary static agent-config scanner; does not replace L1–L3 |
-| `feature-ideation-reusable.yml` | `.github` | Partial (`needs:` split across `gather-signals` -> `analyze` -> `publish`, `persist-credentials: false`, explicit `allowedTools`) | None | Partial (single `allowed_bots` entry; no collaborator API check inside reusable) | None | `analyze` allows unrestricted `Bash`/`WebFetch`; `publish` lacks deterministic validator before write |
-| `persona-mention-reusable.yml` | `.github` | Partial (read-only token scopes, `persist-credentials: false`, `env:` passing) | None | Partial (`author_association` + hardcoded bot exclusion; no collaborator permission API) | None | Relies on `author_association` (disallowed by FR-8) and forwards privileged secrets |
-| `pr-review-mention-reusable.yml` | `.github` | Partial (`persist-credentials: false`, `env:` passing) | None | Partial (uses `collaborators/{login}/permission` + `author_association`; no bot allowlist) | None | `pull-requests: write` + privileged secrets; `unsafe-run-interpolation` in inline lookup |
-| `pr-auto-review-reusable.yml` | `.github` | Partial (read-only scopes, `persist-credentials: false`, `env:` passing) | None | None (no collaborator API or bot allowlist) | None | Privileged PAT secret; `unsafe-run-interpolation` in event dispatch branch |
-| `dev-lead-reusable.yml` | `.github-private` | Partial (uses `needs:` + artifact handoff + one `persist-credentials: false`) | None | None (no collaborator API or bot allowlist) | None | Broad write scopes + privileged secrets on dispatch; missing `persist-credentials: false` / tool allowlist / pre-push validator |
-| `decision-brief-reusable.yml` | `.github-private` | Minimal (`permissions: {}` default, single job) | None | Partial (uses `collaborators/{login}/permission` + `author_association`; no bot allowlist) | None | Privileged secrets on dispatch; no `persist-credentials: false` or L2 payload scanning |
+| Reusable Workflow | Repo | Layer 1 Overlap (Split-Trust / Hygiene) | Layer 2 Overlap (Normalize / Nonce / Scan) | Layer 3 Overlap (Permission API / Bot Allowlist) | Layer 4 Overlap | Integration Role / Follow-On Scope |
+|-------------------|------|------------------------------------------|-------------------------------------------|--------------------------------------------------|-----------------|------------------------------------|
+| `agent-shield-reusable.yml` | `.github` | Static agent-config rules only (no workflow-graph audit) | None | None | None | Complementary static agent-config scanner; no L1–L3 replacement |
+| `feature-ideation-reusable.yml` | `.github` | Partial (multi-job `needs:` split, `persist-credentials: false`, tool allowlist) | None | Partial (single bot allowlist entry) | None | Phase 1 reusable integration candidate (`combsmith/.github-private#3029`) |
+| `persona-mention-reusable.yml` | `.github` | Partial (read-only scopes, `persist-credentials: false`, `env:` passing) | None | Partial (basic actor gating) | None | Phase 1 L2/L3 adoption candidate (`combsmith/.github-private#3029`) |
+| `pr-review-mention-reusable.yml` | `.github` | Partial (`persist-credentials: false`, `env:` passing) | None | Partial (uses collaborator permission API) | None | Phase 1 L1–L3 hardening candidate (`combsmith/.github-private#3029`) |
+| `pr-auto-review-reusable.yml` | `.github` | Partial (read-only scopes, `persist-credentials: false`, `env:` passing) | None | None | None | Phase 1 L1–L3 hardening candidate (`combsmith/.github-private#3029`) |
+| `dev-lead-reusable.yml` | `.github-private` | Partial (uses `needs:` + artifact handoff) | None | None | None | Phase 1 split-trust / waiver-scope review (`combsmith/.github-private#3029`) |
+| `decision-brief-reusable.yml` | `.github-private` | Minimal (`permissions: {}` default, single job) | None | Partial (uses collaborator permission API) | None | Phase 1 L1–L3 adoption candidate (`combsmith/.github-private#3029`) |
 
-**Takeaway:** None of the 7 central reusables implements Layer 2 payload normalization/nonce-wrapping/scanning, Layer 4 classification, or Layer 1 workflow-graph privilege-separation auditing. AgentFirewall complements `agent-shield-reusable.yml` rather than duplicating it.
+**Takeaway:** None of the 7 central reusables implements Layer 2 payload normalization/nonce-wrapping/scanning, Layer 4 classification, or Layer 1 workflow-graph privilege-separation auditing. AgentFirewall complements `agent-shield-reusable.yml` rather than duplicating it. All Phase 1 central-reusable follow-on work is tracked privately in [`combsmith/.github-private#3029`](https://github.com/combsmith/.github-private/issues/3029).
 
 ## Phase 0 Historical Replay Summary (`mode: audit`, `n = 1,675` Real Items)
 
