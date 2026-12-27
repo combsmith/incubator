@@ -65,7 +65,7 @@ Detail in [`market-research.md`](./market-research.md). Takeaway:
   records.
 - **DemandRadar's differentiation is structural, not feature-level:** a repeatable
   multi-source pipeline, structured output, and *finding* the idea rather than validating one
-  you already had. "Continuous" is now mostly wired: the weekly `weekly` schedule persists
+  you already had. "Continuous" is now mostly wired: the scheduled `weekly` preset persists
   run state via the `demand-radar-state` artifact, re-runs community enrichment on each
   rotated slice, and performs a bounded `recheck_by`-ordered supply/resentment recheck
   (`--recheck-max`, default 20) in `pipeline.py` (PR #245); the standalone `refresh` preset
@@ -79,7 +79,7 @@ Detail in [`market-research.md`](./market-research.md). Takeaway:
 Mapped onto [`ost.md`](./ost.md):
 
 - **Desired outcome (metric):** DemandRadar-sourced Ideas Discussions that reach a decision
-  brief, per quarter. **Current value: 0** — in the ~9 days since the spike merged
+  brief, per quarter. **Current value: 0** — since the spike merged
   (2026-10-10), no record it produced has been promoted into an Ideas Discussion.
 - **Opportunity addressed:** "I cannot tell a real gap from a vibe, and I cannot tell a
   beatable incumbent from a well-rated one."
@@ -181,7 +181,7 @@ point the question becomes whether to move the tool out of `pocs/` (a "disposabl
 should not carry a long-lived cron) into a tooling repo, and whether external users exist.
 
 **Lifecycle note:** This brief recommends approval as an internal feeder tool, not as a
-path to product-repo graduation. `ideas/PACKAGE.md` (amended in this commit) now supports
+path to product-repo graduation. `ideas/PACKAGE.md` now supports
 internal-tooling approvals whose briefs explicitly scope what "approved" authorises and may
 defer product-repo graduation to a downstream trigger. Approval here authorises the
 feeder-tool hardening and handoff work scoped in the PRD, and continues in `pocs/demand-radar/`;

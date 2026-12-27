@@ -56,11 +56,12 @@ def resolve_dest(ideas_dir, slug_value):
     """Validate slug, verify containment under ideas_dir, and refuse existing directories."""
     clean = validate_slug(slug_value)
     real_ideas = os.path.realpath(ideas_dir)
-    dest = os.path.realpath(os.path.join(real_ideas, clean))
+    candidate = os.path.join(real_ideas, clean)
+    dest = os.path.realpath(candidate)
     if os.path.commonpath([real_ideas, dest]) != real_ideas or dest == real_ideas:
         raise StageError(f"Refusing path outside ideas directory: {dest}")
-    if os.path.exists(dest):
-        raise StageError(f"Refusing to overwrite existing idea package: {dest}")
+    if os.path.lexists(candidate) or os.path.lexists(dest):
+        raise StageError(f"Refusing to overwrite existing idea package: {candidate}")
     return dest
 
 
@@ -128,11 +129,14 @@ def _render_market_research(entry, today, deep_dive_text, deep_dive_ref):
     lines += ["## How it's solved today", ""]
     if entry["kind"] == "disrupt":
         cats = ", ".join(entry["cats"]) or "none recorded"
+        primary_kw = entry["keywords"][0]["kw"] if entry["keywords"] else entry["target"]
+        has_resent = bool(entry.get("resentFrac") or entry.get("cats") or entry.get("gripes"))
+        source_ref = f"resented.json/{entry['target']}" if has_resent else primary_kw
         lines.append(
             f"The category is currently led by **{entry['target']}** "
             f"(leader rating: `{entry['leaderR'] or '—'}`, market ratings: `{entry['market'] or 0:,}`, "
             f"resentment share: `{round((entry['resentFrac'] or 0) * 100)}%` across `{cats}`) "
-            f"[record: resented.json/{entry['target']}]."
+            f"[record: {source_ref}]."
         )
         if entry["gripes"]:
             lines.append("")
@@ -220,7 +224,7 @@ def _one_line(text):
     return " ".join(_sanitize_external(text).split())
 
 
-_PLACEHOLDER_RE = re.compile(r"\*\*\*REDACTED_SECRET_ASSIGNMENT\*\*\*|</?[A-Za-z][^>\n]*>")
+_PLACEHOLDER_RE = re.compile(r"\*\*\*REDACTED_SECRET_ASSIGNMENT\*\*\*|</?[A-Za-z][^<>\n]*>?")
 
 
 def _sanitize_deep_dive(text):
@@ -293,11 +297,13 @@ def _mermaid_label(text, max_len=72):
 
 def _format_signal_and_wedge(entry, kws, primary_kw, cats):
     if entry["kind"] == "disrupt":
+        has_resent = bool(entry.get("resentFrac") or entry.get("cats") or entry.get("gripes"))
+        source_ref = f"resented.json/{entry['target']}" if has_resent else primary_kw
         signal_summary = (
             f"Incumbent **{entry['target']}** carries leader rating `{entry['leaderR'] or '—'}` "
             f"across `{entry['market'] or 0:,}` market ratings with `{round((entry['resentFrac'] or 0) * 100)}%` "
             f"resentment share across `{', '.join(cats) or 'none recorded'}` "
-            f"[record: resented.json/{entry['target']}]."
+            f"[record: {source_ref}]."
         )
         wedge = (
             f"Focused alternative addressing {', '.join(cats) or 'core low-star friction'} "
@@ -597,23 +603,29 @@ def _render_ost(ctx):
     )
 
 
-def _render_package_files(entry, slug_value, today, deep_dive_text, deep_dive_ref):
-    clean_entry = _sanitize_entry_for_package(entry)
+FALLBACK_MARKER = "ASSUMPTION — unverified derived claim; verify primary source"
+
+
+def _render_sanitized_market_research(clean_entry, today, deep_dive_text, deep_dive_ref):
     clean_dive = _sanitize_deep_dive(deep_dive_text) if deep_dive_text else deep_dive_text
-    ctx = _package_context(clean_entry, slug_value, today, deep_dive_ref)
     marked_dive = (
         _apply_provenance_markers(clean_dive, f"deep-dive: {deep_dive_ref}")
         if clean_dive and deep_dive_ref
         else clean_dive
     )
-    fallback_marker = "ASSUMPTION — unverified derived claim; verify primary source"
-    market_md = _apply_provenance_markers(
-        _render_market_research(clean_entry, today, marked_dive, deep_dive_ref), fallback_marker
+    return _apply_provenance_markers(
+        _render_market_research(clean_entry, today, marked_dive, deep_dive_ref), FALLBACK_MARKER
     )
+
+
+def _render_package_files(entry, slug_value, today, deep_dive_text, deep_dive_ref):
+    clean_entry = _sanitize_entry_for_package(entry)
+    ctx = _package_context(clean_entry, slug_value, today, deep_dive_ref)
+    market_md = _render_sanitized_market_research(clean_entry, today, deep_dive_text, deep_dive_ref)
     return {
-        "brainstorm.md": _apply_provenance_markers(_render_brainstorm(ctx), fallback_marker),
+        "brainstorm.md": _apply_provenance_markers(_render_brainstorm(ctx), FALLBACK_MARKER),
         "market-research.md": market_md,
-        "brief.md": _apply_provenance_markers(_render_brief(ctx), fallback_marker),
+        "brief.md": _apply_provenance_markers(_render_brief(ctx), FALLBACK_MARKER),
         "prd.md": _render_prd(ctx),
         "ost.md": _render_ost(ctx),
     }
@@ -635,7 +647,10 @@ def run(target=None, keyword=None, slug_override=None, here=HERE, ideas_dir=IDEA
         files = _render_package_files(entry, derived, today, deep_dive_text, deep_dive_ref)
         summary = f"wrote {dest_dir} ({len(files)} files, {len(entry['keywords'])} keyword record(s))"
     else:
-        files = {"market-research.md": _render_market_research(entry, today, deep_dive_text, deep_dive_ref)}
+        clean_entry = _sanitize_entry_for_package(entry)
+        files = {
+            "market-research.md": _render_sanitized_market_research(clean_entry, today, deep_dive_text, deep_dive_ref)
+        }
         summary = f"wrote {out_path} ({len(entry['keywords'])} keyword record(s))"
     real_ideas = os.path.realpath(ideas_dir)
     os.makedirs(real_ideas, exist_ok=True)

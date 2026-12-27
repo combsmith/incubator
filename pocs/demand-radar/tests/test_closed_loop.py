@@ -21,7 +21,7 @@ TODAY = date(2026, 12, 26)
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 GATE_SCRIPT = os.path.join(REPO_ROOT, "scripts", "incubation-gate.sh")
 EXPECTED_FILES = {"brainstorm.md", "market-research.md", "brief.md", "prd.md", "ost.md"}
-PLACEHOLDER_RE = re.compile(r"TODO — needs discovery|TODO: needs discovery|<[A-Za-z][^>\n]*>")
+PLACEHOLDER_RE = re.compile(r"TODO — needs discovery|TODO: needs discovery|</?[A-Za-z][^<>\n]*>?")
 NO_SCHEME = "http" + "://"
 NO_MARKER = "NO" + "SONAR"
 
@@ -712,10 +712,11 @@ def test_classify_stage_frontmatter_terminal_status_wins():
 
 def test_sanitize_deep_dive_keeps_markdown_but_neutralizes_placeholders():
     out = promote._sanitize_deep_dive(
-        "A --> B\n> quote\n<2026-12-26> <YYYY-MM-DD> <slug> <who> <Idea Title> "
-        "</script> </div> </foo> <script> ***REDACTED_SECRET_ASSIGNMENT***"
+        "A --> B\nA <--> B\n> quote\n<2026-12-26> <YYYY-MM-DD> <slug> <who> <Idea Title> "
+        "</script> </div> </foo> <script> <script\nsrc=x> </script\n> "
+        '<img title="1<2" src=x> ***REDACTED_SECRET_ASSIGNMENT***'
     )
-    assert "A --> B" in out and "> quote" in out
+    assert "A --> B" in out and "A <--> B" in out and "> quote" in out
     assert "<2026-12-26>" in out
     assert "<YYYY-MM-DD>" not in out and "‹YYYY-MM-DD›" in out
     assert "<slug>" not in out and "<who>" not in out
@@ -724,7 +725,81 @@ def test_sanitize_deep_dive_keeps_markdown_but_neutralizes_placeholders():
     assert "</div>" not in out and "‹/div›" in out
     assert "</foo>" not in out and "‹/foo›" in out
     assert "<script>" not in out and "‹script›" in out
+    assert "<script\n" not in out and "‹script\n" in out
+    assert "</script\n" not in out and "‹/script\n" in out
+    assert "<img" not in out and '‹img title="1<2" src=x>' in out
+    assert PLACEHOLDER_RE.search(out) is None
     assert "***REDACTED_SECRET_ASSIGNMENT***" not in out
+
+    t0 = time.monotonic()
+    flood = promote._sanitize_deep_dive("<a" * 20_000)
+    assert time.monotonic() - t0 < 0.5
+    assert "<a" not in flood and "‹a" in flood
+
+
+def test_default_mode_sanitizes_and_marks_deep_dive(tmp_path, write_jsonl):
+    here = _fixture_dir(tmp_path / "src", write_jsonl)
+    resented_path = here / "output" / "resented.json"
+    data = json.loads(resented_path.read_text(encoding="utf-8"))
+    data["quizlet"]["gripes"] = [{"r": 1, "t": "Bad <script>tag</script>", "b": f"See {NO_SCHEME}example.com/gripe"}]
+    resented_path.write_text(json.dumps(data), encoding="utf-8")
+    deep_dir = here / "output" / "deepdive"
+    deep_dir.mkdir(parents=True)
+    (deep_dir / "quizlet.md").write_text(
+        f"# Quizlet dive\nRef {NO_SCHEME}example.com/dive <script\nsrc=x> market is $120M.",
+        encoding="utf-8",
+    )
+    ideas_dir = tmp_path / "ideas"
+    out = promote.run(target="Quizlet", here=str(here), ideas_dir=str(ideas_dir), today=TODAY, full_package=False)
+    mr = (ideas_dir / "quizlet" / "market-research.md").read_text(encoding="utf-8")
+    assert out == os.path.realpath(str(ideas_dir / "quizlet" / "market-research.md"))
+    assert NO_SCHEME not in mr.lower()
+    assert PLACEHOLDER_RE.search(mr) is None
+    assert "‹script\nsrc=x›" not in mr and "‹script\n" in mr
+    assert "http[:]//example.com/dive" in mr
+    dive_line = next(line for line in mr.splitlines() if "$120M" in line)
+    assert "[deep-dive: pocs/demand-radar/output/deepdive/quizlet.md]" in dive_line
+
+
+def test_star_only_disrupt_cites_primary_keyword_not_resented_json(tmp_path, write_jsonl):
+    here = tmp_path / "star_only"
+    recs = [
+        {
+            **make_record(
+                "staronly alt",
+                industry="utilities",
+                channel="app-store",
+                market=20000,
+                leader_rating=3.2,
+                disruption=True,
+                solutions=[{"app": "StarOnlyApp", "rating": 3.2, "rating_count": 20000}],
+            ),
+            "recheck_by": "2027-02-01",
+            "provenance": [{"mechanism": "app-store", "source": "itunes", "collected_at": "2026-12-20T00:00:00Z"}],
+        }
+    ]
+    write_jsonl(here / "output" / "records.jsonl", recs)
+    ideas_dir = tmp_path / "ideas"
+    promote.run(target="StarOnlyApp", here=str(here), ideas_dir=str(ideas_dir), today=TODAY, full_package=True)
+    pkg_dir = ideas_dir / "staronlyapp"
+    for name in ("market-research.md", "brief.md", "brainstorm.md"):
+        text = (pkg_dir / name).read_text(encoding="utf-8")
+        assert "resented.json/" not in text
+        assert "[record: staronly alt]" in text
+
+
+def test_resolve_dest_rejects_broken_symlink_and_outside_symlink(tmp_path):
+    ideas_dir = tmp_path / "ideas"
+    ideas_dir.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (ideas_dir / "broken").symlink_to("missing-sibling")
+    (ideas_dir / "escape").symlink_to(outside)
+
+    with pytest.raises(errors.StageError, match="Refusing to overwrite existing idea package"):
+        promote.resolve_dest(str(ideas_dir), "broken")
+    with pytest.raises(errors.StageError, match="Refusing path outside ideas directory"):
+        promote.resolve_dest(str(ideas_dir), "escape")
 
 
 def test_sanitize_entry_collapses_newlines_in_target_and_keyword():
