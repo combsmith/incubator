@@ -148,8 +148,9 @@ into a zero-secret 4-layer harness stops drift across repos with minimal operati
 
 Why not a product repo now: Discussion #115 has zero external engagement, no empirical
 precision/recall corpus exists yet at production scale, and the completed Phase 0 overlap
-audit (§6 #2) shows no external gap versus `agent-shield` / private reusables has been
-demonstrated. Following October triage, prove internal value first.
+audit (§6 #2) covers only the org's central reusables and partial Layer 3 checks; it did
+not survey external tools, so an external gap has been neither demonstrated nor ruled out.
+Following October triage, prove internal value first.
 
 **What "approved" authorises** (scoped strictly by [`prd.md`](./prd.md), nothing more):
 1. **Phase 0 audit:** inspect `combsmith/.github` and `combsmith/.github-private` reusables
