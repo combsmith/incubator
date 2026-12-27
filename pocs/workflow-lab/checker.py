@@ -93,12 +93,13 @@ _UNTRUSTED_EXACT_REFS: frozenset[str] = frozenset(
     }
 )
 
-_EXPR_SPAN_RE = re.compile(r"\$\{\{(.*?)\}\}", re.DOTALL)
 _BRACKET_STR_RE = re.compile(r"\[\s*'([A-Za-z_][A-Za-z0-9_-]*)'\s*\]")
 _QUOTED_STR_RE = re.compile(r"'(?:[^']|'')*'")
 _INPUTS_REF_RE = re.compile(r"(?<![.\w-])inputs(?![\w-])")
-_CTX_REF_RE = re.compile(r"(?<![.\w-])(?:github|inputs|steps|needs|vars|env)(?:\.[A-Za-z_][A-Za-z0-9_-]*|\[\d+\])+")
-_BARE_UNTRUSTED_RE = re.compile(r"(?<![.\w-])(?:inputs(?![\w.-])|github\[)")
+_CTX_REF_RE = re.compile(
+    r"(?<![.\w-])(?:github|inputs|steps|needs|vars|env)(?:\.(?:[A-Za-z_][A-Za-z0-9_-]*|\*)|\[\d+\])+"
+)
+_BARE_UNTRUSTED_RE = re.compile(r"(?<![.\w-])(?:inputs(?![\w.-])|github\[|github(?![\w.\[-]))")
 
 _ALLOWED_POLICY_KEYS: frozenset[str] = frozenset(
     {
@@ -261,6 +262,39 @@ def load_policy(policy_path: Path) -> Policy:
     )
 
 
+def _iter_expr_spans(text: str) -> list[str]:
+    """Extract `${{ ... }}` expression interiors without terminating on `}}` inside single-quoted literals."""
+    spans: list[str] = []
+    n = len(text)
+    i = 0
+    while i < n:
+        start = text.find("${{", i)
+        if start == -1:
+            break
+        j = start + 3
+        in_quote = False
+        closed = False
+        while j < n:
+            ch = text[j]
+            if in_quote:
+                if ch == "'":
+                    if j + 1 < n and text[j + 1] == "'":
+                        j += 2
+                        continue
+                    in_quote = False
+            elif ch == "'":
+                in_quote = True
+            elif ch == "}" and j + 1 < n and text[j + 1] == "}":
+                spans.append(text[start + 3 : j])
+                i = j + 2
+                closed = True
+                break
+            j += 1
+        if not closed:
+            break
+    return spans
+
+
 def _strip_quoted(expr: str) -> str:
     return _QUOTED_STR_RE.sub("''", expr)
 
@@ -272,7 +306,7 @@ def _normalize_expr(expr: str) -> str:
 
 def _contains_inputs_context(val: Any) -> bool:
     if isinstance(val, str):
-        for span in _EXPR_SPAN_RE.findall(val):
+        for span in _iter_expr_spans(val):
             if _INPUTS_REF_RE.search(_normalize_expr(span)):
                 return True
         return False
@@ -388,7 +422,9 @@ def _check_workflow_hygiene(parsed: ParsedWorkflow, policy: Policy, out: list[Di
             )
         else:
             tm = job_def.get("timeout-minutes")
-            if isinstance(tm, bool) or not isinstance(tm, int) or tm <= 0 or tm > policy.max_timeout_minutes:
+            if isinstance(tm, str) and _iter_expr_spans(tm):
+                pass
+            elif isinstance(tm, bool) or not isinstance(tm, int) or tm <= 0 or tm > policy.max_timeout_minutes:
                 out.append(
                     Diagnostic(
                         rule_id="WL022",
@@ -415,7 +451,7 @@ def _check_workflow_hygiene(parsed: ParsedWorkflow, policy: Policy, out: list[Di
                 continue
             run_line = parsed.line_of("jobs", job_key, "steps", str(idx), "run", default=job_line)
             flagged_refs: set[str] = set()
-            for span in _EXPR_SPAN_RE.findall(run_script):
+            for span in _iter_expr_spans(run_script):
                 cleaned = _normalize_expr(span)
                 for ref in _CTX_REF_RE.findall(cleaned):
                     if ref in SAFE_NUMERIC_REFS or ref in flagged_refs:
@@ -426,7 +462,7 @@ def _check_workflow_hygiene(parsed: ParsedWorkflow, policy: Policy, out: list[Di
                     if (
                         ref == "github.event"
                         or ref == "github.event.action"
-                        or ref.startswith("github.event.")
+                        or ref.startswith(("github.event.", "github.event[", "github.*"))
                         or ref.startswith("inputs.")
                         or ref in _UNTRUSTED_EXACT_REFS
                     ):

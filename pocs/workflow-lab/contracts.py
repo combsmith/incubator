@@ -214,21 +214,25 @@ def parse_uses(uses: str) -> ParsedUses | None:
     if not isinstance(uses, str):
         return None
     stripped = uses.strip()
-    m_local = _LOCAL_USES_RE.match(stripped)
-    if m_local:
+    if stripped.startswith("./") or stripped.startswith("../"):
+        m_local = _LOCAL_USES_RE.match(stripped)
+        if not m_local:
+            return None
         rel = m_local.group("path")
-        if ".." in rel.split("/"):
+        if any(seg in {"", ".", ".."} for seg in rel.split("/")):
             return None
         return ParsedUses(kind="local", owner="", repo_name="", path=rel, ref="")
     m_remote = _REMOTE_USES_RE.match(stripped)
     if m_remote:
+        owner = m_remote.group("owner")
+        repo_name = m_remote.group("repo")
         rel = m_remote.group("path")
-        if ".." in rel.split("/"):
+        if owner in {".", ".."} or repo_name in {".", ".."} or any(seg in {"", ".", ".."} for seg in rel.split("/")):
             return None
         return ParsedUses(
             kind="remote",
-            owner=m_remote.group("owner"),
-            repo_name=m_remote.group("repo"),
+            owner=owner,
+            repo_name=repo_name,
             path=rel,
             ref=m_remote.group("ref"),
         )
@@ -568,7 +572,9 @@ def discover_workflow_files(root: Path) -> list[tuple[Path, str]]:
     wf_dir = root / ".github" / "workflows"
     if wf_dir.is_dir():
         search_dir = wf_dir
-    elif root.name == "workflows" and root.parent.name == ".github":
+    elif (root / "workflows").is_dir() and resolved_root.name == ".github":
+        search_dir = root / "workflows"
+    elif resolved_root.name == "workflows" and resolved_root.parent.name == ".github":
         search_dir = root
     else:
         return []

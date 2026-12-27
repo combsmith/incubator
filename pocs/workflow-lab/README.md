@@ -13,7 +13,7 @@ python3 . check /path/to/repo --format terminal
 # Offline multi-repo snapshot check (FR-4)
 python3 . check --manifest workflow-lab.yaml --policy .workflow-lab.yml --format sarif
 
-# Extract canonical CalleeContract JSON (FR-2)
+# Extract canonical CalleeContract JSON (FR-2); with --manifest, resolves nested callees while scoping output/diagnostics to TARGET
 python3 . extract /path/to/central-repo --repo combsmith/.github --format json
 
 # Diff base vs. head callee contracts with downstream blast radius (FR-10, FR-11)
@@ -30,7 +30,7 @@ python3 . diff /path/to/base-repo /path/to/head-repo \
 | Code | Meaning |
 |---|---|
 | `0` | Clean (no findings above `--fail-on` threshold) |
-| `1` | Tool or configuration error (missing file, invalid manifest/policy, blind ignore without `reason:`) |
+| `1` | Tool or configuration error (missing file, empty workflow directory, invalid manifest/policy, blind ignore without `reason:`) |
 | `2` | Contract, rule, or breaking-change violations above `--fail-on` (`error` \| `warning` \| `breaking`) |
 
 ### Output Formats (`--format`)
@@ -84,7 +84,7 @@ Every `ignores` entry requires a non-empty `reason:`; blind silences exit with c
 | `WL002` | `error` | `#90` unquoted `: ` in `run:` scalar or non-string `run:` value |
 | `WL003` | `error` | Non-mapping top-level doc, missing/empty `jobs:`, non-mapping job definition |
 | `WL004` | `error` | Invalid `on.workflow_call.outputs.<key>.value` reference |
-| `WL010` | `error` | Invalid or missing reusable `uses:` syntax at job level |
+| `WL010` | `error` | Invalid or missing reusable `uses:` syntax at job level (rejects local `./`/`../` with `@ref` or `..`, and remote `.`/`..` owner/repo) |
 | `WL011` | `error` | Missing `required: true` callee input (enforced even when `default:` is set) |
 | `WL012` | `error` | Static input type mismatch (widens `fromJSON`, `needs.*`, `vars.*`, `matrix.*` to `dynamic`) |
 | `WL013` | `error` | Unknown input passed in `with:` |
@@ -96,9 +96,9 @@ Every `ignores` entry requires a non-empty `reason:`; blind silences exit with c
 | `WL019` | `error` | Cross-owner `secrets: inherit` outside `policy.enterprise_owners` |
 | `WL020` | `error` | Caller effective `permissions` shortfall vs. callee transitive effective permissions |
 | `WL021` | `error` | Disallowed/non-matching `uses:` ref or paired input mismatch (`central_ref`, `agent_ref`) |
-| `WL022` | `warning` | Missing `timeout-minutes` on non-reusable job or exceeding `max_timeout_minutes` |
-| `WL023` | `error` | `#571` setup-time `${{ inputs.* }}` in `with:`, `secrets:`, or `run-name:` with non-input triggers |
-| `WL024` | `error`/`warning` | Raw `${{ ... }}` interpolation in shell `run:` (exempts safe numeric refs; exempts `github.event.action` only when every trigger is fixed-vocabulary built-in — never `repository_dispatch` or `workflow_call`) |
+| `WL022` | `warning` | Missing `timeout-minutes` on non-reusable job, invalid static value, or exceeding `max_timeout_minutes` (skips dynamic `${{ ... }}` expressions) |
+| `WL023` | `error` | `#571` setup-time `${{ inputs.* }}` in `with:`, `secrets:`, or `run-name:` with non-input triggers (quote-aware span scanner handles `format('{{...}}', ...)`) |
+| `WL024` | `error`/`warning` | Raw `${{ ... }}` interpolation in shell `run:` (quote-aware scanner; catches bare `github`, `github.*`, and `inputs.*`; exempts safe numeric refs; exempts `github.event.action` only when every trigger is fixed-vocabulary built-in — never `repository_dispatch` or `workflow_call`) |
 | `WL025` | `warning` | Dead `default:` declared alongside `required: true` on callee input |
 | `WL026` | `error` | Top-level `permissions:` is not `{}` when `require_top_level_permissions_empty: true` |
 
