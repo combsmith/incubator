@@ -1571,14 +1571,38 @@ def _needs_list(job_doc: dict[str, Any]) -> set[str]:
     return set()
 
 
+def _reachable(starts: set[str], dependents: dict[str, list[str]]) -> set[str]:
+    """Return all job names strictly downstream of `starts` (including via cycle)."""
+    seen: set[str] = set()
+    queue: deque[str] = deque()
+    for start in starts:
+        queue.extend(dependents.get(start, ()))
+    while queue:
+        cur = queue.popleft()
+        if cur in seen:
+            continue
+        seen.add(cur)
+        queue.extend(dependents.get(cur, ()))
+    return seen
+
+
+def _job_need_names(job_doc: dict[str, Any]) -> list[str]:
+    needs = job_doc.get("needs")
+    if isinstance(needs, (str, int, float, bool)):
+        return [str(needs)]
+    if isinstance(needs, list):
+        return [str(p) for p in needs if isinstance(p, (str, int, float, bool))]
+    return []
+
+
 def _classify_gate_and_agent_jobs(
     jobs: dict[str, Any],
     patterns: tuple[str, ...],
     vetted_validators: tuple[str, ...],
     skip_jobs: set[str],
-) -> tuple[list[str], list[tuple[str, dict[str, Any], bool]]]:
-    """Return dedicated firewall gate job names and agent jobs as (name, job, has_inline_firewall)."""
-    gate_jobs: list[str] = []
+) -> tuple[list[tuple[str, dict[str, Any]]], list[tuple[str, dict[str, Any], bool]]]:
+    """Return dedicated firewall gate jobs (name, job) and agent jobs (name, job, has_inline_firewall)."""
+    gate_candidates: list[tuple[str, dict[str, Any]]] = []
     agent_jobs: list[tuple[str, dict[str, Any], bool]] = []
     for name, job in jobs.items():
         if not isinstance(job, dict) or str(name) in skip_jobs:
@@ -1589,15 +1613,31 @@ def _classify_gate_and_agent_jobs(
             _matches_agent(_safe_text(s.get("uses")), patterns) or _is_cli_agent_run(s) for s in steps
         )
         if has_fw and not has_agent:
-            gate_jobs.append(str(name))
+            gate_candidates.append((str(name), job))
         elif has_agent:
             agent_jobs.append((str(name), job, has_fw))
+    dependents: dict[str, list[str]] = {}
+    for child_key, child_doc in jobs.items():
+        if not isinstance(child_doc, dict):
+            continue
+        for parent_str in _job_need_names(child_doc):
+            dependents.setdefault(parent_str, []).append(str(child_key))
+    agent_names = {name for name, _, _ in agent_jobs}
+    downstream_of_agents = _reachable(agent_names, dependents)
+    gate_jobs = [
+        (g_name, g_job)
+        for g_name, g_job in gate_candidates
+        if not (g_name in downstream_of_agents and not (_reachable({g_name}, dependents) & agent_names))
+    ]
     return gate_jobs, agent_jobs
 
 
 def _gate_publishes_firewall_decision(job: dict[str, Any], vetted_validators: tuple[str, ...]) -> bool:
     """True when the gate job's outputs.decision is exactly a firewall step's steps.<id>.outputs.decision."""
-    value = _safe_text(_as_dict(job.get("outputs")).get("decision")).strip()
+    raw_decision = _as_dict(job.get("outputs")).get("decision")
+    if not isinstance(raw_decision, str):
+        return False
+    value = raw_decision.strip()
     if not (value.startswith("${{") and value.endswith("}}")):
         return False
     tokens = _tokenize_gha_expr(value[3:-2].strip())
@@ -1617,24 +1657,36 @@ def _mapping_reads_raw_event(mapping: Any) -> bool:
     )
 
 
-def _agent_step_reads_raw_event(doc: dict[str, Any], job: dict[str, Any], patterns: tuple[str, ...]) -> bool:
-    if _mapping_reads_raw_event(doc.get("env")) or _mapping_reads_raw_event(job.get("env")):
+def _step_reads_raw_event(step: dict[str, Any], patterns: tuple[str, ...], vetted_validators: tuple[str, ...]) -> bool:
+    if _is_inline_firewall_step(step, vetted_validators):
+        return False
+    if _mapping_reads_raw_event(step.get("env")):
+        return True
+    if not (_matches_agent(_safe_text(step.get("uses")), patterns) or _is_cli_agent_run(step)):
+        return False
+    run_cmd = _safe_text(step.get("run"))
+    return _mapping_reads_raw_event(step.get("with")) or bool(run_cmd and _has_unsafe_interpolation(run_cmd))
+
+
+def _agent_step_reads_raw_event(
+    doc: dict[str, Any],
+    job: dict[str, Any],
+    patterns: tuple[str, ...],
+    vetted_validators: tuple[str, ...],
+) -> bool:
+    if (
+        _mapping_reads_raw_event(doc.get("env"))
+        or _mapping_reads_raw_event(job.get("env"))
+        or _mapping_reads_raw_event(_as_dict(job.get("container")).get("env"))
+    ):
         return True
     if _matches_agent(_safe_text(job.get("uses")), patterns) and (
         _mapping_reads_raw_event(job.get("with")) or _mapping_reads_raw_event(job.get("secrets"))
     ):
         return True
-    for step in job.get("steps") or []:
-        if not isinstance(step, dict):
-            continue
-        if not (_matches_agent(_safe_text(step.get("uses")), patterns) or _is_cli_agent_run(step)):
-            continue
-        if _mapping_reads_raw_event(step.get("with")) or _mapping_reads_raw_event(step.get("env")):
-            return True
-        run_cmd = _safe_text(step.get("run"))
-        if run_cmd and _has_unsafe_interpolation(run_cmd):
-            return True
-    return False
+    return any(
+        isinstance(s, dict) and _step_reads_raw_event(s, patterns, vetted_validators) for s in (job.get("steps") or [])
+    )
 
 
 def _audit_cross_job_decision_gates(
@@ -1654,17 +1706,18 @@ def _audit_cross_job_decision_gates(
     def flag(job_name: str, message: str) -> None:
         findings.append(Finding(wf_name, job_name, "missing-decision-gate", "error", message))
 
-    for gate in gate_jobs:
-        if not _gate_publishes_firewall_decision(jobs[gate], vetted_validators):
-            flag(gate, "Gate job outputs.decision must be ${{ steps.<firewall_step_id>.outputs.decision }}")
+    for gate_name, gate_job in gate_jobs:
+        if not _gate_publishes_firewall_decision(gate_job, vetted_validators):
+            flag(gate_name, "Gate job outputs.decision must be ${{ steps.<firewall_step_id>.outputs.decision }}")
+    gate_names_list = [g for g, _ in gate_jobs]
     for name, job, has_fw in agent_jobs:
-        my_gates = [g for g in gate_jobs if g in _needs_list(job)]
+        my_gates = [g for g in gate_names_list if g in _needs_list(job)]
         if not my_gates and gate_jobs and not has_fw:
             flag(name, "Model job must list its firewall gate job in needs: and gate 'if:' on its decision output")
         for gate in my_gates:
             if not _if_gates_decision(job.get("if"), gate, "needs"):
                 flag(name, f"Model job must gate 'if:' on needs.{gate}.outputs.decision")
-        if my_gates and _agent_step_reads_raw_event(doc, job, patterns):
+        if my_gates and _agent_step_reads_raw_event(doc, job, patterns, vetted_validators):
             flag(name, "Model job behind a firewall gate must consume the sanitized artifact, not the raw event")
     return findings
 
@@ -1677,11 +1730,16 @@ def _upstream_gated(
     skip_jobs: set[str],
 ) -> bool:
     gate_jobs, _ = _classify_gate_and_agent_jobs(jobs, patterns, vetted_validators, skip_jobs)
-    job = jobs.get(job_name)
-    if not isinstance(job, dict):
+    gate_map = dict(gate_jobs)
+    job = next((v for k, v in jobs.items() if str(k) == str(job_name) and isinstance(v, dict)), None)
+    if job is None:
         return False
-    mine = [g for g in gate_jobs if g in _needs_list(job)]
-    return bool(mine) and all(_if_gates_decision(job.get("if"), g, "needs") for g in mine)
+    mine = [g for g in gate_map if g in _needs_list(job)]
+    return bool(mine) and all(
+        _if_gates_decision(job.get("if"), g, "needs")
+        and _gate_publishes_firewall_decision(gate_map[g], vetted_validators)
+        for g in mine
+    )
 
 
 def _audit_step_fr3(
@@ -1907,9 +1965,10 @@ def _audit_single(
                 errors.extend(job_errs)
                 bad_jobs.add(str(job_name))
     findings.extend(_audit_cross_job_decision_gates(wf_name, doc, jobs, patterns, vetted_validators, bad_jobs))
-    gate_names = set(_classify_gate_and_agent_jobs(jobs, patterns, vetted_validators, bad_jobs)[0])
+    gate_names = {g for g, _ in _classify_gate_and_agent_jobs(jobs, patterns, vetted_validators, bad_jobs)[0]}
     for job_name, job_doc in jobs.items():
-        if not isinstance(job_doc, dict) or str(job_name) in bad_jobs:
+        job_key = str(job_name)
+        if not isinstance(job_doc, dict) or job_key in bad_jobs:
             continue
         perms = compute_effective_permissions(doc, job_doc)
         secret_hits = _has_sensitive_secret(doc, job_doc)
@@ -1918,19 +1977,19 @@ def _audit_single(
         if _matches_agent(_safe_text(job_doc.get("uses")), patterns) or agent_steps:
             findings.extend(
                 _audit_job_agent(
-                    wf_name, doc, job_name, job_doc, perms, secret_hits, agent_steps, jobs, vetted_validators
+                    wf_name, doc, job_key, job_doc, perms, secret_hits, agent_steps, jobs, vetted_validators
                 )
             )
-        if str(job_name) in gate_names:
-            findings.extend(_audit_gate_job_privileges(wf_name, str(job_name), perms, secret_hits))
+        if job_key in gate_names:
+            findings.extend(_audit_gate_job_privileges(wf_name, job_key, perms, secret_hits))
         findings.extend(
             _audit_inline_decision_gates(
                 wf_name,
-                job_name,
+                job_key,
                 steps,
                 patterns,
                 vetted_validators,
-                _upstream_gated(str(job_name), jobs, patterns, vetted_validators, bad_jobs),
+                _upstream_gated(job_key, jobs, patterns, vetted_validators, bad_jobs),
             )
         )
         job_tainted = _collect_tainted_env_vars(doc, job_doc)
@@ -1943,7 +2002,7 @@ def _audit_single(
             )
             findings.extend(
                 _audit_step_fr3(
-                    wf_name, job_name, step, triggers, perms, has_untrusted, u_caches, r_caches, step_tainted
+                    wf_name, job_key, step, triggers, perms, has_untrusted, u_caches, r_caches, step_tainted
                 )
             )
     return findings, errors, u_caches, r_caches

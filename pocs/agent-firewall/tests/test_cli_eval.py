@@ -655,6 +655,43 @@ def test_cli_refuses_symlinks_unlinks_stale_sanitized_and_warns_relative_waivers
     assert rc_q == 1
     assert not stale.exists()
 
+    # Pre-existing sanitized_path is unlinked even when policy load or JSON parsing raises FirewallError
+    for label, cli_args in (
+        (
+            "missing-policy",
+            [
+                "scan-payload",
+                "--feed",
+                str(feed),
+                "--policy",
+                str(tmp_path / "does-not-exist.yml"),
+                "--sanitized-path",
+                str(stale),
+                "--report-path",
+                str(rep),
+            ],
+        ),
+        (
+            "malformed-json",
+            [
+                "scan-payload",
+                "--feed",
+                str(tmp_path / "bad.json"),
+                "--policy",
+                str(POC_DIR / "policy.default.yml"),
+                "--sanitized-path",
+                str(stale),
+                "--report-path",
+                str(rep),
+            ],
+        ),
+    ):
+        if label == "malformed-json":
+            (tmp_path / "bad.json").write_text("{not-json", encoding="utf-8")
+        stale.write_text(f"old-{label}", encoding="utf-8")
+        assert main(cli_args) == 1
+        assert not stale.exists(), f"stale file left behind on {label}"
+
     # Relative --waivers on pull_request event emits warning
     monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
     monkeypatch.chdir(REPO_ROOT)
