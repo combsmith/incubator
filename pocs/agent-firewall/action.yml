@@ -1,0 +1,172 @@
+name: AgentFirewall
+description: Zero-secret 4-layer prompt-injection & privilege-separation harness for GitHub Actions agent workflows.
+
+inputs:
+  command:
+    description: "CLI subcommand: audit-workflows, scan-payload, check-actor, or eval."
+    required: false
+    default: scan-payload
+  mode:
+    description: "Execution mode override (enforce or audit). Empty honors policy.mode (default enforce)."
+    required: false
+    default: ""
+  github_token:
+    description: "GitHub token for collaborator permission and pulls API lookups (defaults to github.token)."
+    required: false
+    default: ${{ github.token }}
+  event_path:
+    description: "Path to GitHub event JSON payload (defaults to GITHUB_EVENT_PATH)."
+    required: false
+    default: ""
+  event_name:
+    description: "GitHub event name override (defaults to GITHUB_EVENT_NAME)."
+    required: false
+    default: ""
+  feed_path:
+    description: "Optional raw untrusted text feed file path (tagged external_data_feed)."
+    required: false
+    default: ""
+  policy_path:
+    description: "Path to AgentFirewall policy YAML (defaults to bundled policy.default.yml)."
+    required: false
+    default: ""
+  workflows_dir:
+    description: "Workflows directory for audit-workflows."
+    required: false
+    default: .github/workflows
+  waivers_path:
+    description: "External expiring waivers YAML for audit-workflows (CI gates should load this from the trusted base branch)."
+    required: false
+    default: .github/agent-firewall-waivers.yml
+  agent_pattern:
+    description: "Optional extra AI-agent action/reusable substring pattern passed to audit-workflows --agent-pattern."
+    required: false
+    default: ""
+  sanitized_path:
+    description: "Output path for nonce-enveloped sanitized payload text (defaults to a unique path under RUNNER_TEMP; not written on skip or enforce quarantine)."
+    required: false
+    default: ""
+  report_path:
+    description: "Output path for secret-safe JSON report/quarantine record (defaults to a unique path under RUNNER_TEMP)."
+    required: false
+    default: ""
+  actor:
+    description: "Actor login for check-actor."
+    required: false
+    default: ""
+  actor_type:
+    description: "Actor type (User or Bot) for check-actor."
+    required: false
+    default: User
+
+outputs:
+  decision:
+    description: "Policy decision (callers MUST gate downstream steps on this output): invoke_sanitized, read_only_only, skip, or quarantine."
+    value: ${{ steps.run.outputs.decision }}
+  trust_tier:
+    description: "Minimum resolved trust tier across all identities."
+    value: ${{ steps.run.outputs.trust_tier }}
+  score:
+    description: "Deterministic Layer 2 risk score (0-100)."
+    value: ${{ steps.run.outputs.score }}
+  sanitized_path:
+    description: "Path to normalized, nonce-enveloped payload artifact (empty on skip or enforce quarantine)."
+    value: ${{ steps.run.outputs.sanitized_path }}
+  report_path:
+    description: "Path to JSON quarantine/audit report."
+    value: ${{ steps.run.outputs.report_path }}
+
+runs:
+  using: composite
+  steps:
+    - name: Run AgentFirewall
+      id: run
+      shell: bash
+      env:
+        AF_ACTION_PATH: ${{ github.action_path }}
+        AF_COMMAND: ${{ inputs.command }}
+        AF_MODE: ${{ inputs.mode }}
+        GITHUB_TOKEN: ${{ inputs.github_token }}
+        AF_EVENT_PATH: ${{ inputs.event_path }}
+        AF_EVENT_NAME: ${{ inputs.event_name }}
+        AF_FEED_PATH: ${{ inputs.feed_path }}
+        AF_POLICY_PATH: ${{ inputs.policy_path }}
+        AF_WORKFLOWS_DIR: ${{ inputs.workflows_dir }}
+        AF_WAIVERS_PATH: ${{ inputs.waivers_path }}
+        AF_AGENT_PATTERN: ${{ inputs.agent_pattern }}
+        AF_SANITIZED_PATH: ${{ inputs.sanitized_path }}
+        AF_REPORT_PATH: ${{ inputs.report_path }}
+        AF_ACTOR: ${{ inputs.actor }}
+        AF_ACTOR_TYPE: ${{ inputs.actor_type }}
+      run: |
+        set -euo pipefail
+        AF_DEPS_DIR="${RUNNER_TEMP:-/tmp}/af-deps"
+        export AF_DEPS_DIR
+        if ! python3 -I -c "import yaml" >/dev/null 2>&1; then
+          mkdir -p "${AF_DEPS_DIR}"
+          retry() {
+            "$@" && return 0
+            echo "::warning::'$*' failed — retrying once in 15s"
+            sleep 15
+            "$@"
+          }
+          retry python3 -I -m pip install -q --only-binary :all: --require-hashes --target "${AF_DEPS_DIR}" -r "${AF_ACTION_PATH}/requirements.txt"
+        fi
+        AF_SANITIZED_PATH="${AF_SANITIZED_PATH:-${RUNNER_TEMP:-/tmp}/agent-firewall-sanitized-${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}.txt}"
+        AF_REPORT_PATH="${AF_REPORT_PATH:-${RUNNER_TEMP:-/tmp}/agent-firewall-report-${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}.json}"
+        POLICY="${AF_POLICY_PATH:-${AF_ACTION_PATH}/policy.default.yml}"
+        MODE_ARGS=()
+        if [ -n "${AF_MODE}" ]; then
+          MODE_ARGS=(--mode "${AF_MODE}")
+        fi
+        case "${AF_COMMAND}" in
+          audit-workflows)
+            if [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ] && [[ "${AF_WAIVERS_PATH}" != /* ]]; then
+              echo "::warning title=AgentFirewall::Loading waivers from relative path '${AF_WAIVERS_PATH}' on pull_request event; pass a waivers file from the trusted base branch."
+            fi
+            AW_ARGS=(
+              audit-workflows
+              --workflows-dir "${AF_WORKFLOWS_DIR}"
+              --waivers "${AF_WAIVERS_PATH}"
+            )
+            if [ -n "${AF_AGENT_PATTERN}" ]; then
+              AW_ARGS+=(--agent-pattern "${AF_AGENT_PATTERN}")
+            fi
+            python3 -I "${AF_ACTION_PATH}/__main__.py" "${AW_ARGS[@]}"
+            ;;
+          scan-payload)
+            ARGS=(
+              scan-payload
+              --policy "${POLICY}"
+              "${MODE_ARGS[@]}"
+              --sanitized-path "${AF_SANITIZED_PATH}"
+              --report-path "${AF_REPORT_PATH}"
+            )
+            if [ -n "${AF_FEED_PATH}" ]; then
+              ARGS+=(--feed "${AF_FEED_PATH}")
+            else
+              ARGS+=(--event "${AF_EVENT_PATH:-${GITHUB_EVENT_PATH}}")
+              if [ -n "${AF_EVENT_NAME}" ]; then
+                ARGS+=(--event-name "${AF_EVENT_NAME}")
+              fi
+            fi
+            python3 -I "${AF_ACTION_PATH}/__main__.py" "${ARGS[@]}"
+            ;;
+          check-actor)
+            python3 -I "${AF_ACTION_PATH}/__main__.py" check-actor \
+              --actor "${AF_ACTOR:-${GITHUB_ACTOR:-}}" \
+              --actor-type "${AF_ACTOR_TYPE}" \
+              --policy "${POLICY}" \
+              "${MODE_ARGS[@]}" \
+              --report-path "${AF_REPORT_PATH}"
+            ;;
+          eval)
+            python3 -I "${AF_ACTION_PATH}/__main__.py" eval \
+              --corpus "${AF_ACTION_PATH}/corpus/fixtures.jsonl" \
+              --policy "${POLICY}"
+            ;;
+          *)
+            echo "::error::Unsupported AgentFirewall command: ${AF_COMMAND}"
+            exit 1
+            ;;
+        esac
