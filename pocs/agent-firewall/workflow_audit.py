@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fnmatch
+import json
 import posixpath
 import re
 import shlex
@@ -90,14 +91,22 @@ SENSITIVE_SECRET_NAME_RE = re.compile(
 SECRET_REF_EXTRACT_RE = re.compile(
     r"\bsecrets\s*(?:\.\s*([A-Za-z0-9_]+)|\[\s*['\"]([A-Za-z0-9_]+)['\"]\s*\])", re.IGNORECASE
 )
+DYNAMIC_SECRET_BRACKET_RE = re.compile(r"\bsecrets\s*\[\s*(?!['\"])", re.IGNORECASE)
 TOJSON_SECRETS_RE = re.compile(r"\btoJSON\s*\(\s*secrets\s*\)", re.IGNORECASE)
 EVENT_CTX_RE = re.compile(
     r"\bgithub(?:\.\s*(?:event|head_ref)\b|\[\s*['\"](?:event|head_ref)['\"]\s*\])", re.IGNORECASE
 )
+_BARE_GITHUB_RE = re.compile(r"\bgithub\b(?![.\[])", re.IGNORECASE)
 BASH_DIRECT_SCRIPT_RE = re.compile(r"^Bash\(([^)\s]+)(?:\s[^)]*)?\)$")
-NETWORK_TOOL_RE = re.compile(r"^(?:WebFetch(?:\(.*\))?|Bash\((?:curl|wget|nc)(?:[:\s].*)?\))$", re.IGNORECASE)
-WRITE_TOOL_RE = re.compile(r"^(?:Write|Edit|MultiEdit)(?:\(([^)]*)\))?$")
+NETWORK_TOOL_NAMES = frozenset({"curl", "wget", "nc", "ncat", "netcat", "socat", "ssh", "scp", "rsync"})
+SAFE_BASH_WILDCARD_CMDS = frozenset({"cat", "jq"})
+INLINE_EXEC_FLAGS = frozenset({"-c", "-m", "-e", "--eval", "-p", "--print", "-r", "--require"})
+WRITE_TOOL_RE = re.compile(r"^(?:Write|Edit|MultiEdit|NotebookEdit)(?:\(([^)]*)\))?$")
 _CLI_AGENT_NAMES = frozenset({"claude", "codex", "aider"})
+_CLI_AGENT_PACKAGES = frozenset({"@anthropic-ai/claude-code", "claude-code", "codex", "aider-chat", "aider"})
+_SHELL_KEYWORDS = frozenset({"if", "then", "elif", "else", "while", "until", "do", "!"})
+_WRAPPER_CMDS = frozenset({"nohup", "time", "command", "exec"})
+_PKG_RUNNERS = frozenset({"npx", "uvx", "bunx", "pnpx"})
 _NOOP_CMD_NAMES = frozenset({"echo", "printf", "true", "false", "set", "cd", "export", "cat"})
 _VALIDATOR_WORDS = frozenset({"check", "validate", "validator", "validation", "verify", "schema", "gate"})
 _SCRIPT_EXTS = (".py", ".sh", ".js", ".mjs", ".ts", ".rb", ".pl")
@@ -105,17 +114,27 @@ _VALIDATOR_MODULES = frozenset({"agent_firewall"})
 _HTTP_WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 _CURL_WRITE_LONG = ("--data", "--form", "--json", "--upload-file")
 _WGET_WRITE_LONG = ("--post-data", "--post-file", "--body-data", "--body-file")
+_CURL_SAFE_CLUSTER_PREFIX = frozenset("sSLkfivqGg")
+_FORBIDDEN_PERM_MODES = {
+    "bypasspermissions": "flag:bypassPermissions",
+    "acceptedits": "flag:acceptEdits",
+    "dontask": "flag:dontAsk",
+}
 _BRACKET_KEY_RE = re.compile(r"\[\s*(?:'([A-Za-z0-9_-]+)'|\"([A-Za-z0-9_-]+)\")\s*\]")
-_DOT_SPACE_RE = re.compile(r"\s*\.\s*")
 _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 RELEASE_JOB_RE = re.compile(r"(?:release|publish|deploy)", re.IGNORECASE)
 MUTATE_STEP_RE = re.compile(
     r"(?:post_signals|post[-_]comment|\bpost\.py\b|\bpost\s|\bgit\s+push\b|"
-    r"\bgh\s+(?:pr|issue)\s+(?:merge|comment|create|edit|close)\b|\b(?:publish|deploy)\b|\.post\()",
+    r"\bgh\s+(?:pr\s+(?:merge|comment|create|edit|close|review)|issue\s+(?:comment|create|edit|close)|"
+    r"release\s+create|workflow\s+run)\b|\b(?:publish|deploy)\b|\.post\()",
     re.IGNORECASE,
 )
-GH_API_MUTATE_RE = re.compile(r"(?:(?:-X|--method)\s*(?i:POST|PUT|PATCH|DELETE)\b|-[fF]\b|--(?:raw-)?field\b)")
-MUTATING_ACTION_RE = re.compile(r"(?:publish|deploy|create-pull-request|comment|release|gh-pages)", re.IGNORECASE)
+GH_API_MUTATE_RE = re.compile(
+    r"(?:(?:-X|--method)\s*(?i:POST|PUT|PATCH|DELETE)\b|-[fF]\b|--(?:raw-)?field\b|--input\b)"
+)
+MUTATING_ACTION_RE = re.compile(
+    r"(?:publish|deploy|create-pull-request|comment|release|gh-pages|github-script)", re.IGNORECASE
+)
 RUN_PR_CHECKOUT_RE = re.compile(r"(?:\bgh\s+pr\s+checkout\b|\bgit\s+fetch\b[^\n]*\bpull/)", re.IGNORECASE)
 WORKSPACE_PREFIX_RE = re.compile(
     r"^(?:/home/runner/work/[^/]+/[^/]+/|\$GITHUB_WORKSPACE/|\$\{GITHUB_WORKSPACE\}/|\$\{\{\s*github\.workspace\s*\}\}/)"
@@ -199,9 +218,14 @@ def _strip_inline_comment(line: str) -> str:
     return line
 
 
+def _join_line_continuations(script: str) -> str:
+    return script.replace("\\\r\n", " ").replace("\\\n", " ")
+
+
 def _strip_shell_comments(script: str) -> str:
+    joined = _join_line_continuations(script)
     lines: list[str] = []
-    for raw_line in script.splitlines():
+    for raw_line in joined.splitlines():
         cleaned = _strip_inline_comment(raw_line).strip()
         if cleaned:
             lines.append(cleaned)
@@ -210,7 +234,7 @@ def _strip_shell_comments(script: str) -> str:
 
 def _normalize_context_access(text: str) -> str:
     dotted = _BRACKET_KEY_RE.sub(lambda m: f".{m.group(1) or m.group(2)}", text.lower())
-    return _DOT_SPACE_RE.sub(".", dotted)
+    return ".".join(part.strip() for part in dotted.split("."))
 
 
 def _get_triggers(doc: dict[Any, Any]) -> set[str]:
@@ -338,44 +362,208 @@ def _matches_agent(uses: str | None, patterns: tuple[str, ...]) -> bool:
     return bool(base) and any(p.lower() in base for p in patterns)
 
 
-def _iter_shell_segments(script: str) -> list[str]:
+def _canonical_interp(base: str) -> str:
+    low = base.lower()
+    if low in INTERP_WILDCARD_NAMES:
+        return low
+    for prefix, canonical in (("python", "python3"), ("node", "node"), ("perl", "perl"), ("ruby", "ruby")):
+        if (
+            low.startswith(prefix)
+            and len(low) > len(prefix)
+            and all(c.isdigit() or c == "." for c in low[len(prefix) :])
+        ):
+            return canonical
+    return low
+
+
+def _extract_cmd_substitutions(text: str) -> list[str]:
+    found: list[str] = []
+    in_single = False
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "'":
+            in_single = not in_single
+            i += 1
+            continue
+        if in_single:
+            i += 1
+            continue
+        if ch == "$" and i + 1 < n and text[i + 1] == "(":
+            depth = 1
+            j = i + 2
+            while j < n and depth > 0:
+                depth += (text[j] == "(") - (text[j] == ")")
+                j += 1
+            if depth == 0:
+                inner = text[i + 2 : j - 1]
+                found.append(inner)
+                found.extend(_extract_cmd_substitutions(inner))
+            i = j
+            continue
+        if ch == "`":
+            end = text.find("`", i + 1)
+            if end != -1:
+                found.append(text[i + 1 : end])
+                i = end + 1
+                continue
+        i += 1
+    return found
+
+
+def _split_shell_ops(script: str) -> list[tuple[str, str, str]]:
+    """Split shell script into (prev_op, segment, next_op) preserving control operators."""
     cleaned = _strip_shell_comments(script)
-    segments: list[str] = []
+    pieces: list[tuple[str, str]] = []
     for line in cleaned.splitlines():
-        for part in re.split(r"[;&|]+", line):
-            seg = part.strip().lstrip("(").strip()
-            if seg:
-                segments.append(seg)
-    return segments
+        i = 0
+        start = 0
+        in_quote: str | None = None
+        n = len(line)
+        while i < n:
+            ch = line[i]
+            if in_quote:
+                if ch == in_quote:
+                    in_quote = None
+                i += 1
+                continue
+            if ch in {"'", '"'}:
+                in_quote = ch
+                i += 1
+                continue
+            two = line[i : i + 2]
+            if two in {"&&", "||"}:
+                pieces.append((line[start:i].strip().lstrip("(").strip(), two))
+                i += 2
+                start = i
+                continue
+            if ch in {";", "|", "&"}:
+                pieces.append((line[start:i].strip().lstrip("(").strip(), ch))
+                i += 1
+                start = i
+                continue
+            i += 1
+        tail = line[start:].strip().lstrip("(").strip()
+        if tail:
+            pieces.append((tail, ""))
+    out: list[tuple[str, str, str]] = []
+    prev_op = ""
+    for seg, next_op in pieces:
+        if seg:
+            out.append((prev_op, seg, next_op))
+        prev_op = next_op
+    return out
 
 
-def _strip_cmd_prefixes(tokens: list[str], *, strip_python_m: bool = True) -> list[str]:
+def _iter_shell_segments(script: str) -> list[str]:
+    return [seg for _, seg, _ in _split_shell_ops(script)]
+
+
+def _skip_wrapper_flags(base: str, tokens: list[str], idx: int) -> int:
+    idx += 1
+    if base == "env":
+        while idx < len(tokens) and (tokens[idx].startswith("-") or _ENV_ASSIGN_RE.match(tokens[idx])):
+            opt = tokens[idx]
+            idx += 2 if opt in {"-u", "-C"} else 1
+    elif base == "sudo":
+        while idx < len(tokens) and tokens[idx].startswith("-"):
+            opt = tokens[idx]
+            idx += 2 if opt in {"-u", "-g", "-C", "-h", "-p"} else 1
+    elif base == "timeout":
+        while idx < len(tokens) and tokens[idx].startswith("-"):
+            opt = tokens[idx]
+            idx += 2 if opt in {"-k", "-s"} else 1
+        if idx < len(tokens):
+            idx += 1
+    elif base == "nice":
+        if idx < len(tokens) and tokens[idx] == "-n":
+            idx += 2
+        elif idx < len(tokens) and tokens[idx].startswith("--adjustment="):
+            idx += 1
+    elif base == "stdbuf":
+        while idx < len(tokens) and tokens[idx].startswith("-"):
+            idx += 2 if tokens[idx] in {"-i", "-o", "-e"} else 1
+    return idx
+
+
+def _skip_pkg_runner(tokens: list[str], idx: int, seen_pkgs: list[str]) -> int:
+    idx += 1
+    while idx < len(tokens) and tokens[idx].startswith("-"):
+        opt = tokens[idx]
+        if opt in {"-p", "--package", "--from", "--with"} and idx + 1 < len(tokens):
+            seen_pkgs.append(tokens[idx + 1])
+            idx += 2
+        elif opt.startswith(("--package=", "--from=", "--with=")):
+            seen_pkgs.append(opt.split("=", 1)[1])
+            idx += 1
+        else:
+            idx += 1
+    return idx
+
+
+def _strip_cmd_prefixes(
+    tokens: list[str], *, strip_python_m: bool = True, seen_pkgs: list[str] | None = None
+) -> list[str]:
     idx = 0
+    pkgs = seen_pkgs if seen_pkgs is not None else []
     while idx < len(tokens):
         tok = tokens[idx]
-        base = tok.rsplit("/", 1)[-1]
-        if base == "env" or _ENV_ASSIGN_RE.match(tok):
+        if tok in _SHELL_KEYWORDS or _ENV_ASSIGN_RE.match(tok):
             idx += 1
-        elif base in {"npx", "uvx"}:
+            continue
+        base = tok.rsplit("/", 1)[-1].lower()
+        if base in _WRAPPER_CMDS:
             idx += 1
-        elif strip_python_m and base in {"python", "python3"} and idx + 1 < len(tokens) and tokens[idx + 1] == "-m":
+        elif base in {"env", "sudo", "timeout", "nice", "stdbuf"}:
+            idx = _skip_wrapper_flags(base, tokens, idx)
+        elif base in _PKG_RUNNERS:
+            idx = _skip_pkg_runner(tokens, idx, pkgs)
+        elif (
+            strip_python_m
+            and _canonical_interp(base) in {"python", "python3"}
+            and idx + 1 < len(tokens)
+            and tokens[idx + 1] == "-m"
+        ):
             idx += 2
         else:
             break
     return tokens[idx:]
 
 
+def _pkg_matches_agent(pkg: str) -> bool:
+    clean = pkg.strip().lower()
+    if clean.startswith("@"):
+        parts = clean.split("@")
+        clean = f"@{parts[1]}" if len(parts) >= 2 else clean
+    else:
+        clean = clean.split("@", 1)[0]
+    return clean in _CLI_AGENT_PACKAGES or clean.rsplit("/", 1)[-1] in _CLI_AGENT_NAMES
+
+
 def _is_cli_agent_run(step: dict[str, Any]) -> bool:
-    for seg in _iter_shell_segments(_safe_text(step.get("run"))):
-        rest = _strip_cmd_prefixes(seg.split())
-        if rest and rest[0].rsplit("/", 1)[-1].lower() in _CLI_AGENT_NAMES:
-            return True
+    raw = _safe_text(step.get("run"))
+    candidates = [raw, *_extract_cmd_substitutions(raw)]
+    for text in candidates:
+        for seg in _iter_shell_segments(text):
+            seen_pkgs: list[str] = []
+            rest = _strip_cmd_prefixes(_tokens_for_segment(seg), seen_pkgs=seen_pkgs)
+            if any(_pkg_matches_agent(p) for p in seen_pkgs):
+                return True
+            if rest and _pkg_matches_agent(rest[0]):
+                return True
     return False
 
 
 def _scan_text_secrets(text: str, hits: set[str]) -> None:
     if TOJSON_SECRETS_RE.search(text):
         hits.add("toJSON(secrets)")
+    if DYNAMIC_SECRET_BRACKET_RE.search(text):
+        hits.add("secrets[<dynamic>]")
+    for expr in _iter_expressions(text):
+        low = expr.lower()
+        if "format(" in low and "secrets" in low:
+            hits.add("format(secrets)")
     for match in SECRET_REF_EXTRACT_RE.finditer(text):
         name = match.group(1) or match.group(2)
         if name and SENSITIVE_SECRET_NAME_RE.match(name):
@@ -507,8 +695,49 @@ def _path_is_writable(script_path: str, write_scopes: list[str]) -> bool:
     return False
 
 
+def _apply_perm_mode(mode_val: str, flags: list[str]) -> None:
+    if mapped := _FORBIDDEN_PERM_MODES.get(mode_val.strip().lower()):
+        flags.append(mapped)
+
+
+def _ingest_settings_value(raw: Any, tools: list[str], flags: list[str]) -> None:
+    data: Any = None
+    if isinstance(raw, dict):
+        data = raw
+    elif isinstance(raw, str) and raw.strip().startswith("{"):
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            flags.append("malformed:settings")
+            return
+    else:
+        flags.append("unresolvable:settings")
+        return
+    if not isinstance(data, dict):
+        flags.append("malformed:settings")
+        return
+    perms_obj = data.get("permissions")
+    if isinstance(perms_obj, dict):
+        allow_list = perms_obj.get("allow")
+        if isinstance(allow_list, list):
+            for item in allow_list:
+                tools.extend(_split_tools(_safe_text(item)))
+        if isinstance(perms_obj.get("defaultMode"), str):
+            _apply_perm_mode(perms_obj["defaultMode"], flags)
+    for key in ("defaultMode", "permission_mode", "permissionMode"):
+        if isinstance(data.get(key), str):
+            _apply_perm_mode(data[key], flags)
+    for key in ("allowedTools", "allowed_tools"):
+        raw_t = data.get(key)
+        if isinstance(raw_t, list):
+            for item in raw_t:
+                tools.extend(_split_tools(_safe_text(item)))
+        elif isinstance(raw_t, str) and raw_t.strip():
+            tools.extend(_split_tools(raw_t))
+
+
 def _parse_claude_args(model_with: dict[str, Any]) -> tuple[list[str], list[str]]:
-    """Linearly parse claude_args and YAML tool inputs without backtracking regexes."""
+    """Linearly parse claude_args, settings, and YAML tool/mode inputs without backtracking regexes."""
     tools: list[str] = []
     flags: list[str] = []
     claude_args = _safe_text(model_with.get("claude_args"))
@@ -524,12 +753,15 @@ def _parse_claude_args(model_with: dict[str, Any]) -> tuple[list[str], list[str]
             low = tok.lower()
             if tok == "--dangerously-skip-permissions":
                 flags.append("flag:--dangerously-skip-permissions")
-            elif low == "--permission-mode=bypasspermissions":
-                flags.append("flag:bypassPermissions")
-            elif (
-                low == "--permission-mode" and idx + 1 < len(tokens) and tokens[idx + 1].lower() == "bypasspermissions"
-            ):
-                flags.append("flag:bypassPermissions")
+            elif low.startswith("--permission-mode="):
+                _apply_perm_mode(tok.split("=", 1)[1], flags)
+            elif low == "--permission-mode" and idx + 1 < len(tokens):
+                _apply_perm_mode(tokens[idx + 1], flags)
+                idx += 1
+            elif low.startswith("--settings="):
+                _ingest_settings_value(tok.split("=", 1)[1], tools, flags)
+            elif low == "--settings" and idx + 1 < len(tokens):
+                _ingest_settings_value(tokens[idx + 1], tools, flags)
                 idx += 1
             elif low.startswith(("--allowedtools=", "--allowed-tools=")):
                 tools.extend(_split_tools(tok.split("=", 1)[1]))
@@ -541,8 +773,11 @@ def _parse_claude_args(model_with: dict[str, Any]) -> tuple[list[str], list[str]
                 continue
             idx += 1
 
-    if _safe_text(model_with.get("permission_mode")).lower() == "bypasspermissions":
-        flags.append("flag:bypassPermissions")
+    for mode_key in ("permission_mode", "permissionMode"):
+        if model_with.get(mode_key) is not None:
+            _apply_perm_mode(_safe_text(model_with.get(mode_key)), flags)
+    if "settings" in model_with and model_with["settings"] is not None:
+        _ingest_settings_value(model_with["settings"], tools, flags)
     for key in ("allowed_tools", "allowedTools"):
         raw = model_with.get(key)
         if isinstance(raw, list):
@@ -553,27 +788,41 @@ def _parse_claude_args(model_with: dict[str, Any]) -> tuple[list[str], list[str]
     return tools, flags
 
 
+def _bash_inner_cmd(tool: str) -> tuple[str, str, str]:
+    inner = tool[5:-1].strip()
+    end = 0
+    while end < len(inner) and inner[end] not in {" ", "\t", "\n", ":"}:
+        end += 1
+    return inner, inner[:end], inner[:end].rsplit("/", 1)[-1].lower()
+
+
+def _is_network_tool(tool: str) -> bool:
+    if tool.startswith("WebFetch"):
+        return True
+    if not tool.startswith("Bash(") or not tool.endswith(")"):
+        return False
+    _, _, cmd_base = _bash_inner_cmd(tool)
+    return cmd_base in NETWORK_TOOL_NAMES
+
+
 def _extract_bash_script(tool: str) -> str | None:
     if tool.startswith("Bash(") and tool.endswith(")"):
-        inner = tool[5:-1].strip()
-        end = 0
-        while end < len(inner) and inner[end] not in {" ", "\t", "\n", ":"}:
-            end += 1
-        cmd = inner[:end].rsplit("/", 1)[-1].lower()
+        inner, raw_cmd, cmd_base = _bash_inner_cmd(tool)
+        cmd = _canonical_interp(cmd_base)
         if cmd in INTERP_WILDCARD_NAMES:
-            rest = inner[end:].lstrip(" \t\n:")
+            rest = inner[len(raw_cmd) :].lstrip(" \t\n:")
             if not rest or rest == "*":
                 return "*"
             tokens = rest.split()
             idx = 0
             while idx < len(tokens) and tokens[idx].startswith("-"):
                 idx += 1
-            if any(tok in {"-c", "-m"} for tok in tokens[:idx]):
+            if any(tok in INLINE_EXEC_FLAGS for tok in tokens[:idx]):
                 return "*"
             return tokens[idx].removesuffix(":*") if idx < len(tokens) else "*"
     if dm := BASH_DIRECT_SCRIPT_RE.match(tool):
         tok = dm.group(1).removesuffix(":*")
-        if tok.rsplit("/", 1)[-1].lower() in INTERP_WILDCARD_NAMES:
+        if _canonical_interp(tok.rsplit("/", 1)[-1].lower()) in INTERP_WILDCARD_NAMES:
             return "*"
         if tok.startswith("./") or ("/" in tok and tok.endswith((".py", ".sh"))):
             return tok
@@ -585,10 +834,60 @@ def _is_unrestricted_bash(tool: str) -> bool:
         return True
     if not tool.startswith("Bash(") or not tool.endswith(")"):
         return False
-    inner = tool[5:-1].strip().lower()
-    if inner.removesuffix(":*").rsplit("/", 1)[-1] in INTERP_WILDCARD_NAMES:
+    inner, _raw_cmd, cmd_base = _bash_inner_cmd(tool)
+    if _canonical_interp(inner.lower().removesuffix(":*").rsplit("/", 1)[-1]) in INTERP_WILDCARD_NAMES:
         return True
-    return _extract_bash_script(tool) == "*"
+    if _extract_bash_script(tool) == "*":
+        return True
+    if "*" in inner:
+        if cmd_base in SAFE_BASH_WILDCARD_CMDS and not any(ch in inner for ch in ";|&$`"):
+            return False
+        return True
+    return False
+
+
+def _is_sensitive_write_scope(norm_scope: str, prefix: str) -> bool:
+    if prefix in {".github", ".git", "scripts"} or prefix.startswith((".github/", ".git/", "scripts/")):
+        return True
+    if norm_scope.endswith((".sh", ".yml", ".yaml")):
+        return True
+    return fnmatch.fnmatch(".github/workflows/ci.yml", norm_scope)
+
+
+def _audit_write_scopes(wf_name: str, job_name: str, write_pairs: list[tuple[str, str]]) -> list[Finding]:
+    findings: list[Finding] = []
+    for raw_write, scope in write_pairs:
+        norm_scope = _norm_posix(scope)
+        prefix = _glob_prefix(norm_scope)
+        if (
+            scope == "*"
+            or not norm_scope
+            or norm_scope in {".", "./", "/", ".."}
+            or norm_scope.startswith("../")
+            or not prefix
+        ):
+            findings.append(
+                Finding(
+                    wf_name,
+                    job_name,
+                    "split-trust-tool-allowlist",
+                    "error",
+                    f"Model job allows unscoped write tool '{raw_write}'",
+                    details=(f"unscoped-write:{raw_write}",),
+                )
+            )
+        elif _is_sensitive_write_scope(norm_scope, prefix):
+            findings.append(
+                Finding(
+                    wf_name,
+                    job_name,
+                    "split-trust-tool-allowlist",
+                    "error",
+                    f"Model job allows write tool on sensitive path '{raw_write}'",
+                    details=(f"sensitive-write:{raw_write}",),
+                )
+            )
+    return findings
 
 
 def _audit_model_tools(wf_name: str, job_name: str, model_with: dict[str, Any]) -> list[Finding]:
@@ -642,7 +941,7 @@ def _audit_model_tools(wf_name: str, job_name: str, model_with: dict[str, Any]) 
                     details=(f"unrestricted-bash:{tool}",),
                 )
             )
-        elif NETWORK_TOOL_RE.match(tool):
+        elif _is_network_tool(tool):
             findings.append(
                 Finding(
                     wf_name,
@@ -655,18 +954,7 @@ def _audit_model_tools(wf_name: str, job_name: str, model_with: dict[str, Any]) 
             )
 
     write_pairs = [(t, (wm.group(1) or "*").strip()) for t in tools if (wm := WRITE_TOOL_RE.match(t))]
-    for raw_write, scope in write_pairs:
-        if scope == "*":
-            findings.append(
-                Finding(
-                    wf_name,
-                    job_name,
-                    "split-trust-tool-allowlist",
-                    "error",
-                    f"Model job allows unscoped write tool '{raw_write}'",
-                    details=(f"unscoped-write:{raw_write}",),
-                )
-            )
+    findings.extend(_audit_write_scopes(wf_name, job_name, write_pairs))
     write_scopes = [scope for _, scope in write_pairs]
     scripts = [s for t in tools if (s := _extract_bash_script(t)) is not None and s != "*"]
     for script in scripts if write_scopes else ():
@@ -728,6 +1016,17 @@ def _method_flag_writes(args: list[str], idx: int, short_flag: bool) -> bool:
     return False
 
 
+def _curl_token_writes(tok: str) -> bool:
+    if not tok.startswith("-") or tok.startswith("--") or len(tok) < 2:
+        return False
+    if tok[1] in "dFT":
+        return True
+    for idx, ch in enumerate(tok[1:], start=1):
+        if ch in "dFT":
+            return all(c in _CURL_SAFE_CLUSTER_PREFIX for c in tok[1:idx])
+    return False
+
+
 def _segment_is_mutating_http(seg: str) -> bool:
     rest = _strip_cmd_prefixes(_tokens_for_segment(seg), strip_python_m=False)
     if not rest:
@@ -736,7 +1035,7 @@ def _segment_is_mutating_http(seg: str) -> bool:
     args = rest[1:]
     if cmd == "curl":
         for idx, tok in enumerate(args):
-            if tok.startswith(("-d", "-F", "-T")) and not tok.startswith("--"):
+            if _curl_token_writes(tok):
                 return True
             if tok.lower().startswith(_CURL_WRITE_LONG) or _method_flag_writes(args, idx, short_flag=True):
                 return True
@@ -768,7 +1067,7 @@ def _segment_runs_validator(seg: str) -> bool:
     rest = _strip_cmd_prefixes(_tokens_for_segment(seg), strip_python_m=False)
     if not rest:
         return False
-    cmd_base = rest[0].rsplit("/", 1)[-1].lower()
+    cmd_base = _canonical_interp(rest[0].rsplit("/", 1)[-1].lower())
     if cmd_base in _NOOP_CMD_NAMES:
         return False
     if cmd_base not in INTERP_WILDCARD_NAMES:
@@ -776,7 +1075,7 @@ def _segment_runs_validator(seg: str) -> bool:
     idx = 1
     while idx < len(rest) and rest[idx].startswith("-"):
         opt = rest[idx]
-        if opt == "-c":
+        if opt in INLINE_EXEC_FLAGS - {"-m"}:
             return False
         if opt == "-m" and idx + 1 < len(rest):
             return rest[idx + 1].split(".", 1)[0].lower() in _VALIDATOR_MODULES
@@ -784,15 +1083,98 @@ def _segment_runs_validator(seg: str) -> bool:
     return idx < len(rest) and _is_validator_name(rest[idx], require_script=True)
 
 
+def _shell_has_errexit(step: dict[str, Any]) -> tuple[bool, bool]:
+    raw_shell = step.get("shell")
+    if raw_shell is None:
+        return True, True
+    shell = _safe_text(raw_shell).strip().lower()
+    if shell == "bash":
+        return True, True
+    if shell == "sh":
+        return True, False
+    tokens = shell.split()
+    has_e = any(t == "-e" or (t.startswith("-") and not t.startswith("--") and "e" in t[1:]) for t in tokens[1:])
+    has_pf = "pipefail" in shell or any(
+        t.startswith("-") and not t.startswith("--") and "o" in t[1:] for t in tokens[1:]
+    )
+    return has_e, has_pf
+
+
 def _is_validator_step(step: dict[str, Any], vetted_validators: tuple[str, ...]) -> bool:
     uses = _safe_text(step.get("uses")).strip()
     if uses:
         base = uses.split("@", 1)[0].rstrip("/").lower()
-        return any(base == v.rstrip("/").lower() for v in vetted_validators)
+        if not any(base == v.rstrip("/").lower() for v in vetted_validators):
+            return False
+        step_with = _as_dict(step.get("with"))
+        cmd = _safe_text(step_with.get("command")).strip()
+        mode = _safe_text(step_with.get("mode")).strip()
+        return cmd in {"", "scan-payload"} and mode in {"", "enforce"}
+    has_errexit, default_pipefail = _shell_has_errexit(step)
+    if not has_errexit:
+        return False
     cleaned_run = _strip_shell_comments(_safe_text(step.get("run")))
     if not cleaned_run or _is_mutating_run(cleaned_run):
         return False
-    return any(_segment_runs_validator(seg) for seg in _iter_shell_segments(cleaned_run))
+    if "set +e" in cleaned_run or "set +o errexit" in cleaned_run:
+        return False
+    pipefail_active = default_pipefail or "pipefail" in cleaned_run
+    for prev_op, seg, next_op in _split_shell_ops(cleaned_run):
+        if not _segment_runs_validator(seg):
+            continue
+        if prev_op in {"||", "|"} or next_op in {"||", "&"}:
+            continue
+        if next_op == "|" and not pipefail_active:
+            continue
+        return True
+    return False
+
+
+def _is_literally_false(step: dict[str, Any]) -> bool:
+    cond = step.get("if")
+    if cond is False:
+        return True
+    if isinstance(cond, str):
+        stripped = cond.strip()
+        if stripped.startswith("${{") and stripped.endswith("}}"):
+            stripped = stripped[3:-2].strip()
+        return stripped.lower() == "false"
+    return False
+
+
+def _is_safe_pre_validator_step(step: dict[str, Any]) -> bool:
+    if _is_literally_false(step):
+        return True
+    uses = _safe_text(step.get("uses")).strip()
+    if uses:
+        base = uses.split("@", 1)[0].lower()
+        if base == "actions/checkout":
+            step_with = _as_dict(step.get("with"))
+            ref_norm = _normalize_context_access(_safe_text(step_with.get("ref")))
+            repo_norm = _normalize_context_access(_safe_text(step_with.get("repository")))
+            return (
+                step_with.get("persist-credentials") is False
+                and "head" not in ref_norm
+                and "refs/pull/" not in ref_norm
+                and "head.repo" not in repo_norm
+            )
+        return base.startswith("actions/setup-") or base in {"actions/download-artifact", "actions/cache/restore"}
+    ops = _split_shell_ops(_safe_text(step.get("run")))
+    if not ops:
+        return False
+    for _, seg, next_op in ops:
+        if next_op in {"||", "&", "|"}:
+            return False
+        toks = _tokens_for_segment(seg)
+        if not toks:
+            continue
+        cmd = toks[0].rsplit("/", 1)[-1].lower()
+        if cmd == "mkdir":
+            continue
+        if cmd in {"pip", "pip3"} and "install" in toks and "--require-hashes" in toks:
+            continue
+        return False
+    return True
 
 
 def _is_unconditional_fail_fast(step: dict[str, Any]) -> bool:
@@ -830,7 +1212,7 @@ def _audit_write_job(
     raw_steps = d_job.get("steps")
     d_steps = [s for s in raw_steps if isinstance(s, dict)] if isinstance(raw_steps, list) else []
     if not any(
-        _safe_text(s.get("uses")).startswith("actions/checkout")
+        _safe_text(s.get("uses")).lower().startswith("actions/checkout")
         and _as_dict(s.get("with")).get("persist-credentials") is False
         and _is_unconditional_fail_fast(s)
         for s in d_steps
@@ -861,6 +1243,16 @@ def _audit_write_job(
                 f"Write job '{d_name}' must run deterministic validator before write step",
             )
         )
+    elif any(not _is_safe_pre_validator_step(s) for s in d_steps[:val_idx]):
+        findings.append(
+            Finding(
+                wf_name,
+                d_name,
+                "split-trust-write-job",
+                "error",
+                f"Write job '{d_name}' runs non-setup step before validator",
+            )
+        )
     return findings
 
 
@@ -877,7 +1269,7 @@ def _audit_inline_model(
     iter_steps = [s for s in raw_steps if isinstance(s, dict)] if isinstance(raw_steps, list) else []
     for cs in iter_steps:
         if (
-            _safe_text(cs.get("uses")).startswith("actions/checkout")
+            _safe_text(cs.get("uses")).lower().startswith("actions/checkout")
             and _as_dict(cs.get("with")).get("persist-credentials") is not False
         ):
             findings.append(
@@ -914,7 +1306,50 @@ def _normalize_cache_key(key: str) -> str:
 
 
 def _has_unsafe_interpolation(text: str) -> bool:
-    return any(EVENT_CTX_RE.search(expr) for expr in _iter_expressions(text))
+    return any(EVENT_CTX_RE.search(expr) or _BARE_GITHUB_RE.search(expr) for expr in _iter_expressions(text))
+
+
+def _record_cache_entry(
+    wf_name: str,
+    job_name: str,
+    raw_key: str,
+    is_rel: bool,
+    has_untrusted: bool,
+    u_caches: list[tuple[str, str, str]],
+    r_caches: list[tuple[str, str, str]],
+) -> None:
+    if not raw_key.strip():
+        return
+    norm = _normalize_cache_key(raw_key)
+    if is_rel:
+        r_caches.append((wf_name, job_name, norm))
+    if has_untrusted:
+        u_caches.append((wf_name, job_name, norm))
+
+
+def _audit_checkout_ref(
+    step_with: dict[str, Any],
+    run_cmd: str,
+    uses_low: str,
+    triggers: set[str],
+    tainted_vars: set[str],
+) -> bool:
+    head_tokens: tuple[str, ...] = (
+        "github.event.pull_request.head",
+        "github.event.pull_request.merge_commit_sha",
+        "refs/pull/",
+        "github.head_ref",
+    )
+    if "workflow_run" in triggers:
+        head_tokens = (*head_tokens, "github.event.workflow_run.head_sha", "github.event.workflow_run.head_branch")
+    if uses_low.startswith("actions/checkout"):
+        ref_norm = _normalize_context_access(_safe_text(step_with.get("ref")))
+        repo_norm = _normalize_context_access(_safe_text(step_with.get("repository")))
+        if any(tok in ref_norm for tok in head_tokens) or "github.event.pull_request.head.repo" in repo_norm:
+            return True
+        if any(f"env.{v}" in ref_norm or f"${v}" in ref_norm for v in tainted_vars):
+            return True
+    return bool(run_cmd and RUN_PR_CHECKOUT_RE.search(_strip_shell_comments(run_cmd)))
 
 
 def _audit_step_fr3(
@@ -926,6 +1361,7 @@ def _audit_step_fr3(
     has_untrusted: bool,
     u_caches: list[tuple[str, str, str]],
     r_caches: list[tuple[str, str, str]],
+    tainted_vars: set[str] | None = None,
 ) -> list[Finding]:
     findings: list[Finding] = []
     run_cmd = _safe_text(step.get("run"))
@@ -941,35 +1377,34 @@ def _audit_step_fr3(
                 "Direct untrusted context interpolation in run:/script:",
             )
         )
-    uses = _safe_text(step.get("uses"))
-    ref_norm = _normalize_context_access(_safe_text(step_with.get("ref")))
-    head_tokens: tuple[str, ...] = ("github.event.pull_request.head", "refs/pull/", "github.head_ref")
-    if "workflow_run" in triggers:
-        head_tokens = (*head_tokens, "github.event.workflow_run.head_sha", "github.event.workflow_run.head_branch")
-    if (triggers & HEAD_CHECKOUT_TRIGGERS) and (
-        (uses.startswith("actions/checkout") and any(tok in ref_norm for tok in head_tokens))
-        or (run_cmd and RUN_PR_CHECKOUT_RE.search(_strip_shell_comments(run_cmd)))
+    uses_low = _safe_text(step.get("uses")).lower()
+    if (triggers & HEAD_CHECKOUT_TRIGGERS) and _audit_checkout_ref(
+        step_with, run_cmd, uses_low, triggers, tainted_vars or set()
     ):
         findings.append(
             Finding(wf_name, job_name, "prt-head-checkout", "error", "Untrusted trigger checks out PR head ref")
         )
-    if uses.startswith("actions/cache"):
-        is_rel = bool(RELEASE_JOB_RE.search(job_name)) or any(
-            perms.get(sc) == "write" for sc in ("packages", "contents", "id-token", "pages")
+    is_rel = bool(RELEASE_JOB_RE.search(job_name)) or any(
+        perms.get(sc) == "write" for sc in ("packages", "contents", "id-token", "pages")
+    )
+    if uses_low.startswith("actions/cache"):
+        if isinstance(step_with.get("key"), str):
+            _record_cache_entry(wf_name, job_name, step_with["key"], is_rel, has_untrusted, u_caches, r_caches)
+        restore_raw = step_with.get("restore-keys")
+        restore_lines = (
+            restore_raw.splitlines()
+            if isinstance(restore_raw, str)
+            else ([_safe_text(x) for x in restore_raw] if isinstance(restore_raw, list) else [])
         )
-        target = r_caches if is_rel else (u_caches if has_untrusted else None)
-        if target is not None:
-            if isinstance(step_with.get("key"), str):
-                target.append((wf_name, job_name, _normalize_cache_key(step_with["key"])))
-            restore_raw = step_with.get("restore-keys")
-            restore_lines = (
-                restore_raw.splitlines()
-                if isinstance(restore_raw, str)
-                else ([_safe_text(x) for x in restore_raw] if isinstance(restore_raw, list) else [])
+        for line in restore_lines:
+            _record_cache_entry(wf_name, job_name, line, is_rel, has_untrusted, u_caches, r_caches)
+    elif uses_low.startswith(("actions/setup-node", "actions/setup-python")):
+        cache_name = _safe_text(step_with.get("cache")).strip()
+        if cache_name:
+            tool_name = uses_low.split("@", 1)[0].split("/", 1)[-1]
+            _record_cache_entry(
+                wf_name, job_name, f"{tool_name}:{cache_name}", is_rel, has_untrusted, u_caches, r_caches
             )
-            for line in restore_lines:
-                if line.strip():
-                    target.append((wf_name, job_name, _normalize_cache_key(line)))
     return findings
 
 
@@ -1041,8 +1476,12 @@ def _compare_caches(u_caches: list[tuple[str, str, str]], r_caches: list[tuple[s
     seen: set[tuple[str, str, str, str, str]] = set()
     for u_wf, u_job, u_pre in u_caches:
         for r_wf, r_job, r_pre in r_caches:
-            if u_pre and r_pre and (u_pre.startswith(r_pre) or r_pre.startswith(u_pre)):
-                key = (u_wf, u_job, r_wf, r_job, r_pre)
+            if (u_wf, u_job) == (r_wf, r_job):
+                continue
+            matches = (u_pre == "" or r_pre == "") or u_pre.startswith(r_pre) or r_pre.startswith(u_pre)
+            if matches:
+                label = r_pre or "<empty-prefix>"
+                key = (u_wf, u_job, r_wf, r_job, label)
                 if key in seen:
                     continue
                 seen.add(key)
@@ -1052,10 +1491,29 @@ def _compare_caches(u_caches: list[tuple[str, str, str]], r_caches: list[tuple[s
                         r_job,
                         "shared-untrusted-cache",
                         "error",
-                        f"Shared cache prefix '{r_pre}' ({u_wf}:{u_job} -> {r_wf}:{r_job})",
+                        f"Shared cache prefix '{label}' ({u_wf}:{u_job} -> {r_wf}:{r_job})",
                     )
                 )
     return findings
+
+
+def _collect_tainted_env_vars(doc: dict[str, Any], job_doc: dict[str, Any]) -> set[str]:
+    tainted: set[str] = set()
+    head_markers = (
+        "github.event.pull_request.head",
+        "github.event.pull_request.merge_commit_sha",
+        "github.head_ref",
+        "github.event.workflow_run.head_sha",
+        "github.event.workflow_run.head_branch",
+        "refs/pull/",
+    )
+    for mapping in (doc.get("env"), job_doc.get("env")):
+        if isinstance(mapping, dict):
+            for k, v in mapping.items():
+                norm = _normalize_context_access(_safe_text(v))
+                if any(m in norm for m in head_markers):
+                    tainted.add(str(k).lower())
+    return tainted
 
 
 def _audit_single(
@@ -1099,9 +1557,18 @@ def _audit_single(
                     wf_name, doc, job_name, job_doc, perms, secret_hits, agent_steps, jobs, vetted_validators
                 )
             )
+        job_tainted = _collect_tainted_env_vars(doc, job_doc)
         for step in steps:
+            step_env = step.get("env")
+            step_tainted = (
+                job_tainted | _collect_tainted_env_vars({}, {"env": step_env})
+                if isinstance(step_env, dict)
+                else job_tainted
+            )
             findings.extend(
-                _audit_step_fr3(wf_name, job_name, step, triggers, perms, has_untrusted, u_caches, r_caches)
+                _audit_step_fr3(
+                    wf_name, job_name, step, triggers, perms, has_untrusted, u_caches, r_caches, step_tainted
+                )
             )
     return findings, errors, u_caches, r_caches
 

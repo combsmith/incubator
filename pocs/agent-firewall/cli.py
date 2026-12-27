@@ -57,10 +57,35 @@ def _write_step_summary(rec: dict[str, Any]) -> None:
         fh.write(body)
 
 
-def _write_json(path: Path | None, data: dict[str, Any]) -> None:
-    if path is not None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+def _refuse_symlink(path: Path) -> None:
+    if path.is_symlink():
+        raise FirewallError("symlink_refused", f"Refusing symlink path: {path}")
+
+
+def _safe_unlink(path: Path | None) -> None:
+    if path is None:
+        return
+    _refuse_symlink(path)
+    if path.exists():
+        path.unlink()
+
+
+def _safe_write_text(path: Path, content: str) -> None:
+    _refuse_symlink(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        path.unlink()
+    path.write_text(content, encoding="utf-8")
+
+
+def _write_json(path: Path | None, data: dict[str, Any]) -> bool:
+    if path is None:
+        return True
+    if path.is_symlink():
+        logger.error("Refusing to write JSON report through symlink: %s", path)
+        return False
+    _safe_write_text(path, json.dumps(data, indent=2, sort_keys=True) + "\n")
+    return True
 
 
 def _split_repo(slug: str) -> tuple[str, str]:
@@ -73,7 +98,7 @@ def _split_repo(slug: str) -> tuple[str, str]:
 def _finalize(
     rec: dict[str, Any], report_path: Path | None, sanitized_path: Path | None, gh_output: Path | None
 ) -> int:
-    _write_json(report_path, rec)
+    wrote_report = _write_json(report_path, rec)
     _write_step_summary(rec)
     _write_github_output(
         {
@@ -81,12 +106,12 @@ def _finalize(
             "trust_tier": str(rec["trust_tier"]),
             "score": str(rec["score"]),
             "sanitized_path": str(sanitized_path) if sanitized_path else "",
-            "report_path": str(report_path) if report_path else "",
+            "report_path": str(report_path) if report_path and wrote_report else "",
         },
         target=gh_output,
     )
     print(json.dumps(rec, sort_keys=True))
-    flagged = rec["decision"] == "quarantine" or rec["error_class"] != "none"
+    flagged = rec["decision"] == "quarantine" or rec["error_class"] != "none" or not wrote_report
     if rec["mode"] == "audit":
         if flagged:
             print(f"::warning title=AgentFirewall (audit)::decision={rec['decision']} error_class={rec['error_class']}")
@@ -95,6 +120,10 @@ def _finalize(
 
 
 def _cmd_audit_workflows(args: argparse.Namespace) -> int:
+    if args.waivers and os.environ.get("GITHUB_EVENT_NAME") == "pull_request" and not Path(args.waivers).is_absolute():
+        print(
+            f"::warning title=AgentFirewall::Loading waivers from relative path '{args.waivers}' on pull_request event; pass a waivers file from the trusted base branch."
+        )
     patterns = DEFAULT_AGENT_PATTERNS + tuple(args.agent_pattern or ())
     res = audit_workflows(
         Path(args.workflows_dir),
@@ -210,9 +239,12 @@ def _cmd_scan_payload(args: argparse.Namespace) -> int:
             and gate.decision != "skip"
             and (mode == "audit" or gate.decision != "quarantine")
         ):
-            sanitized_path.parent.mkdir(parents=True, exist_ok=True)
-            sanitized_path.write_text("\n\n".join(f.enveloped_text for f in extracted.fields) + "\n", encoding="utf-8")
+            _safe_write_text(sanitized_path, "\n\n".join(f.enveloped_text for f in extracted.fields) + "\n")
             out_sanitized = sanitized_path
+        elif sanitized_path is not None:
+            _safe_unlink(sanitized_path)
+        if report_path is not None:
+            _refuse_symlink(report_path)
         trust_tier = gate.trust_tier
         err_cls = "blocked_payload" if gate.decision == "quarantine" else "none"
         rec = build_quarantine_record(

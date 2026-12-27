@@ -960,8 +960,8 @@ jobs:
       - uses: actions/checkout@abc
         with:
           persist-credentials: false
-      - run: curl -f -D headers.txt https://api.github.test/status
       - run: python3 /opt/gates/analyst_check.py
+      - run: curl -f -D headers.txt https://api.github.test/status
       - run: wget --post-data="x=1" https://api.github.test/issues
   skipped_validator:
     needs: [abs_interp]
@@ -1102,3 +1102,328 @@ jobs:
         and "cache_pr.yml:pr_job" in f.message
         for f in res.findings
     )
+
+
+def test_real_repo_waivers_valid_for_current_date() -> None:
+    wf_dir = REPO_ROOT / ".github" / "workflows"
+    waivers_path = REPO_ROOT / ".github" / "agent-firewall-waivers.yml"
+    res = audit_workflows(wf_dir, waivers_path=waivers_path, today=None)
+    assert res.errors == []
+    assert res.ok, f"Unwaived errors today: {[f for f in res.findings if f.severity == 'error' and not f.waived]}"
+
+
+def test_cascade_cycle1_validator_errexit_and_pre_validator_writers(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        "val_bypass.yml",
+        """
+name: ValBypass
+on: [workflow_dispatch]
+permissions: {}
+jobs:
+  analyst:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@abc
+        with:
+          persist-credentials: false
+      - uses: anthropics/claude-code-action@def
+        with:
+          claude_args: --allowedTools "Read,Grep"
+  or_true:
+    needs: [analyst]
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/checkout@abc
+        with:
+          persist-credentials: false
+      - run: python3 validate_gate.py || true
+      - run: python3 post.py
+  true_or:
+    needs: [analyst]
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/checkout@abc
+        with:
+          persist-credentials: false
+      - run: true || python3 validate_gate.py
+      - run: python3 post.py
+  backgrounded:
+    needs: [analyst]
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/checkout@abc
+        with:
+          persist-credentials: false
+      - run: python3 validate_gate.py &
+      - run: python3 post.py
+  set_plus_e:
+    needs: [analyst]
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/checkout@abc
+        with:
+          persist-credentials: false
+      - run: |
+          set +e
+          python3 validate_gate.py
+      - run: python3 post.py
+  custom_shell:
+    needs: [analyst]
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/checkout@abc
+        with:
+          persist-credentials: false
+      - shell: bash {0}
+        run: python3 validate_gate.py
+      - run: python3 post.py
+  audit_mode_action:
+    needs: [analyst]
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/checkout@abc
+        with:
+          persist-credentials: false
+      - uses: ./pocs/agent-firewall
+        with:
+          command: scan-payload
+          mode: audit
+      - run: python3 post.py
+  eval_cmd_action:
+    needs: [analyst]
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/checkout@abc
+        with:
+          persist-credentials: false
+      - uses: ./pocs/agent-firewall
+        with:
+          command: eval
+      - run: python3 post.py
+  pre_val_script:
+    needs: [analyst]
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/checkout@abc
+        with:
+          persist-credentials: false
+      - uses: actions/github-script@abc
+        with:
+          script: console.log("sneaky")
+      - run: python3 validate_gate.py
+      - run: python3 post.py
+  pre_val_clustered_curl:
+    needs: [analyst]
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/checkout@abc
+        with:
+          persist-credentials: false
+      - run: |
+          curl -sd @body.json \
+            https://api.github.test/issues
+      - run: python3 validate_gate.py
+  good_enforce_action:
+    needs: [analyst]
+    permissions:
+      issues: write
+    steps:
+      - uses: Actions/Checkout@abc
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@xyz
+      - uses: ./pocs/agent-firewall
+        with:
+          command: scan-payload
+          mode: enforce
+      - run: python3 post.py
+  bad_case_checkout_missing_pc:
+    needs: [analyst]
+    permissions:
+      issues: write
+    steps:
+      - uses: Actions/Checkout@abc
+      - run: python3 validate_gate.py
+""",
+    )
+    res = audit_workflows(tmp_path / "workflows", today=date(2026, 12, 26))
+    flagged = {f.job for f in res.findings if f.rule == "split-trust-write-job"}
+    for job in (
+        "or_true",
+        "true_or",
+        "backgrounded",
+        "set_plus_e",
+        "custom_shell",
+        "audit_mode_action",
+        "eval_cmd_action",
+        "pre_val_script",
+        "pre_val_clustered_curl",
+        "bad_case_checkout_missing_pc",
+    ):
+        assert job in flagged, f"Expected split-trust-write-job on {job}, got {flagged}"
+    assert "good_enforce_action" not in flagged
+
+
+def test_cascade_cycle1_cli_wrappers_bash_wildcards_write_scopes_settings_and_fr3(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        "cli_wrappers.yml",
+        """
+name: CliWrappers
+on:
+  pull_request_target:
+    types: [opened]
+permissions: {}
+jobs:
+  subst:
+    permissions: write-all
+    steps:
+      - run: RESULT=$(claude -p "hi")
+  npx_pkg:
+    permissions: write-all
+    steps:
+      - run: npx @anthropic-ai/claude-code -p "hi"
+  npx_yes:
+    permissions: write-all
+    steps:
+      - run: npx -y claude -p "hi"
+  timeout_wrap:
+    permissions: write-all
+    steps:
+      - run: timeout 600 claude -p "hi"
+  sudo_wrap:
+    permissions: write-all
+    steps:
+      - run: sudo claude -p "hi"
+  env_flag:
+    permissions: write-all
+    steps:
+      - run: env -i claude -p "hi"
+  if_bang:
+    permissions: write-all
+    steps:
+      - run: |
+          if ! claude -p "hi"; then
+            echo fail
+          fi
+  broad_tools:
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@abc
+        with:
+          persist-credentials: false
+      - uses: anthropics/claude-code-action@def
+        with:
+          claude_args: --allowedTools "Bash(env:*),Bash(xargs:*),Bash(find:*),Bash(npx:*),Bash(python3.12:*),Bash(git:*),Bash(gh:*),Bash(/usr/bin/curl:*),Bash(node -e '1'),Write(**),Edit(./**),Write(.github/**),NotebookEdit" --permission-mode acceptEdits
+  settings_inline:
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@abc
+        with:
+          persist-credentials: false
+      - uses: anthropics/claude-code-action@def
+        with:
+          claude_args: --allowedTools "Read" --settings '{"permissions":{"allow":["Bash(env:*)"],"defaultMode":"bypassPermissions"}}'
+  settings_file:
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@abc
+        with:
+          persist-credentials: false
+      - uses: anthropics/claude-code-action@def
+        with:
+          claude_args: --allowedTools "Read"
+          settings: .claude/settings.json
+  fr3_ext:
+    permissions:
+      contents: write
+    env:
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      DYN_SEC: ${{ secrets[matrix.key] }}
+      FMT_SEC: ${{ format('{0}', secrets) }}
+    steps:
+      - uses: actions/checkout@abc
+        with:
+          ref: ${{ env.HEAD_SHA }}
+      - uses: actions/checkout@abc
+        with:
+          repository: ${{ github.event.pull_request.head.repo.full_name }}
+      - uses: anthropics/claude-code-action@def
+        with:
+          claude_args: --allowedTools "Read"
+      - run: echo "${{ toJSON(github) }}"
+      - uses: actions/setup-node@abc
+        with:
+          cache: npm
+  fr3_other_write:
+    permissions:
+      packages: write
+    steps:
+      - uses: actions/setup-node@abc
+        with:
+          cache: npm
+""",
+    )
+    res = audit_workflows(tmp_path / "workflows", today=date(2026, 12, 26))
+    agent_perm_jobs = {f.job for f in res.findings if f.rule == "agent-write-permission"}
+    for j in ("subst", "npx_pkg", "npx_yes", "timeout_wrap", "sudo_wrap", "env_flag", "if_bang"):
+        assert j in agent_perm_jobs, f"Missed CLI agent job {j}: {agent_perm_jobs}"
+
+    broad = {
+        d for f in res.findings if f.job == "broad_tools" and f.rule == "split-trust-tool-allowlist" for d in f.details
+    }
+    for needle in (
+        "Bash(env:*)",
+        "Bash(xargs:*)",
+        "Bash(find:*)",
+        "Bash(npx:*)",
+        "Bash(python3.12:*)",
+        "Bash(git:*)",
+        "Bash(gh:*)",
+        "Bash(/usr/bin/curl:*)",
+        "Bash(node -e '1')",
+        "unscoped-write:Write(**)",
+        "unscoped-write:Edit(./**)",
+        "sensitive-write:Write(.github/**)",
+        "unscoped-write:NotebookEdit",
+        "flag:acceptEdits",
+    ):
+        assert any(needle in d for d in broad), f"Missing {needle!r} in {broad}"
+
+    si = {
+        d
+        for f in res.findings
+        if f.job == "settings_inline" and f.rule == "split-trust-tool-allowlist"
+        for d in f.details
+    }
+    assert any("Bash(env:*)" in d for d in si)
+    assert "flag:bypassPermissions" in si
+    sf = {
+        d
+        for f in res.findings
+        if f.job == "settings_file" and f.rule == "split-trust-tool-allowlist"
+        for d in f.details
+    }
+    assert "unresolvable:settings" in sf
+
+    fr3_rules = {(f.job, f.rule) for f in res.findings}
+    assert ("fr3_ext", "unsafe-run-interpolation") in fr3_rules
+    assert ("fr3_ext", "prt-head-checkout") in fr3_rules
+    assert ("fr3_other_write", "shared-untrusted-cache") in fr3_rules
+    fr3_sec = {d for f in res.findings if f.job == "fr3_ext" and f.rule == "agent-write-secret" for d in f.details}
+    assert "secrets[<dynamic>]" in fr3_sec and "format(secrets)" in fr3_sec

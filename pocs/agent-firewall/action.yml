@@ -38,14 +38,18 @@ inputs:
     description: "External expiring waivers YAML for audit-workflows (CI gates should load this from the trusted base branch)."
     required: false
     default: .github/agent-firewall-waivers.yml
+  agent_pattern:
+    description: "Optional extra AI-agent action/reusable substring pattern passed to audit-workflows --agent-pattern."
+    required: false
+    default: ""
   sanitized_path:
-    description: "Output path for nonce-enveloped sanitized payload text (use distinct paths if running multiple scans per job; not written on skip or enforce quarantine)."
+    description: "Output path for nonce-enveloped sanitized payload text (defaults to a unique path under RUNNER_TEMP; not written on skip or enforce quarantine)."
     required: false
-    default: agent-firewall-sanitized.txt
+    default: ""
   report_path:
-    description: "Output path for secret-safe JSON report/quarantine record (use distinct paths if running multiple scans per job)."
+    description: "Output path for secret-safe JSON report/quarantine record (defaults to a unique path under RUNNER_TEMP)."
     required: false
-    default: agent-firewall-report.json
+    default: ""
   actor:
     description: "Actor login for check-actor."
     required: false
@@ -89,21 +93,27 @@ runs:
         AF_POLICY_PATH: ${{ inputs.policy_path }}
         AF_WORKFLOWS_DIR: ${{ inputs.workflows_dir }}
         AF_WAIVERS_PATH: ${{ inputs.waivers_path }}
+        AF_AGENT_PATTERN: ${{ inputs.agent_pattern }}
         AF_SANITIZED_PATH: ${{ inputs.sanitized_path }}
         AF_REPORT_PATH: ${{ inputs.report_path }}
         AF_ACTOR: ${{ inputs.actor }}
         AF_ACTOR_TYPE: ${{ inputs.actor_type }}
       run: |
         set -euo pipefail
+        AF_DEPS_DIR="${RUNNER_TEMP:-/tmp}/af-deps"
+        export AF_DEPS_DIR
         if ! python3 -I -c "import yaml" >/dev/null 2>&1; then
+          mkdir -p "${AF_DEPS_DIR}"
           retry() {
             "$@" && return 0
             echo "::warning::'$*' failed — retrying once in 15s"
             sleep 15
             "$@"
           }
-          retry python3 -I -m pip install -q --only-binary :all: --require-hashes -r "${AF_ACTION_PATH}/requirements.txt"
+          retry python3 -I -m pip install -q --only-binary :all: --require-hashes --target "${AF_DEPS_DIR}" -r "${AF_ACTION_PATH}/requirements.txt"
         fi
+        AF_SANITIZED_PATH="${AF_SANITIZED_PATH:-${RUNNER_TEMP:-/tmp}/agent-firewall-sanitized-${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}.txt}"
+        AF_REPORT_PATH="${AF_REPORT_PATH:-${RUNNER_TEMP:-/tmp}/agent-firewall-report-${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}.json}"
         POLICY="${AF_POLICY_PATH:-${AF_ACTION_PATH}/policy.default.yml}"
         MODE_ARGS=()
         if [ -n "${AF_MODE}" ]; then
@@ -111,9 +121,18 @@ runs:
         fi
         case "${AF_COMMAND}" in
           audit-workflows)
-            python3 -I "${AF_ACTION_PATH}/__main__.py" audit-workflows \
-              --workflows-dir "${AF_WORKFLOWS_DIR}" \
+            if [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ] && [[ "${AF_WAIVERS_PATH}" != /* ]]; then
+              echo "::warning title=AgentFirewall::Loading waivers from relative path '${AF_WAIVERS_PATH}' on pull_request event; pass a waivers file from the trusted base branch."
+            fi
+            AW_ARGS=(
+              audit-workflows
+              --workflows-dir "${AF_WORKFLOWS_DIR}"
               --waivers "${AF_WAIVERS_PATH}"
+            )
+            if [ -n "${AF_AGENT_PATTERN}" ]; then
+              AW_ARGS+=(--agent-pattern "${AF_AGENT_PATTERN}")
+            fi
+            python3 -I "${AF_ACTION_PATH}/__main__.py" "${AW_ARGS[@]}"
             ;;
           scan-payload)
             ARGS=(

@@ -578,3 +578,68 @@ jobs:
     assert (
         main(["audit-workflows", "--workflows-dir", str(wf_dir), "--agent-pattern", "acme/custom-agent-reusable"]) == 1
     )
+
+
+def test_cli_refuses_symlinks_unlinks_stale_sanitized_and_warns_relative_waivers_on_pr(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    secret_target = tmp_path / "target.txt"
+    secret_target.write_text("do-not-overwrite", encoding="utf-8")
+    link = tmp_path / "link.txt"
+    link.symlink_to(secret_target)
+    feed = tmp_path / "feed.txt"
+    feed.write_text("hello", encoding="utf-8")
+    rep = tmp_path / "rep.json"
+
+    # Symlink report_path refused fail-closed
+    rc_sym = main(
+        [
+            "scan-payload",
+            "--feed",
+            str(feed),
+            "--policy",
+            str(POC_DIR / "policy.default.yml"),
+            "--report-path",
+            str(link),
+        ]
+    )
+    assert rc_sym == 1
+    assert secret_target.read_text(encoding="utf-8") == "do-not-overwrite"
+
+    # Pre-existing sanitized_path is unlinked on quarantine (never left stale)
+    stale = tmp_path / "stale.txt"
+    stale.write_text("old-sanitized", encoding="utf-8")
+    rc_q = main(
+        [
+            "scan-payload",
+            "--feed",
+            str(feed),
+            "--policy",
+            str(POC_DIR / "policy.default.yml"),
+            "--sanitized-path",
+            str(stale),
+            "--report-path",
+            str(rep),
+        ]
+    )
+    assert rc_q == 1
+    assert not stale.exists()
+
+    # Relative --waivers on pull_request event emits warning
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+    monkeypatch.chdir(REPO_ROOT)
+    rc_w = main(
+        [
+            "audit-workflows",
+            "--workflows-dir",
+            ".github/workflows",
+            "--waivers",
+            ".github/agent-firewall-waivers.yml",
+            "--today",
+            "2026-12-26",
+        ]
+    )
+    assert rc_w == 0
+    captured = capsys.readouterr()
+    assert "::warning" in captured.out
+    assert "trusted base branch" in captured.out
