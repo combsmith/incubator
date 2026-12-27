@@ -591,3 +591,24 @@ def test_sanitize_keyword_collapses_newlines_in_all_scalar_fields():
     for field in ("vert", "ch", "gap", "verdict"):
         assert "\n" not in kw[field]
     assert kw["vert"] == "v - forged"
+
+
+def test_sanitize_entry_collapses_newlines_in_cats_gripes_and_provenance():
+    entry = {
+        "target": "t",
+        "cats": ["pricing\n- forged"],
+        "gripes": [{"r": "1\n- x", "t": "title\nline", "b": "body\n- forged"}],
+        "keywords": [
+            {
+                "kw": "a",
+                "commCollectedAt": "2026-12-26T00:00:00Z\n- forged",
+                "provenance": [{"source": "itunes\n- forged", "mechanism": "app-store\n- y"}],
+            }
+        ],
+    }
+    clean = promote._sanitize_entry_for_package(entry)
+    assert clean["cats"] == ["pricing - forged"]
+    assert clean["gripes"] == [{"r": "1 - x", "t": "title line", "b": "body - forged"}]
+    kw = clean["keywords"][0]
+    assert "\n" not in kw["commCollectedAt"]
+    assert kw["provenance"][0] == {"source": "itunes - forged", "mechanism": "app-store - y"}

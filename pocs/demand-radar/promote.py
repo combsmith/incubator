@@ -226,7 +226,7 @@ def _sanitize_deep_dive(text):
 
 def _sanitize_dict_strings(obj):
     if isinstance(obj, str):
-        return _sanitize_external(obj)
+        return _one_line(obj)
     if isinstance(obj, list):
         return [_sanitize_dict_strings(item) for item in obj]
     if isinstance(obj, dict):
@@ -234,22 +234,13 @@ def _sanitize_dict_strings(obj):
     return obj
 
 
-def _sanitize_keyword(k):
-    clean = _sanitize_dict_strings(k)
-    if isinstance(clean, dict):
-        for field in ("kw", "vert", "ch", "gap", "verdict"):
-            if isinstance(clean.get(field), str):
-                clean[field] = " ".join(clean[field].split())
-    return clean
-
-
 def _sanitize_entry_for_package(entry):
     return {
         **entry,
         "target": _one_line(entry["target"]),
-        "cats": [_sanitize_external(c) for c in (entry.get("cats") or [])],
+        "cats": [_one_line(c) for c in (entry.get("cats") or [])],
         "gripes": [_sanitize_dict_strings(g) for g in (entry.get("gripes") or [])],
-        "keywords": [_sanitize_keyword(k) for k in (entry.get("keywords") or [])],
+        "keywords": [_sanitize_dict_strings(k) for k in (entry.get("keywords") or [])],
     }
 
 
