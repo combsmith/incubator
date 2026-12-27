@@ -60,7 +60,18 @@ def _git_diff(repo_root: Path, base: str, head: str) -> str:
     if git_bin is None:
         raise ValueError("git not found on PATH")
     proc = subprocess.run(
-        [git_bin, "diff", "--no-ext-diff", "--no-renames", "--text", "--unified=0", f"{base}...{head}", "--"],
+        [
+            git_bin,
+            "diff",
+            "--no-color",
+            "--no-textconv",
+            "--no-ext-diff",
+            "--no-renames",
+            "--text",
+            "--unified=0",
+            f"{base}...{head}",
+            "--",
+        ],
         cwd=str(root),
         check=False,
         capture_output=True,

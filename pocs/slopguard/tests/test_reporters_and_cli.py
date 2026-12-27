@@ -6,9 +6,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 import yaml
 
-from cli import main
+from cli import _git_diff, main
 from models import Finding, HttpResponse, ScanReport
 from registries import RegistryClient
 from reporters import format_annotations, format_json, format_markdown, format_sarif
@@ -380,3 +381,39 @@ def test_cli_refuses_symlink_output_and_scans_renamed_file(tmp_path: Path) -> No
         == 2
     )
     assert [f["name"] for f in json.loads(out.getvalue())["findings"]] == ["phantom-renamed"]
+
+
+def test_cli_git_diff_ignores_color_ui_always(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for cmd in [
+        ["init", "-q"],
+        ["config", "user.email", "t@example.test"],
+        ["config", "user.name", "T"],
+    ]:
+        subprocess.run(["git", "-C", str(repo), *cmd], check=True)
+    (repo / "README.md").write_text("base\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "base"], check=True)
+    (repo / "requirements.txt").write_text("phantom-color-pkg==1.0\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "add dep"], check=True)
+
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "color.ui")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "always")
+
+    diff = _git_diff(repo, "HEAD~1", "HEAD")
+    assert "\x1b" not in diff
+
+    cl404 = RegistryClient(transport=lambda u, h, t: HttpResponse(404, {}, b"{}"), max_retries=0)
+    out = io.StringIO()
+    assert (
+        main(
+            ["--repo-root", str(repo), "--base", "HEAD~1", "--head", "HEAD", "--format", "json"],
+            client=cl404,
+            stdout=out,
+        )
+        == 2
+    )
+    assert [f["name"] for f in json.loads(out.getvalue())["findings"]] == ["phantom-color-pkg"]
