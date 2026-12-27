@@ -123,12 +123,18 @@ def test_cli_scan_payload_malformed_json_and_crash_fail_closed(tmp_path: Path, m
     # Simulated scanner crash
     ok = tmp_path / "ok.json"
     ok.write_text(
-        json.dumps({"issue": {"title": "t", "body": "hello", "user": {"login": "dependabot[bot]", "type": "Bot"}}}),
+        json.dumps(
+            {
+                "repository": {"name": "incubator", "owner": {"login": "combsmith"}},
+                "issue": {"title": "t", "body": "hello", "user": {"login": "dependabot[bot]", "type": "Bot"}},
+            }
+        ),
         encoding="utf-8",
     )
     import cli as cli_mod
 
-    monkeypatch.setattr(cli_mod, "scan_payload", lambda _p: (_ for _ in ()).throw(RuntimeError("boom")))
+    monkeypatch.setattr(cli_mod, "scan_payload", lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("boom")))
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
     rc_crash = main(
         [
             "scan-payload",
@@ -136,6 +142,8 @@ def test_cli_scan_payload_malformed_json_and_crash_fail_closed(tmp_path: Path, m
             str(ok),
             "--event-name",
             "issues",
+            "--repo",
+            "combsmith/incubator",
             "--policy",
             str(POC_DIR / "policy.default.yml"),
             "--report-path",
