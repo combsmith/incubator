@@ -243,6 +243,8 @@ def test_singleflight_and_npm_shared_cache_and_safe_redirect() -> None:
     release.set()
     t1.join(timeout=3)
     t2.join(timeout=3)
+    assert not t1.is_alive() and not t2.is_alive()
+    assert sorted(out, key=lambda r: r[1] is None) == [(True, 1234), (True, None)]
     assert calls["https://registry.npmjs.org/shared"] == 1
     assert c.check_npm("shared", True).downloads == 1234
 

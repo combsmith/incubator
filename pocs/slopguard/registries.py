@@ -148,7 +148,8 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
 
     def connect(self) -> None:
         port = self.port or 443
-        ips = validate_https_url(f"https://{self.host}:{port}/", resolver=self._resolver)
+        host_part = f"[{self.host}]" if ":" in self.host and not self.host.startswith("[") else self.host
+        ips = validate_https_url(f"https://{host_part}:{port}/", resolver=self._resolver)
         last_exc: OSError | None = None
         raw_sock: socket.socket | None = None
         for ip in ips:

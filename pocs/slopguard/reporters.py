@@ -24,6 +24,11 @@ def _esc_md(text: str) -> str:
     return text.replace("|", r"\|").replace("`", r"\`").replace("\r\n", " ").replace("\n", " ").replace("\r", " ")
 
 
+def _esc_code(text: str) -> str:
+    """Escape text for an inline code span: backslashes are literal there, so swap backticks out."""
+    return _esc_md(text).replace(r"\`", "'")
+
+
 def _esc_ann(text: str, prop: bool = False) -> str:
     out = text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
     return out.replace(":", "%3A").replace(",", "%2C") if prop else out
@@ -100,7 +105,7 @@ def format_markdown(report: ScanReport) -> str:
     for f in report.findings:
         loc = f"{f.file}:{max(1, f.line)}" if f.file else "-"
         lines.append(
-            f"| `{f.status}` | `{f.rule_id}` | `{f.ecosystem}` | `{_esc_md(f.name)}` | `{_esc_md(loc)}` | {_esc_md(f.message)} |"
+            f"| `{f.status}` | `{f.rule_id}` | `{f.ecosystem}` | `{_esc_code(f.name)}` | `{_esc_code(loc)}` | {_esc_md(f.message)} |"
         )
     lines.extend(
         [
