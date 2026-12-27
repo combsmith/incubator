@@ -236,8 +236,10 @@ def _sanitize_dict_strings(obj):
 
 def _sanitize_keyword(k):
     clean = _sanitize_dict_strings(k)
-    if isinstance(clean, dict) and isinstance(clean.get("kw"), str):
-        clean["kw"] = " ".join(clean["kw"].split())
+    if isinstance(clean, dict):
+        for field in ("kw", "vert", "ch", "gap", "verdict"):
+            if isinstance(clean.get(field), str):
+                clean[field] = " ".join(clean[field].split())
     return clean
 
 

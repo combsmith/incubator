@@ -580,3 +580,14 @@ def test_sanitize_entry_collapses_newlines_in_target_and_keyword():
     out = promote._sanitize_entry_for_package(entry)
     assert "\n" not in out["target"]
     assert out["keywords"][0]["kw"] == "a b"
+
+
+def test_sanitize_keyword_collapses_newlines_in_all_scalar_fields():
+    entry = {
+        "target": "t",
+        "keywords": [{"kw": "a", "vert": "v\n- forged", "ch": "c\n- forged", "gap": "g\n- x", "verdict": "d\n- y"}],
+    }
+    kw = promote._sanitize_entry_for_package(entry)["keywords"][0]
+    for field in ("vert", "ch", "gap", "verdict"):
+        assert "\n" not in kw[field]
+    assert kw["vert"] == "v - forged"
