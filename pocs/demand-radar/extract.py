@@ -32,6 +32,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import UTC, datetime
 
 from errors import StageError, ThrottleError, run_cli
+from generate_keywords import TOOLS
 from records import compute_recheck_by, upsert_jsonl
 
 ITUNES_SEARCH = "https://itunes.apple.com/search"
@@ -48,6 +49,15 @@ CREDIBLE_MIN_RATINGS = 50
 TOP_N = 8
 STOP = {"app", "apps", "the", "for", "best", "free", "pro", "plus", "with", "your"}
 RELEVANCE_THRESHOLD = 0.6
+# Words that say what KIND of tool a keyword asks for, not what it is about.
+TOOL_WORDS = set(TOOLS) | {"maker", "keeper", "alternative"}
+# A description is about the subject when it says so early on, or more than once; one late mention
+# ("...gardening, canning, camping") is a passing reference.
+SUBJECT_EARLY_WORDS = 100
+SUBJECT_MIN_MENTIONS = 2
+# Stamped on supply data matched by subject. Data without it may name a leader that only shares the
+# tool word ("cbt calculator" -> a plain calculator); export_dashboard.disruption() re-checks it.
+MATCH_RULE = "subject"
 
 
 # Cross-domain App Store genres that should not satisfy a vertical unless the query asks for them.
@@ -144,12 +154,51 @@ def days_since(iso):
         return None
 
 
+def _words(text):
+    return re.findall(r"[a-z0-9]+", (text or "").lower())
+
+
 def content_tokens(term):
-    return [w for w in re.findall(r"[a-z0-9]+", (term or "").lower()) if w not in STOP and len(w) >= 4]
+    """The keyword's words without filler. Short words stay: in "cbt calculator" or "mod timer" the
+    short word is the whole subject."""
+    return [w for w in _words(term) if w not in STOP and len(w) >= 2]
+
+
+def subject_tokens(term):
+    """What the keyword is about: its content words without a trailing tool word."""
+    toks = content_tokens(term)
+    return toks[:-1] if len(toks) > 1 and toks[-1] in TOOL_WORDS else toks
+
+
+def _same_word(a, b):
+    """Equal, or one is the other plus an ending ("recipe"/"recipes", "mirror"/"mirroring")."""
+    short, long = sorted((a, b), key=len)
+    return a == b or long == short + "s" or (len(short) >= 5 and long.startswith(short))
+
+
+def _in_words(token, words):
+    return any(_same_word(token, w) for w in words)
+
+
+def subject_in_name(term, name):
+    """Every subject word of `term` appears in the app name."""
+    subject, words = subject_tokens(term), _words(name)
+    return bool(subject) and all(_in_words(t, words) for t in subject)
+
+
+def _described(token, desc_words):
+    hits = [i for i, w in enumerate(desc_words) if _same_word(token, w)]
+    return len(hits) >= SUBJECT_MIN_MENTIONS or bool(hits and hits[0] < SUBJECT_EARLY_WORDS)
+
+
+def about_subject(term, app):
+    """Every subject word of `term` is in the app's name, or its description is about it."""
+    name, desc = _words(app.get("trackName")), _words(app.get("description"))
+    return all(_in_words(t, name) or _described(t, desc) for t in subject_tokens(term))
 
 
 def _word_set(text):
-    return set(re.findall(r"[a-z0-9]+", (text or "").lower()))
+    return set(_words(text))
 
 
 def relevance_score(term, app):
@@ -160,12 +209,14 @@ def relevance_score(term, app):
     # and admits an unrelated app: tokenize name/description and compare whole tokens.
     name = _word_set(app.get("trackName"))
     desc = _word_set(app.get("description"))
-    score = sum(1.0 if t in name else 0.6 if t in desc else 0.0 for t in toks)
+    score = sum(1.0 if _in_words(t, name) else 0.6 if _in_words(t, desc) else 0.0 for t in toks)
     return score / len(toks)
 
 
 def is_relevant(term, app):
-    return relevance_score(term, app) >= RELEVANCE_THRESHOLD
+    """Enough of the keyword matches AND the app is about its subject. The score alone let a plain
+    calculator with "subscription" in its fine print answer "subscription calculator"."""
+    return relevance_score(term, app) >= RELEVANCE_THRESHOLD and about_subject(term, app)
 
 
 def _genre_allowed_by_query(genre, query_words):
@@ -314,6 +365,7 @@ def to_record(group, term, signal, captured_at):
             "collection_method": "itunes-search-api (supply-only)",
         },
         "supply": {
+            "match_rule": MATCH_RULE,
             "solution_exists": signal["relevant_incumbents"] > 0,
             "best_existing_satisfaction": signal["best_existing_satisfaction"],
             "best_existing_rating": signal["best_existing_rating"],
