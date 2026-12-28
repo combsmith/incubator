@@ -50,7 +50,7 @@ def load_broad():
 def cbonus(m, src=None):
     if m is None:
         return 0
-    corr, thin = COMMUNITY_THRESHOLDS.get(src, (300, 50))
+    corr, thin = COMMUNITY_THRESHOLDS.get(src, COMMUNITY_THRESHOLDS["hackernews"])
     if m >= corr:
         return 2
     return 1 if m >= thin else 0

@@ -63,8 +63,11 @@ lens), so those emit `CANDIDATE*` = "store shows a gap, verify elsewhere."
 **2. Community corroboration (enrich_community.py).** Turns `CANDIDATE*` into a real `CANDIDATE` only when
 community chatter confirms demand (the "≥2 independent mechanisms" rule, #44): at or above the source's
 corroboration cutoff → promote, below its thin cutoff → reject, else WATCH. Cutoffs are per source because the
-units differ (`THRESHOLDS`): Hacker News 300 / 50 posts, StackExchange 25 / 3, Reddit 10 / 2, YouTube
-50,000 / 2,000 summed views.
+units differ (`THRESHOLDS`): Hacker News 50 / 10 posts, StackExchange 10 / 2, Reddit 10 / 2, YouTube
+50,000 / 2,000 summed views. Hacker News, StackExchange and Reddit are searched for the **exact phrase**:
+unquoted, "fuel counter" returned 53,314 Hacker News hits and the phrase itself 3. The first two cutoffs come
+from the measured sample in `labels/community-calibration.json`. Counts stored before this carry no
+`match: phrase` marker; they are ignored on load and counted again (up to `pipeline.COMMUNITY_FILL` a week).
 
 ## Findings from running it (this is the point of the spike)
 
