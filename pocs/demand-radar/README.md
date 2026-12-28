@@ -195,13 +195,20 @@ numbers of the fixed priority set:
    (by last week's board value), then the second best of each, and so on. Ideas past their recheck
    date are hidden on the board (**Show expired** brings them back; your shortlist always shows
    them) and left out of the starter list and the promotion queue.
-4. **Deep-dives** (`deep_dive.run`) on the top `--deep-dives` (3) new board entries by signal /
-   disruption score that have no brief yet.
+4. **Deep-dives** (`deep_dive.run`) on our own ideas and then the top new board entries by signal /
+   disruption score that have no brief yet: `--deep-dives` (3) in all, one per subject.
 5. **`first_seen`** on every record (set by `extract.py`, backfilled from `captured_at`), a
    **New this week** filter on the board (first seen in the last 7 days), deep-dive links, and
    `output/weekly-digest.md`: the slice, which community source ran (YouTube is skipped without
    `YOUTUBE_API_KEY`), the new entries (the same rows as the board filter), newly resented
    leaders, deep-dives written, and what dropped off.
+
+**Our own ideas.** `interests` in `keyword-seeds.json` lists ideas we want to build whatever the radar
+says (now mood tracking and baton twirling). They are scored, rechecked and counted first, get a brief,
+have a section in the digest, and stay on the board (**Our ideas**) even with a `REJECT` verdict.
+
+**One row per idea.** The board shows the best-ranked wording of each subject per vertical; "+N similar"
+or **Every wording** lists the rest.
 
 Limits: iTunes stays at `--rate` (18/min) in the supply pass and the deep-dives, ~19/min in the
 resented scan (4.5 s pacing); the slice costs at most 600 autocomplete calls (`weekly.BROAD_CAP`,

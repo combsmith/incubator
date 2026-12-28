@@ -43,7 +43,7 @@ class _Scan(HTMLParser):
             self.tip_ids.append(a["id"])
             self.tips[a["id"]] = ""
         group = self._group()
-        if (tag == "button" and group) or (tag == "button" and a.get("id") in ("tMA", "tOld")):
+        if (tag == "button" and group) or (tag == "button" and a.get("id") in ("tMA", "tOld", "tOwn", "tAll")):
             self._ctrl = [group or a["id"], tag, a, ""]
         elif tag == "select" and a.get("id") == "sort":
             self.controls.append(["sort", tag, a, ""])
@@ -85,7 +85,7 @@ def _tip_ref(ctrl):
 class TestFilterTooltips:
     def test_every_control_group_is_present(self, scan):
         groups = {c[0] for c in scan.controls}
-        assert {"ch", "gap", "lens", "rate", "tMA", "tOld", "sort", "sort-option"} <= groups
+        assert {"ch", "gap", "lens", "rate", "tMA", "tOld", "tOwn", "tAll", "sort", "sort-option"} <= groups
 
     def test_tips_are_unique_and_non_empty(self, scan):
         assert scan.tip_ids, "no #tips block found"
@@ -117,6 +117,8 @@ class TestFilterTooltips:
             ("gap", "Weak", "thin"),
             ("gap", "Unmatched", "absent-in-store"),
             ("tMA", "Needs MobileAction", "MobileAction search-volume label"),
+            ("tOwn", "Our ideas", "whatever their verdict"),
+            ("tAll", "Every wording", "best-ranked wording"),
             ("tOld", "Show expired", "recheck date"),
             ("lens", "🎯 Disrupt", "1–3★ reviews"),
             ("rate", "Unrated", "stored in this browser"),

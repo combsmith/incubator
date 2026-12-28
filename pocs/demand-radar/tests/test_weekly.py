@@ -200,6 +200,20 @@ class TestSeeds:
             "seed": True,
         }
 
+    def test_interests_are_scored_like_seeds(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(generate_keywords, "VERTICALS", {"a": ("community", "mixed", ["dog"])})
+        seeds = tmp_path / "seeds.json"
+        seeds.write_text(json.dumps({"seeds": {}, "interests": {"a": ["Baton Twirling "]}}), encoding="utf-8")
+        out = tmp_path / "k.jsonl"
+        generate_keywords.run(out=str(out), n_tools=1, seeds_path=str(seeds))
+        assert (read_jsonl(out)[-1]["keyword"], read_jsonl(out)[-1]["seed"]) == ("baton twirling", True)
+        assert generate_keywords.interest_keys(str(seeds)) == {("a", "baton twirling")}
+
+    def test_mood_and_baton_are_committed_interests(self):
+        keys = generate_keywords.interest_keys()
+        assert {("mental-wellness", "mood tracker"), ("niche-sports", "baton twirling")} <= keys
+        assert {v for v, _ in keys} <= set(generate_keywords.VERTICALS)
+
     def test_missing_seed_file_means_no_seeds(self, tmp_path, monkeypatch):
         monkeypatch.setattr(generate_keywords, "VERTICALS", {"a": ("community", "mixed", ["dog"])})
         out = tmp_path / "k.jsonl"
@@ -317,6 +331,19 @@ class TestWeeklyDeepDives:
             {"kw": "first", "vert": "a", "slug": "first", "path": "deepdive/first.md"},
             {"kw": "second", "vert": "b", "slug": "second", "path": "deepdive/second.md"},
         ]
+
+    def test_our_own_idea_comes_first_and_a_subject_gets_one_brief(self, tmp_path, monkeypatch):
+        rows = [
+            {"kw": "tip log", "new": True},
+            {"kw": "tip tracker", "new": True},
+            {"kw": "wifi app", "new": True},
+            {"kw": "mood tracker", "new": False, "own": True},
+        ]
+        data = tmp_path / "dashboard-data.json"
+        data.write_text(json.dumps(rows), encoding="utf-8")
+        monkeypatch.setattr(weekly.deep_dive, "run", lambda keyword, **k: "p")
+        out = weekly.deep_dives(n=3, rate=18, data_path=str(data))
+        assert [d["kw"] for d in out] == ["mood tracker", "tip log", "wifi app"]
 
     def test_a_failed_dive_is_reported_after_the_rest_ran(self, tmp_path, monkeypatch):
         rows = [{"kw": "boom", "vert": "a", "new": True}, {"kw": "fine", "vert": "a", "new": True}]
@@ -439,6 +466,14 @@ class TestDigest:
         assert "## Dropped off the board (1)" in md
         assert "gone idea" in md
         assert "DEGRADED" not in md
+
+    def test_our_ideas_have_a_section_whatever_their_verdict(self):
+        own = drow("mood tracker", new=False, own=True, verdict="REJECT", leaderApp="DailyBean", comm=None)
+        md = self.build(rows=[own])
+        assert "## Our ideas (1)" in md
+        assert "| mood tracker | pets | REJECT |" in md
+        assert "| DailyBean | — |" in md
+        assert "## Our ideas" not in self.build()
 
     def test_names_the_community_source_that_ran(self):
         md = self.build()

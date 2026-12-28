@@ -153,12 +153,17 @@ OUT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "output", "k
 SEEDS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "keyword-seeds.json")
 
 
-def load_seeds(path):
+def load_seeds(path, section="seeds"):
     """{vertical: [phrase, ...]} from the curated seed file; {} when there is none."""
     if not os.path.exists(path):
         return {}
     with open(path, encoding="utf-8") as f:
-        return json.load(f).get("seeds", {})
+        return json.load(f).get(section, {})
+
+
+def interest_keys(path=SEEDS_PATH):
+    """(vertical, keyword) of the ideas we want to build ourselves."""
+    return {(v, p.strip().lower()) for v, phrases in load_seeds(path, "interests").items() for p in phrases}
 
 
 def run(out=OUT_PATH, n_tools=len(TOOLS), seeds_path=SEEDS_PATH):
@@ -166,8 +171,8 @@ def run(out=OUT_PATH, n_tools=len(TOOLS), seeds_path=SEEDS_PATH):
         # TOOLS[:-n] would silently mean "all but the last n"
         raise StageError(f"--tools must be >= 0 (got {n_tools})")
     tools = TOOLS[:n_tools]
-    seeds = load_seeds(seeds_path)
-    for vert in sorted(set(seeds) - set(VERTICALS)):
+    seeds, interests = load_seeds(seeds_path), load_seeds(seeds_path, "interests")
+    for vert in sorted((set(seeds) | set(interests)) - set(VERTICALS)):
         print(f"  ! seeds for unknown vertical {vert!r} skipped (keyword-seeds.json)")
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
     n = 0
@@ -191,7 +196,7 @@ def run(out=OUT_PATH, n_tools=len(TOOLS), seeds_path=SEEDS_PATH):
                     }) + "\n")
                     n += 1
                     c += 1
-            for phrase in seeds.get(vert, []):
+            for phrase in seeds.get(vert, []) + interests.get(vert, []):
                 kw = phrase.strip().lower()
                 if not kw or kw in seen:
                     continue

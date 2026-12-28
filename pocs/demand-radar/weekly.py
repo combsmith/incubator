@@ -23,7 +23,8 @@ import os
 import deep_dive
 import select_priority
 from errors import StageError
-from extract import subject_tokens
+from extract import subject_key
+from generate_keywords import interest_keys
 from patterns import slug
 from records import is_expired, load_current
 
@@ -176,11 +177,12 @@ def board_values(path=DATA_PATH):
 
 
 def select_expired_recheck(today, max_n=20, here=HERE):
-    """Up to `max_n` expired records: the best one of every subject, then the second best of
+    """Up to `max_n` expired records: our own ideas, then the best one of every subject, then the second best of
     every subject, and so on; best board value first, then oldest (PRD FR-5). Oldest-first spent
     the budget on "mood log", "mood diary" and "mood journal" while whole subjects went stale."""
     if max_n <= 0:
         return []
+    interests = interest_keys()
     value = board_values(os.path.join(here, "output", "dashboard-data.json"))
 
     def order(r):
@@ -190,30 +192,33 @@ def select_expired_recheck(today, max_n=20, here=HERE):
     expired = sorted((r for r in load_current(here) if is_expired(r, today)), key=order)
     turn, seen = {}, {}
     for r in expired:
-        subject = " ".join(subject_tokens(r.get("canonical_query")))
+        if (r.get("industry"), r.get("canonical_query")) in interests:
+            turn[id(r)] = 0
+            continue
+        subject = subject_key(r.get("canonical_query"))
         seen[subject] = turn[id(r)] = seen.get(subject, 0) + 1
     expired.sort(key=lambda r: turn[id(r)])  # stable: keeps the value order within a turn
     return expired[:max_n]
 
 
 def deep_dives(n=3, rate=18, data_path=DATA_PATH, written=None):
-    """Write a deep-dive brief for the top `n` NEW board entries that have none yet (the
-    board is already sorted by signal / disruption score). Returns what was written; a dive
+    """Write a deep-dive brief for our own ideas and then the top NEW board entries, `n` in all,
+    that have none yet, one per subject (the board is already sorted by score). Returns what was written; a dive
     that fails is reported after the others ran, so one throttled keyword fails the stage
     (DEGRADED) without costing the rest."""
     written = [] if written is None else written
     if n <= 0:
         return written
     rows = _read_json(data_path, [])
-    todo, slugs = [], set()
-    for r in rows:
+    todo, subjects = [], set()
+    for r in sorted(rows, key=lambda r: not r.get("own")):
         kw = r.get("kw")
         if not kw:
             continue
-        s = slug(kw)
-        if r.get("new") and not r.get("dd") and s not in slugs:
+        subject = subject_key(kw) or slug(kw)
+        if (r.get("new") or r.get("own")) and not r.get("dd") and subject not in subjects:
             todo.append(r)
-            slugs.add(s)
+            subjects.add(subject)
         if len(todo) >= n:
             break
     failed = []

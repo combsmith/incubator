@@ -1,5 +1,5 @@
 {
-  "_comment": "Curated 'real user phrase' seeds (README refinement list): franchise and 'X alternative' searches the domain x tool grid in generate_keywords.py cannot produce. Keys must be verticals from generate_keywords.VERTICALS. The weekly preset scores pending seeds every run, whatever the vertical rotation. Edit freely; add a phrase to bring it into the idea space.",
+  "_comment": "Curated 'real user phrase' seeds (README refinement list): franchise and 'X alternative' searches the domain x tool grid in generate_keywords.py cannot produce. Keys must be verticals from generate_keywords.VERTICALS. The weekly preset scores pending seeds every run, whatever the vertical rotation. Edit freely; add a phrase to bring it into the idea space. `interests` are ideas we want to build ourselves, in the same shape: they are scored like seeds, rechecked and counted first, marked on the board and never dropped or hidden from it, whatever their verdict.",
   "seeds": {
     "gaming-companions": [
       "minecraft world backup",
@@ -52,6 +52,19 @@
     ],
     "music-audio": [
       "ultimate guitar alternative"
+    ]
+  },
+  "interests": {
+    "mental-wellness": [
+      "mood tracker",
+      "mood journal",
+      "mood diary"
+    ],
+    "niche-sports": [
+      "baton twirling",
+      "baton twirler",
+      "baton twirling practice log",
+      "majorette"
     ]
   }
 }
