@@ -80,10 +80,13 @@ tests pass.
 - at least 5 of 8 people interviewed describe a real loss, a near miss or a workaround they use to protect their history;
 - at least 5% of 200 or more relevant visitors press "Buy" at the shown price [ASSUMPTION — threshold set by judgment];
 - a year of Daylio entries imports with every date, mood, activity and note intact;
-- Apple confirms that at least one automatic or one-tap backup route is allowed.
+- Apple confirms that at least one automatic or one-tap backup route is allowed;
+- the cost of reaching visitors, divided by the number who press "Buy", is below the $12.74 a sale would bring in [ASSUMPTION — price and fee tier].
+  Pressing a button is easier than paying, so real costs per sale will be higher. If visits came only from free
+  posts, the owner must first agree on a repeatable way to reach people.
 
-**Park it if** interviewees are content with their free app, or the page falls short. The other two
-conditions may change the design rather than end the idea.
+**Park it if** interviewees are content with their free app, the page falls short, or reaching people
+costs more than a sale brings in. The import and backup conditions may change the design rather than end the idea.
 
 **The case for skipping the test:** if the goal is an app the maintainer wants to use, not a
 business, a small personal build is reasonable. That is a different decision, and should be made openly.
