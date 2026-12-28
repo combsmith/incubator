@@ -357,6 +357,8 @@ class TestWeeklyDeepDives:
             {"kw": "tip tracker", "new": True},
             {"kw": "wifi app", "new": True},
             {"kw": "mood tracker", "new": False, "own": True},
+            {"kw": "baton log", "new": False, "own": True},
+            {"kw": "baton tracker", "new": False, "own": True, "dd": "output/deepdive/baton-tracker.md"},
         ]
         data = tmp_path / "dashboard-data.json"
         data.write_text(json.dumps(rows), encoding="utf-8")

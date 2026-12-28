@@ -212,7 +212,8 @@ def deep_dives(n=3, rate=18, data_path=DATA_PATH, written=None):
     if n <= 0:
         return written
     rows = _read_json(data_path, [])
-    todo, subjects = [], set()
+    todo = []
+    subjects = {subject_key(r["kw"]) or slug(r["kw"]) for r in rows if r.get("kw") and r.get("dd")}
     for r in sorted(rows, key=lambda r: not r.get("own")):
         kw = r.get("kw")
         if not kw:
