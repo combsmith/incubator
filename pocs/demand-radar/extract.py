@@ -268,6 +268,15 @@ def _top_app_entry(app):
     return entry
 
 
+def gap_verdict(gap_type, satisfaction, supply_confidence):
+    """The verdict of the gap lens alone, before the disruption lens can override it."""
+    if gap_type in ("absent-in-store", "nascent", "stale", "low-quality") and satisfaction in ("none", "low"):
+        return "CANDIDATE" if supply_confidence != "low" else "CANDIDATE*"
+    if satisfaction == "medium" or gap_type == "thin":
+        return "WATCH"
+    return "REJECT"
+
+
 def analyze(term, results, discovery_channel=None, vertical=None):
     top = results[:TOP_N]
     relevant = [a for a in top if is_relevant(term, a) and genre_compatible(vertical, term, a)]
@@ -313,12 +322,7 @@ def analyze(term, results, discovery_channel=None, vertical=None):
     else:
         supply_confidence = "medium"
 
-    if gap_type in ("absent-in-store", "nascent", "stale", "low-quality") and satisfaction in ("none", "low"):
-        verdict = "CANDIDATE" if supply_confidence != "low" else "CANDIDATE*"
-    elif satisfaction == "medium" or gap_type == "thin":
-        verdict = "WATCH"
-    else:
-        verdict = "REJECT"
+    verdict = gap_verdict(gap_type, satisfaction, supply_confidence)
 
     # --- DISRUPTION LENS: proven market (high usage) + beatable leader (mediocre rating).
     # The opposite of the gap lens — a crowded, hated category (Quizlet/Splitwise-style) is a

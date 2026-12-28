@@ -237,8 +237,14 @@ class TestExportPure:
             },
         }
         assert dash.disruption(rec) == (0, None, None, False)
+        rec.update(verdict_heuristic="DISRUPT", gap={"gap_type": "served"})
+        rec["supply"]["best_existing_satisfaction"] = "high"
+        assert dash.effective_verdict(rec) == "REJECT"  # not a leftover DISRUPT
+        rec["supply"]["best_existing_satisfaction"] = "medium"
+        assert dash.effective_verdict(rec) == "WATCH"
         rec["supply"]["solutions"].append({"app": "CBT Diary", "rating": 4.0, "rating_count": 9000})
         assert dash.disruption(rec) == (9000, 4.0, "CBT Diary", True)
+        assert dash.effective_verdict(rec) == "DISRUPT"
 
     def test_subject_matched_record_keeps_a_leader_found_by_description(self):
         rec = {
