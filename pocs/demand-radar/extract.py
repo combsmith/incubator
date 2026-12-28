@@ -55,6 +55,7 @@ TOOL_WORDS = set(TOOLS) | {"maker", "keeper", "alternative"}
 # ("...gardening, canning, camping") is a passing reference.
 SUBJECT_EARLY_WORDS = 100
 SUBJECT_MIN_MENTIONS = 2
+WORD_ENDINGS = {"s", "es", "ed", "er", "ers", "ing", "ings"}
 # Stamped on supply data matched by subject. Data without it may name a leader that only shares the
 # tool word ("cbt calculator" -> a plain calculator); export_dashboard.disruption() re-checks it.
 MATCH_RULE = "subject"
@@ -171,9 +172,12 @@ def subject_tokens(term):
 
 
 def _same_word(a, b):
-    """Equal, or one is the other plus an ending ("recipe"/"recipes", "mirror"/"mirroring")."""
+    """Equal, or one is the other plus a grammatical ending ("recipe"/"recipes",
+    "mirror"/"mirroring"). A shared start is not enough: "watermark" is not "water"."""
     short, long = sorted((a, b), key=len)
-    return a == b or long == short + "s" or (len(short) >= 5 and long.startswith(short))
+    if a == b or long == short + "s":
+        return True
+    return len(short) >= 4 and long.startswith(short) and long[len(short) :] in WORD_ENDINGS
 
 
 def _in_words(token, words):
