@@ -8,7 +8,7 @@ status: final
 - **Slug:** `mood-tracker`
 - **Source Discussion:** none. The idea came from the DemandRadar board (https://incubator.combsmith.com/demand-radar/), picked for a brief on 2026-12-28.
 - **Author / owner:** don-petry (owner); AI analyst (draft)
-- **Status:** `ready-for-decision`
+- **Status:** `approved` for the evidence test only
 - **Last updated:** 2026-12-28
 
 **In short:** run a two-week evidence test; do not build the app yet. Removing the paywall is not
@@ -65,6 +65,8 @@ apps and open export. No app reviewed leads with it. Detail: [`market-research.m
 | 5 | Apple allows the backup design | The main feature must change | Ask Apple Developer Support before designing it | — |
 
 ## 7. Recommendation (go / no-go)
+
+**Decision (2026-12-28):** the owner chose to run the evidence test.
 
 **Go for the evidence test only. No-go for building the app today.**
 
