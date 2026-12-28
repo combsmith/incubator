@@ -10,31 +10,17 @@ the keyword's deep-dive brief, when one has been written)."""
 import json
 import math
 import os
-import re
 from datetime import UTC, datetime, timedelta
 
-from extract import genre_compatible
+from extract import MATCH_RULE, gap_verdict, genre_compatible, subject_in_name
 from patterns import slug
 from records import COMMUNITY_THRESHOLDS, first_seen, is_expired, load_current, normalize_community
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 GAP_W = {"absent-in-store": 3, "absent": 3, "nascent": 2, "stale": 2, "low-quality": 2, "thin": 1, "served": 0}
 COMP_W = {"low": 2, "medium": 1, "high": 0}
-STOP = {"app", "apps", "the", "for", "best", "free", "pro", "plus", "with", "your"}
 DISRUPT_USERS, DISRUPT_RATING = 8000, 4.2
 NEW_WINDOW_DAYS = 7  # "New this week": first seen within the last 7 days, today included
-
-
-def toks(q):
-    return [w for w in re.findall(r"[a-z0-9]+", q.lower()) if w not in STOP and len(w) >= 4]
-
-
-def name_rel(name, q):
-    # Whole-word match: tokenize both sides and require every query token to be a WHOLE word
-    # in the name, so "counter" no longer matches "encounter" and picks a wrong leaderApp.
-    t = toks(q)
-    words = set(re.findall(r"[a-z0-9]+", (name or "").lower()))
-    return bool(t) and all(x in words for x in t)
 
 
 def load_labels():
@@ -79,33 +65,41 @@ def load_resented():
 
 
 def disruption(rec):
-    """(market_size, leader_rating, leader_app, is_target). Uses detector fields if present,
-    else derives from stored top-5 via name-relevance (lossy for pre-detector records)."""
+    """(market_size, leader_rating, leader_app, is_target). Trusts the detector's fields when the
+    supply data was matched by subject; otherwise re-derives them from the stored apps whose NAME
+    contains the subject (descriptions are not stored), so an old record cannot pin a leader that
+    only shares the keyword's tool word."""
     sup = rec.get("supply")
     q = rec.get("canonical_query", "")
-    vert = rec.get("industry")
     if sup is None:
         return 0, None, None, False
-    sols = [a for a in sup.get("solutions", []) if genre_compatible(vert, q, a)]
-    if sup.get("market_size") is not None:  # scored with the new detector
-        ms, lr = sup.get("market_size"), sup.get("leader_rating")
+    sols = [a for a in sup.get("solutions", []) if genre_compatible(rec.get("industry"), q, a)]
+    named = [a for a in sols if subject_in_name(q, a.get("app")) and a.get("rating")]
+    lead = max(named, key=lambda a: a.get("rating_count") or 0, default=None)
+    if sup.get("match_rule") == MATCH_RULE and sup.get("market_size") is not None:
+        ms = sup["market_size"]
         # The detector's leader is the relevant incumbent whose review count IS market_size
         # (extract.analyze). Recover it by that count — the rule resented_giants.py keys
         # resented.json on — so a leader that was relevant through its description rather
-        # than its name still resolves. Records with no such match fall back to name relevance.
-        lead = next((a for a in sols if ms and (a.get("rating_count") or 0) == ms and a.get("app")), None)
-        if lead is None:
-            apps = [a for a in sols if name_rel(a.get("app"), q) and a.get("rating")]
-            lead = max(apps, key=lambda a: a.get("rating_count") or 0, default=None)
-        return ms, lr, (lead or {}).get("app"), bool(sup.get("disruption"))
-    apps = [a for a in sols if name_rel(a.get("app"), q) and a.get("rating")]
-    if not apps:
+        # than its name still resolves. Records with no such match fall back to the name.
+        lead = next((a for a in sols if ms and (a.get("rating_count") or 0) == ms and a.get("app")), lead)
+        return ms, sup.get("leader_rating"), (lead or {}).get("app"), bool(sup.get("disruption"))
+    if lead is None:
         return 0, None, None, False
-    lead = max(apps, key=lambda a: a.get("rating_count") or 0)
     ms = lead.get("rating_count") or 0
-    lr = lead.get("rating")
-    lr = round(lr, 2) if lr else None
-    return ms, lr, lead.get("app"), (ms >= DISRUPT_USERS and lr is not None and 1.0 < lr <= DISRUPT_RATING)
+    lr = round(lead["rating"], 2)
+    return ms, lr, lead.get("app"), (ms >= DISRUPT_USERS and 1.0 < lr <= DISRUPT_RATING)
+
+
+def effective_verdict(rec):
+    """The stored verdict, unless it is a DISRUPT whose leader disruption() no longer accepts:
+    then what the gap lens says, so a served market does not stay on the board as an opportunity."""
+    v = rec.get("verdict_heuristic") or ""
+    sup = rec.get("supply")
+    if v != "DISRUPT" or sup is None or disruption(rec)[3]:
+        return v
+    gap = (rec.get("gap") or {}).get("gap_type")
+    return gap_verdict(gap, sup.get("best_existing_satisfaction"), sup.get("supply_confidence"))
 
 
 def wedge_from(rg):
@@ -136,7 +130,7 @@ def main(today=None):
     labels, broad, resented = load_labels(), load_broad(), load_resented()
     out = []
     for r in load_current(HERE):
-        v = r.get("verdict_heuristic", "")
+        v = effective_verdict(r)
         ms, lr, lapp, star_dis = disruption(r)
         rg = resented.get((lapp or "").lower()) if lapp else None
         res_flag = bool(rg and rg.get("resented"))
