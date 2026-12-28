@@ -61,6 +61,8 @@ HTML = os.path.join(HERE, "dashboard.html")
 # resented_giants sleeps this long around each leader's 2-3 iTunes calls: ~19 calls/min,
 # inside the ~20/min limit (its 2.2 s default is for a manual, one-off scan).
 RESENTED_SLEEP = 4.5
+# Records outside the weekly slice that get their missing community count per run (~0.5 s each).
+COMMUNITY_FILL = 600
 
 
 def _today():
@@ -159,7 +161,10 @@ def weekly_stages(stage, a, today, info, dives):
     stage(
         "community enrich (slice)",
         lambda: enrich_community.run(
-            source=enrich_community.default_source(), max_n=a.max, only=weekly.priority_keys()
+            source=enrich_community.default_source(),
+            max_n=a.max,
+            only=weekly.priority_keys(),
+            fill=COMMUNITY_FILL,
         ),
         fatal=False,
     )

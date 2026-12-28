@@ -32,7 +32,7 @@ import urllib.request
 from datetime import UTC, datetime
 
 from errors import StageError, run_cli
-from records import COMMUNITY_THRESHOLDS, normalize_community
+from records import COMMUNITY_THRESHOLDS, drop_loose_counts, normalize_community
 from records import merge as merge_records
 
 UA = "DemandRadar-spike/0.4 (+combsmith/incubator; research)"
@@ -114,20 +114,30 @@ THRESHOLDS = COMMUNITY_THRESHOLDS  # (corroborate_at, too_thin_below) — units 
 BUDGET = {"youtube": 90, "stackexchange": 280, "hackernews": 10_000, "reddit": 900}
 
 
+def _phrase(q):
+    """`q` as a quoted exact phrase. Unquoted, these search APIs count any post that contains
+    the words anywhere (with typos and optional words), which measures English, not demand."""
+    return '"' + q.replace('"', " ").strip() + '"'
+
+
 def hn_mentions(q):
-    url = f"https://hn.algolia.com/api/v1/search?query={urllib.parse.quote(q)}&hitsPerPage=1"
+    params = {"query": _phrase(q), "advancedSyntax": "true", "typoTolerance": "false", "hitsPerPage": 1}
+    url = "https://hn.algolia.com/api/v1/search?" + urllib.parse.urlencode(params)
     req = urllib.request.Request(url, headers={"User-Agent": UA})
     d = json.loads(urllib.request.urlopen(req, timeout=20).read())
     mentions = int(d.get("nbHits", 0))
     return {
         "source": "hackernews",
+        "match": "phrase",
         "mentions": mentions,
         "query": q,
     }
 
 
 def se_mentions(q, site):
-    params = urllib.parse.urlencode({"order": "desc", "sort": "activity", "q": q, "site": site, "filter": "total"})
+    params = urllib.parse.urlencode(
+        {"order": "desc", "sort": "activity", "q": _phrase(q), "site": site, "filter": "total"}
+    )
     if os.environ.get("STACKEXCHANGE_KEY"):
         params += "&key=" + urllib.parse.quote(os.environ["STACKEXCHANGE_KEY"])  # noqa: S106
     req = urllib.request.Request(
@@ -139,6 +149,7 @@ def se_mentions(q, site):
     return {
         "source": "stackexchange",
         "site": site,
+        "match": "phrase",
         "mentions": mentions,
         "quota_remaining": d.get("quota_remaining"),
         "query": q,
@@ -206,13 +217,14 @@ def reddit_token(cid, secret):
 def reddit_mentions(q, token):
     """Community demand = number of relevant Reddit posts for the query (rough signal,
     capped by `limit`; matches the small reddit THRESHOLDS). Needs an OAuth app token."""
-    params = urllib.parse.urlencode({"q": q, "limit": 25, "sort": "relevance", "type": "link"})
+    params = urllib.parse.urlencode({"q": _phrase(q), "limit": 25, "sort": "relevance", "type": "link"})
     req = urllib.request.Request(
         "https://oauth.reddit.com/search?" + params, headers={"User-Agent": UA, "Authorization": f"bearer {token}"}
     )
     opener = urllib.request.build_opener(HTTPSOnlyRedirectHandler())
     d = json.loads(opener.open(req, timeout=20).read())
-    return {"source": "reddit", "mentions": len(d.get("data", {}).get("children", [])), "query": q}
+    mentions = len(d.get("data", {}).get("children", []))
+    return {"source": "reddit", "match": "phrase", "mentions": mentions, "query": q}
 
 
 def fetch_for(record, forced, budget_left, rtoken, dead):
@@ -256,7 +268,7 @@ def recompute(record, cm):
     v = record.get("verdict_heuristic", "")
     if not v.startswith("CANDIDATE") or cm.get("mentions") is None:
         return v, None
-    corr, thin = THRESHOLDS.get(cm.get("source", ""), (300, 50))
+    corr, thin = THRESHOLDS.get(cm.get("source", ""), THRESHOLDS["hackernews"])
     m = cm.get("mentions")
     if m >= corr:
         return "CANDIDATE", "community-corroborated"
@@ -281,6 +293,10 @@ OUT_PATH = os.path.join(HERE, "output", "records.enriched.jsonl")
 def default_source():
     """Forced community source from the environment ("" = auto-route per vertical)."""
     return os.environ.get("DR_COMMUNITY_SOURCE", "")
+
+
+def _has_count(r):
+    return ((r.get("demand") or {}).get("community_metric") or {}).get("mentions") is not None
 
 
 def _load_records_preserving_prior(inp, out, only):
@@ -341,11 +357,19 @@ def _stamp_enrichment(record, cm, collected_at):
     return enriched
 
 
-def run(inp=IN_PATH, out=OUT_PATH, source="", max_n=300, sleep=0.25, only=None):
+def _sizable(r, source):
+    """False when a forced StackExchange run has no site for the record's vertical. Such rows can
+    never get a count, so they would hold the same backlog slots run after run."""
+    return source != "stackexchange" or r.get("industry") in SITE_MAP
+
+
+def run(inp=IN_PATH, out=OUT_PATH, source="", max_n=300, sleep=0.25, only=None, fill=0):
     """Enrich the top survivors while preserving earlier enrichment on untouched records (FR-1c).
 
     `only` (a set of (industry, canonical_query)) narrows the targets to one slice — the weekly
     preset's new keywords. Prior enriched rows are merged when `out` holds valid JSONL.
+    `fill` adds up to that many records outside the slice that have no community count yet
+    (never sized, or sized before exact-phrase counting), so the backlog drains over a few runs.
     """
     # A forced source that cannot work would otherwise "succeed" with every target written
     # as source "none" — fail up front instead. (Auto-routing still just skips youtube.)
@@ -358,7 +382,7 @@ def run(inp=IN_PATH, out=OUT_PATH, source="", max_n=300, sleep=0.25, only=None):
     if source == "youtube" and not has_youtube_key:
         raise StageError("Error: --source youtube requires YOUTUBE_API_KEY. Aborting instead of falling back.")
     base_rows = _load_base_rows(inp)
-    records = _load_records_preserving_prior(inp, out, only)
+    records = drop_loose_counts(_load_records_preserving_prior(inp, out, only), base_rows)
     survivors = [
         r
         for r in records
@@ -366,10 +390,14 @@ def run(inp=IN_PATH, out=OUT_PATH, source="", max_n=300, sleep=0.25, only=None):
             base_rows.get((r.get("industry"), r.get("canonical_query")), r).get("verdict_heuristic") or ""
         ).startswith("REJECT")
     ]
-    if only is not None:
-        survivors = [r for r in survivors if (r.get("industry"), r.get("canonical_query")) in only]
     survivors.sort(key=supply_score, reverse=True)
+    backlog = []
+    if only is not None:
+        rest = [r for r in survivors if (r.get("industry"), r.get("canonical_query")) not in only]
+        backlog = [r for r in rest if not _has_count(r) and _sizable(r, source)][:fill]
+        survivors = [r for r in survivors if (r.get("industry"), r.get("canonical_query")) in only]
     targets = survivors[:max_n] if max_n else survivors  # 0 = no cap (same meaning as extract --max)
+    targets = targets + backlog
     print(f"records={len(records)} survivors={len(survivors)} enriching_top={len(targets)}", flush=True)
 
     rtoken = None

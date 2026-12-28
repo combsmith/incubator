@@ -18,20 +18,14 @@ import json
 import os
 
 from export_dashboard import effective_verdict
-from records import load_current
+from records import COMMUNITY_THRESHOLDS, load_current
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 GAP_W = {"absent-in-store": 3, "absent": 3, "nascent": 2, "stale": 2, "low-quality": 2, "thin": 1, "served": 0}
 COMP_W = {"low": 2, "medium": 1, "high": 0}
 # Community strength is normalized PER SOURCE: mention units differ wildly (YouTube summed
 # views vs. HN/StackExchange/Reddit post counts), so the bonus uses each source's
-# (corroborate, thin) cutoffs instead of one raw count. Mirrors enrich_community.THRESHOLDS.
-COMMUNITY_THRESHOLDS = {
-    "youtube": (50_000, 2_000),
-    "hackernews": (300, 50),
-    "stackexchange": (25, 3),
-    "reddit": (10, 2),
-}
+# (corroborate, thin) cutoffs from records.COMMUNITY_THRESHOLDS instead of one raw count.
 
 
 def load_labels():
@@ -49,7 +43,7 @@ def community_bonus(rec):
     m = cm.get("mentions")
     if m is None:
         return 0, None
-    corr, thin = COMMUNITY_THRESHOLDS.get(cm.get("source"), (300, 50))
+    corr, thin = COMMUNITY_THRESHOLDS.get(cm.get("source"), COMMUNITY_THRESHOLDS["hackernews"])
     if m >= corr:
         return 2, m
     return (1 if m >= thin else 0), m
