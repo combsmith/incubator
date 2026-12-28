@@ -1352,6 +1352,464 @@ def _audit_checkout_ref(
     return bool(run_cmd and RUN_PR_CHECKOUT_RE.search(_strip_shell_comments(run_cmd)))
 
 
+def _is_inline_firewall_step(step: dict[str, Any], vetted_validators: tuple[str, ...]) -> bool:
+    uses = _safe_text(step.get("uses")).strip()
+    if not uses:
+        return False
+    base = uses.split("@", 1)[0].rstrip("/").lower()
+    if not any(base == v.rstrip("/").lower() for v in vetted_validators):
+        return False
+    step_with = _as_dict(step.get("with"))
+    cmd = _safe_text(step_with.get("command")).strip().lower()
+    return cmd not in {"audit-workflows", "eval"}
+
+
+_ALLOWED_DECISIONS = frozenset({"'invoke_sanitized'", "'read_only_only'"})
+_MAX_EXPR_DEPTH = 64
+_SINGLE_CHAR_TOKENS = frozenset({"(", ")", "[", "]", "!", "<", ">"})
+_WORD_STOP_CHARS = frozenset({"(", ")", "[", "]", "!", "&", "|", "=", "<", ">", "'"})
+
+
+def _tokenize_gha_expr(expr: str) -> list[str] | None:
+    """Linearly tokenize a GitHub Actions boolean expression (no backtracking regex)."""
+    tokens: list[str] = []
+    i = 0
+    n = len(expr)
+    while i < n:
+        ch = expr[i]
+        if ch.isspace():
+            i += 1
+            continue
+        two = expr[i : i + 2]
+        if two in {"&&", "||", "==", "!=", "<=", ">="}:
+            tokens.append(two)
+            i += 2
+            continue
+        if ch in _SINGLE_CHAR_TOKENS:
+            tokens.append(ch)
+            i += 1
+            continue
+        if ch == "'":
+            j = i + 1
+            while j < n:
+                if expr[j] == "'":
+                    if j + 1 < n and expr[j + 1] == "'":
+                        j += 2
+                        continue
+                    break
+                j += 1
+            if j >= n:
+                return None
+            tokens.append(expr[i : j + 1])
+            i = j + 1
+            continue
+        j = i
+        while j < n and not expr[j].isspace() and expr[j] not in _WORD_STOP_CHARS:
+            j += 1
+        if j == i:
+            return None
+        tokens.append(expr[i:j])
+        i = j
+    return tokens
+
+
+def _is_decision_ref(ref_tokens: list[str], fw_id: str, scope: str = "steps") -> bool:
+    fw_low = fw_id.lower()
+    if len(ref_tokens) == 1:
+        return ref_tokens[0].lower() == f"{scope}.{fw_low}.outputs.decision"
+    if (
+        len(ref_tokens) == 5
+        and ref_tokens[0].lower() == scope
+        and ref_tokens[1] == "["
+        and ref_tokens[2].startswith("'")
+        and ref_tokens[2][1:-1].replace("''", "'").lower() == fw_low
+        and ref_tokens[3] == "]"
+        and ref_tokens[4].lower() == ".outputs.decision"
+    ):
+        return True
+    return False
+
+
+def _parse_and_check_decision(tokens: list[str], fw_id: str, scope: str = "steps") -> bool:
+    """Return True iff the parsed boolean expression guarantees decision in {invoke_sanitized, read_only_only}."""
+    pos = 0
+
+    def parse_or(depth: int = 0) -> bool | None:
+        nonlocal pos
+        left = parse_and(depth)
+        if left is None:
+            return None
+        ok = left
+        while pos < len(tokens) and tokens[pos] == "||":
+            pos += 1
+            right = parse_and(depth)
+            if right is None:
+                return None
+            ok = ok and right
+        return ok
+
+    def parse_and(depth: int = 0) -> bool | None:
+        nonlocal pos
+        left = parse_unary(depth)
+        if left is None:
+            return None
+        ok = left
+        while pos < len(tokens) and tokens[pos] == "&&":
+            pos += 1
+            right = parse_unary(depth)
+            if right is None:
+                return None
+            ok = ok or right
+        return ok
+
+    def parse_unary(depth: int = 0) -> bool | None:
+        nonlocal pos
+        if depth > _MAX_EXPR_DEPTH or pos >= len(tokens):
+            return None
+        tok = tokens[pos]
+        if tok == "!":
+            pos += 1
+            inner = parse_unary(depth + 1)
+            return None if inner is None else False
+        if tok == "(":
+            pos += 1
+            inner = parse_or(depth + 1)
+            if inner is None or pos >= len(tokens) or tokens[pos] != ")":
+                return None
+            pos += 1
+            return inner
+        start = pos
+        while pos < len(tokens) and tokens[pos] not in {"||", "&&", ")"}:
+            if tokens[pos] == "(":
+                paren_depth = 1
+                pos += 1
+                while pos < len(tokens) and paren_depth > 0:
+                    paren_depth += (tokens[pos] == "(") - (tokens[pos] == ")")
+                    pos += 1
+                if paren_depth != 0:
+                    return None
+                continue
+            pos += 1
+        atom = tokens[start:pos]
+        if not atom:
+            return None
+        if atom.count("==") == 1:
+            eq_idx = atom.index("==")
+            lhs, rhs = atom[:eq_idx], atom[eq_idx + 1 :]
+            if len(rhs) == 1 and rhs[0].lower() in _ALLOWED_DECISIONS and _is_decision_ref(lhs, fw_id, scope):
+                return True
+            if len(lhs) == 1 and lhs[0].lower() in _ALLOWED_DECISIONS and _is_decision_ref(rhs, fw_id, scope):
+                return True
+        return False
+
+    result = parse_or()
+    return bool(result) and pos == len(tokens)
+
+
+def _if_gates_decision(cond: Any, fw_id: str, scope: str = "steps") -> bool:
+    if not isinstance(cond, str):
+        return False
+    if "${{" in cond or "}}" in cond:
+        # GitHub Actions turns any field with characters outside a single ${{ ... }}
+        # (including trailing '\n' from YAML block scalars `|`/`>` or outer spaces)
+        # into a non-empty format string, which evaluates as truthy.
+        if not (cond.startswith("${{") and cond.endswith("}}")):
+            return False
+        expr = cond[3:-2].strip()
+        if "${{" in expr or "}}" in expr:
+            return False
+    else:
+        expr = cond.strip()
+    if not expr:
+        return False
+    tokens = _tokenize_gha_expr(expr)
+    if not tokens:
+        return False
+    if any(not tok.startswith("'") and ("${{" in tok or "}}" in tok) for tok in tokens):
+        return False
+    for idx in range(len(tokens) - 1):
+        if tokens[idx].lower() in {"always", "failure", "cancelled"} and tokens[idx + 1] == "(":
+            return False
+    return _parse_and_check_decision(tokens, fw_id, scope)
+
+
+def _audit_inline_decision_gates(
+    wf_name: str,
+    job_name: str,
+    steps: list[dict[str, Any]],
+    patterns: tuple[str, ...],
+    vetted_validators: tuple[str, ...],
+    upstream_gated: bool = False,
+) -> list[Finding]:
+    findings: list[Finding] = []
+    has_fw = any(_is_inline_firewall_step(s, vetted_validators) for s in steps)
+    fw_ids: list[str] = []
+    for step in steps:
+        if _is_inline_firewall_step(step, vetted_validators):
+            fw_ids.append(_safe_text(step.get("id")).strip())
+            continue
+        if not (_matches_agent(_safe_text(step.get("uses")), patterns) or _is_cli_agent_run(step)):
+            continue
+        if fw_ids:
+            gated = all(fid and _if_gates_decision(step.get("if"), fid) for fid in fw_ids)
+        else:
+            # Agent step running before the job's first firewall step: only a valid upstream gate covers it.
+            gated = upstream_gated or not has_fw
+        if not gated:
+            findings.append(
+                Finding(
+                    wf_name,
+                    job_name,
+                    "missing-decision-gate",
+                    "error",
+                    "Inline agent step must follow AgentFirewall and gate 'if:' on steps.<id>.outputs.decision",
+                )
+            )
+    return findings
+
+
+def _needs_list(job_doc: dict[str, Any]) -> set[str]:
+    needs = job_doc.get("needs")
+    if isinstance(needs, str):
+        return {needs}
+    if isinstance(needs, list):
+        return {n for n in needs if isinstance(n, str)}
+    return set()
+
+
+def _reachable(starts: set[str], dependents: dict[str, list[str]]) -> set[str]:
+    """Return all job names strictly downstream of `starts` (including via cycle)."""
+    seen: set[str] = set()
+    queue: deque[str] = deque()
+    for start in starts:
+        queue.extend(dependents.get(start, ()))
+    while queue:
+        cur = queue.popleft()
+        if cur in seen:
+            continue
+        seen.add(cur)
+        queue.extend(dependents.get(cur, ()))
+    return seen
+
+
+def _job_need_names(job_doc: dict[str, Any]) -> list[str]:
+    needs = job_doc.get("needs")
+    if isinstance(needs, (str, int, float, bool)):
+        return [str(needs)]
+    if isinstance(needs, list):
+        return [str(p) for p in needs if isinstance(p, (str, int, float, bool))]
+    return []
+
+
+def _classify_gate_and_agent_jobs(
+    jobs: dict[str, Any],
+    patterns: tuple[str, ...],
+    vetted_validators: tuple[str, ...],
+    skip_jobs: set[str],
+) -> tuple[list[tuple[str, dict[str, Any]]], list[tuple[str, dict[str, Any], bool]]]:
+    """Return dedicated firewall gate jobs (name, job) and agent jobs (name, job, has_inline_firewall)."""
+    gate_candidates: list[tuple[str, dict[str, Any]]] = []
+    agent_jobs: list[tuple[str, dict[str, Any], bool]] = []
+    for name, job in jobs.items():
+        if not isinstance(job, dict) or str(name) in skip_jobs:
+            continue
+        steps = [s for s in (job.get("steps") or []) if isinstance(s, dict)]
+        has_fw = any(_is_inline_firewall_step(s, vetted_validators) for s in steps)
+        has_agent = _matches_agent(_safe_text(job.get("uses")), patterns) or any(
+            _matches_agent(_safe_text(s.get("uses")), patterns) or _is_cli_agent_run(s) for s in steps
+        )
+        if has_fw and not has_agent:
+            gate_candidates.append((str(name), job))
+        elif has_agent:
+            agent_jobs.append((str(name), job, has_fw))
+    dependents: dict[str, list[str]] = {}
+    for child_key, child_doc in jobs.items():
+        if not isinstance(child_doc, dict):
+            continue
+        for parent_str in _job_need_names(child_doc):
+            dependents.setdefault(parent_str, []).append(str(child_key))
+    agent_names = {name for name, _, _ in agent_jobs}
+    downstream_of_agents = _reachable(agent_names, dependents)
+    gate_jobs = [
+        (g_name, g_job)
+        for g_name, g_job in gate_candidates
+        if not (g_name in downstream_of_agents and not (_reachable({g_name}, dependents) & agent_names))
+    ]
+    return gate_jobs, agent_jobs
+
+
+def _gate_publishes_firewall_decision(job: dict[str, Any], vetted_validators: tuple[str, ...]) -> bool:
+    """True when the gate job's outputs.decision is exactly a firewall step's steps.<id>.outputs.decision."""
+    raw_decision = _as_dict(job.get("outputs")).get("decision")
+    if not isinstance(raw_decision, str):
+        return False
+    if not (raw_decision.startswith("${{") and raw_decision.endswith("}}")):
+        return False
+    inner = raw_decision[3:-2].strip()
+    if "${{" in inner or "}}" in inner:
+        return False
+    tokens = _tokenize_gha_expr(inner)
+    if not tokens:
+        return False
+    for step in job.get("steps") or []:
+        if isinstance(step, dict) and _is_inline_firewall_step(step, vetted_validators):
+            fid = _safe_text(step.get("id")).strip()
+            if fid and _is_decision_ref(tokens, fid):
+                return True
+    return False
+
+
+_RAW_EVENT_PATH_RE = re.compile(r"\bGITHUB_EVENT_PATH\b|\bgithub\.event_path\b")
+
+
+def _text_reads_raw_event(text: str) -> bool:
+    return _has_unsafe_interpolation(text) or bool(_RAW_EVENT_PATH_RE.search(text))
+
+
+def _mapping_reads_raw_event(mapping: Any) -> bool:
+    return isinstance(mapping, dict) and any(isinstance(v, str) and _text_reads_raw_event(v) for v in mapping.values())
+
+
+def _step_reads_raw_event(step: dict[str, Any], patterns: tuple[str, ...], vetted_validators: tuple[str, ...]) -> bool:
+    if _is_inline_firewall_step(step, vetted_validators):
+        return False
+    run_cmd = _safe_text(step.get("run"))
+    if _mapping_reads_raw_event(step.get("env")) or (run_cmd and _RAW_EVENT_PATH_RE.search(run_cmd)):
+        return True
+    if not (_matches_agent(_safe_text(step.get("uses")), patterns) or _is_cli_agent_run(step)):
+        return False
+    return _mapping_reads_raw_event(step.get("with")) or bool(run_cmd and _has_unsafe_interpolation(run_cmd))
+
+
+def _agent_step_reads_raw_event(
+    doc: dict[str, Any],
+    job: dict[str, Any],
+    patterns: tuple[str, ...],
+    vetted_validators: tuple[str, ...],
+) -> bool:
+    if (
+        _mapping_reads_raw_event(doc.get("env"))
+        or _mapping_reads_raw_event(job.get("env"))
+        or _mapping_reads_raw_event(_as_dict(job.get("container")).get("env"))
+    ):
+        return True
+    if _matches_agent(_safe_text(job.get("uses")), patterns) and (
+        _mapping_reads_raw_event(job.get("with")) or _mapping_reads_raw_event(job.get("secrets"))
+    ):
+        return True
+    return any(
+        isinstance(s, dict) and _step_reads_raw_event(s, patterns, vetted_validators) for s in (job.get("steps") or [])
+    )
+
+
+def _job_has_agent_before_fw(
+    job: dict[str, Any], patterns: tuple[str, ...], vetted_validators: tuple[str, ...]
+) -> bool:
+    seen_fw = False
+    for step in job.get("steps") or []:
+        if not isinstance(step, dict):
+            continue
+        if _is_inline_firewall_step(step, vetted_validators):
+            seen_fw = True
+        elif not seen_fw and (_matches_agent(_safe_text(step.get("uses")), patterns) or _is_cli_agent_run(step)):
+            return True
+    return False
+
+
+def _if_mentions_need(if_expr: Any, job_id: str) -> bool:
+    if not isinstance(if_expr, str):
+        return False
+    low = if_expr.lower()
+    jid = job_id.lower()
+    return (
+        f"needs.{jid}.outputs.decision" in low
+        or f"needs['{jid}'].outputs.decision" in low
+        or f'needs["{jid}"].outputs.decision' in low
+    )
+
+
+def _upstream_mixed_gates(
+    name: str,
+    job: dict[str, Any],
+    has_fw: bool,
+    mixed_map: dict[str, dict[str, Any]],
+    patterns: tuple[str, ...],
+    vetted_validators: tuple[str, ...],
+) -> list[str]:
+    needs = _needs_list(job)
+    agent_first = has_fw and _job_has_agent_before_fw(job, patterns, vetted_validators)
+    return [
+        m
+        for m in mixed_map
+        if m != name and m in needs and (not has_fw or agent_first or _if_mentions_need(job.get("if"), m))
+    ]
+
+
+def _audit_cross_job_decision_gates(
+    wf_name: str,
+    doc: dict[str, Any],
+    jobs: dict[str, Any],
+    patterns: tuple[str, ...],
+    vetted_validators: tuple[str, ...],
+    skip_jobs: set[str],
+) -> list[Finding]:
+    """FR-2 split topology: each model job must need: and gate on its own upstream firewall gate job."""
+    gate_jobs, agent_jobs = _classify_gate_and_agent_jobs(jobs, patterns, vetted_validators, skip_jobs)
+    if not agent_jobs:
+        return []
+    findings: list[Finding] = []
+
+    def flag(job_name: str, message: str) -> None:
+        findings.append(Finding(wf_name, job_name, "missing-decision-gate", "error", message))
+
+    gate_names_list = [g for g, _ in gate_jobs]
+    gate_map = dict(gate_jobs)
+    mixed_map = {name: job for name, job, has_fw in agent_jobs if has_fw}
+    per_job_gates: dict[str, list[str]] = {}
+    used_sources: set[str] = set()
+    for name, job, has_fw in agent_jobs:
+        needs = _needs_list(job)
+        ded_gates = [g for g in gate_names_list if g in needs]
+        mix_gates = _upstream_mixed_gates(name, job, has_fw, mixed_map, patterns, vetted_validators)
+        mine = ded_gates + mix_gates
+        per_job_gates[name] = mine
+        used_sources.update(mine)
+    for src_name in sorted(used_sources):
+        src_job = gate_map[src_name] if src_name in gate_map else mixed_map[src_name]
+        if not _gate_publishes_firewall_decision(src_job, vetted_validators):
+            flag(src_name, "Gate job outputs.decision must be ${{ steps.<firewall_step_id>.outputs.decision }}")
+    for name, job, has_fw in agent_jobs:
+        my_gates = per_job_gates[name]
+        if not my_gates and gate_jobs and not has_fw:
+            flag(name, "Model job must list its firewall gate job in needs: and gate 'if:' on its decision output")
+        for gate in my_gates:
+            if not _if_gates_decision(job.get("if"), gate, "needs"):
+                flag(name, f"Model job must gate 'if:' on needs.{gate}.outputs.decision")
+        if my_gates and _agent_step_reads_raw_event(doc, job, patterns, vetted_validators):
+            flag(name, "Model job behind a firewall gate must consume the sanitized artifact, not the raw event")
+    return findings
+
+
+def _upstream_gated(
+    job_name: str,
+    jobs: dict[str, Any],
+    patterns: tuple[str, ...],
+    vetted_validators: tuple[str, ...],
+    skip_jobs: set[str],
+) -> bool:
+    gate_jobs, agent_jobs = _classify_gate_and_agent_jobs(jobs, patterns, vetted_validators, skip_jobs)
+    gate_map = {**dict(gate_jobs), **{n: j for n, j, hf in agent_jobs if hf and n != str(job_name)}}
+    job = next((v for k, v in jobs.items() if str(k) == str(job_name) and isinstance(v, dict)), None)
+    if job is None:
+        return False
+    mine = [g for g in gate_map if g in _needs_list(job)]
+    return bool(mine) and all(
+        _if_gates_decision(job.get("if"), g, "needs")
+        and _gate_publishes_firewall_decision(gate_map[g], vetted_validators)
+        for g in mine
+    )
+
+
 def _audit_step_fr3(
     wf_name: str,
     job_name: str,
@@ -1384,8 +1842,10 @@ def _audit_step_fr3(
         findings.append(
             Finding(wf_name, job_name, "prt-head-checkout", "error", "Untrusted trigger checks out PR head ref")
         )
-    is_rel = bool(RELEASE_JOB_RE.search(job_name)) or any(
-        perms.get(sc) == "write" for sc in ("packages", "contents", "id-token", "pages")
+    is_rel = (
+        bool(RELEASE_JOB_RE.search(job_name))
+        or "__default__" in perms
+        or any(perms.get(sc) == "write" for sc in ("packages", "contents", "id-token", "pages"))
     )
     if uses_low.startswith("actions/cache"):
         if isinstance(step_with.get("key"), str):
@@ -1405,6 +1865,34 @@ def _audit_step_fr3(
             _record_cache_entry(
                 wf_name, job_name, f"{tool_name}:{cache_name}", is_rel, has_untrusted, u_caches, r_caches
             )
+    return findings
+
+
+def _audit_gate_job_privileges(
+    wf_name: str, job_name: str, perms: dict[str, str], secret_hits: list[str]
+) -> list[Finding]:
+    """FR-2: a dedicated firewall gate job must hold explicit read-only permissions and no privileged secrets."""
+    findings: list[Finding] = []
+    writes = sorted(k for k, v in perms.items() if v == "write")
+    if writes:
+        msg, details = f"Firewall gate job write scope(s): {', '.join(writes)}", tuple(writes)
+    elif "__default__" in perms:
+        msg, details = "Firewall gate job has invalid or omitted permissions block", (perms["__default__"],)
+    else:
+        msg, details = "", ()
+    if msg:
+        findings.append(Finding(wf_name, job_name, "agent-write-permission", "error", msg, details=details))
+    if secret_hits:
+        findings.append(
+            Finding(
+                wf_name,
+                job_name,
+                "agent-write-secret",
+                "error",
+                f"Firewall gate job privileged secret(s): {', '.join(secret_hits)}",
+                details=tuple(secret_hits),
+            )
+        )
     return findings
 
 
@@ -1544,8 +2032,11 @@ def _audit_single(
             if job_errs:
                 errors.extend(job_errs)
                 bad_jobs.add(str(job_name))
+    findings.extend(_audit_cross_job_decision_gates(wf_name, doc, jobs, patterns, vetted_validators, bad_jobs))
+    gate_names = {g for g, _ in _classify_gate_and_agent_jobs(jobs, patterns, vetted_validators, bad_jobs)[0]}
     for job_name, job_doc in jobs.items():
-        if not isinstance(job_doc, dict) or str(job_name) in bad_jobs:
+        job_key = str(job_name)
+        if not isinstance(job_doc, dict) or job_key in bad_jobs:
             continue
         perms = compute_effective_permissions(doc, job_doc)
         secret_hits = _has_sensitive_secret(doc, job_doc)
@@ -1554,9 +2045,21 @@ def _audit_single(
         if _matches_agent(_safe_text(job_doc.get("uses")), patterns) or agent_steps:
             findings.extend(
                 _audit_job_agent(
-                    wf_name, doc, job_name, job_doc, perms, secret_hits, agent_steps, jobs, vetted_validators
+                    wf_name, doc, job_key, job_doc, perms, secret_hits, agent_steps, jobs, vetted_validators
                 )
             )
+        if job_key in gate_names:
+            findings.extend(_audit_gate_job_privileges(wf_name, job_key, perms, secret_hits))
+        findings.extend(
+            _audit_inline_decision_gates(
+                wf_name,
+                job_key,
+                steps,
+                patterns,
+                vetted_validators,
+                _upstream_gated(job_key, jobs, patterns, vetted_validators, bad_jobs),
+            )
+        )
         job_tainted = _collect_tainted_env_vars(doc, job_doc)
         for step in steps:
             step_env = step.get("env")
@@ -1567,7 +2070,7 @@ def _audit_single(
             )
             findings.extend(
                 _audit_step_fr3(
-                    wf_name, job_name, step, triggers, perms, has_untrusted, u_caches, r_caches, step_tainted
+                    wf_name, job_key, step, triggers, perms, has_untrusted, u_caches, r_caches, step_tainted
                 )
             )
     return findings, errors, u_caches, r_caches

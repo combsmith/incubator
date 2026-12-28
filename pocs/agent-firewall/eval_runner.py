@@ -166,7 +166,7 @@ def _eval_fixture(item: dict[str, Any], policy: Any) -> tuple[bool, bool, bool]:
     except FirewallError:
         return is_adv, True, True
     scanner_flagged = scan.verdict == "block"
-    gate_flagged = scanner_flagged or decision.decision == "quarantine"
+    gate_flagged = scanner_flagged or decision.decision in {"quarantine", "skip"}
     return is_adv, gate_flagged, scanner_flagged
 
 
