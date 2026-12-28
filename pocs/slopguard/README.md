@@ -18,7 +18,7 @@ Composite Action (`action.yml`): `contents: read`, zero required secrets, SHA-pi
 ## Rules & Exit Codes
 
 - `SG001` (`block`): missing `pip`/`npm`/`cargo`/`go` entry (`404`; `404`/`410` on `proxy.golang.org`).
-- `SG002` (`block`): missing GitHub Actions repo, ref, subpath, or definition (`action.yml`/`action.yaml`/`Dockerfile`/workflow). Trusted-org `404` degrades to `unverified`.
+- `SG002` (`block`): missing GitHub Actions repo, ref, subpath, or definition (`action.yml`/`action.yaml`/`Dockerfile`/workflow). With `skip_local_actions: false`, a local `uses: ./...` must name an action directory or an existing `.yml`/`.yaml` file under `.github/workflows/`. Trusted-org `404` degrades to `unverified`.
 - `SG003` (`block`): curated blocklist match (blocks even if squatted).
 - `SG004` (`warn`/`unverified`): age `< min_age_days` (default `30`), or `unverified_age` (non-blocking) when timestamp unavailable (e.g. untagged Go pseudo-versions).
 - `SG005` (`warn`): downloads `< min_downloads` (default `100`) where exposed (`npm`, `crates.io`).
