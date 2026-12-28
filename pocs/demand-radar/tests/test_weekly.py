@@ -572,7 +572,7 @@ class TestWeeklyPreset:
         assert kw_["pick"] == {"per_vertical": 50}
         assert kw_["extract"] == {"keywords_path": pipeline.weekly.WEEKLY_PATH, "workers": 2, "rate": 18, "max_n": 240}
         assert kw_["enrich"] == {"source": "", "max_n": 240, "only": {("a", "x")}, "fill": pipeline.COMMUNITY_FILL}
-        assert kw_["resented"] == {"max_n": 40, "sleep": pipeline.RESENTED_SLEEP}
+        assert kw_["resented"] == {"max_n": 80, "sleep": pipeline.RESENTED_SLEEP}
         assert kw_["deepdive"]["n"] == 3 and kw_["deepdive"]["rate"] == 18
         assert "pipeline complete" in capsys.readouterr().out
 

@@ -23,6 +23,7 @@ import os
 import deep_dive
 import select_priority
 from errors import StageError
+from extract import subject_tokens
 from patterns import slug
 from records import is_expired, load_current
 
@@ -167,12 +168,31 @@ def priority_keys(path=WEEKLY_PATH):
     return {(r.get("vertical"), r.get("keyword")) for r in _read_jsonl(path)}
 
 
+def board_values(path=DATA_PATH):
+    """(vertical, keyword) -> how high the last board ranked it (the board's own sort value)."""
+    return {
+        (r.get("vert"), r.get("kw")): max(r.get("score") or 0, (r.get("dScore") or 0) * 2) for r in _read_json(path, [])
+    }
+
+
 def select_expired_recheck(today, max_n=20, here=HERE):
-    """Return up to `max_n` expired records ordered oldest `recheck_by` first (PRD FR-5)."""
+    """Up to `max_n` expired records: the best one of every subject, then the second best of
+    every subject, and so on; best board value first, then oldest (PRD FR-5). Oldest-first spent
+    the budget on "mood log", "mood diary" and "mood journal" while whole subjects went stale."""
     if max_n <= 0:
         return []
-    expired = [r for r in load_current(here) if is_expired(r, today)]
-    expired.sort(key=lambda r: (r.get("recheck_by") or "", r.get("industry") or "", r.get("canonical_query") or ""))
+    value = board_values(os.path.join(here, "output", "dashboard-data.json"))
+
+    def order(r):
+        vert, kw = r.get("industry") or "", r.get("canonical_query") or ""
+        return (-value.get((vert, kw), 0), r.get("recheck_by") or "", vert, kw)
+
+    expired = sorted((r for r in load_current(here) if is_expired(r, today)), key=order)
+    turn, seen = {}, {}
+    for r in expired:
+        subject = " ".join(subject_tokens(r.get("canonical_query")))
+        seen[subject] = turn[id(r)] = seen.get(subject, 0) + 1
+    expired.sort(key=lambda r: turn[id(r)])  # stable: keeps the value order within a turn
     return expired[:max_n]
 
 

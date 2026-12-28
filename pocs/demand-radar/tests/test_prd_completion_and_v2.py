@@ -127,6 +127,25 @@ class TestImmediateThrottleBreakers:
         assert len(http.calls) == 1
         assert out.exists()
 
+    def test_rescans_alternate_with_leaders_never_scanned(self, tmp_path, write_jsonl, monkeypatch):
+        """A big recheck must not fill the capped batch and leave newly proven markets unscanned."""
+
+        def rec(name):
+            row = make_record(f"{name} log")
+            row["supply"].update(
+                market_size=9000, solutions=[{"app": name, "id": name, "rating": 4.8, "rating_count": 9000}]
+            )
+            return row
+
+        inp = write_jsonl(tmp_path / "records.jsonl", [rec(n) for n in ("old1", "old2", "old3", "new1")])
+        out = tmp_path / "resented.json"
+        old = {n: {"app": n, "market": 9000, "resented": False} for n in ("old1", "old2", "old3")}
+        out.write_text(json.dumps(old), encoding="utf-8")
+        scanned = []
+        monkeypatch.setattr(rg, "fetch_low_reviews", lambda tid: scanned.append(tid))
+        rg.run(inp=str(inp), out_path=str(out), sleep=0, max_n=2, refresh=set(old))
+        assert scanned == ["old1", "new1"]
+
     def test_resented_giants_refresh_preserves_prior_valid_record_on_transient_errors(
         self, tmp_path, write_jsonl, monkeypatch
     ):
@@ -486,6 +505,22 @@ class TestDecayNormalizationAndLabels:
         picked = weekly.select_expired_recheck(TODAY, max_n=2, here=str(tmp_path))
         assert [r["canonical_query"] for r in picked] == ["oldest", "newer"]
         assert weekly.select_expired_recheck(TODAY, max_n=0, here=str(tmp_path)) == []
+
+    def test_recheck_takes_the_best_idea_of_every_subject_first(self, tmp_path, write_jsonl):
+        def expired(kw, by="2026-10-01"):
+            return {**make_record(kw), "recheck_by": by}
+
+        rows = [expired("mood log", "2026-09-01"), expired("mood tracker"), expired("mood journal"), expired("tip log")]
+        write_jsonl(tmp_path / "output" / "records.jsonl", rows)
+        vert = rows[0]["industry"]
+        board = [
+            {"vert": vert, "kw": "mood tracker", "score": 9.0},
+            {"vert": vert, "kw": "mood journal", "score": 2.0, "dScore": 4.0},  # disruption counts double
+            {"vert": vert, "kw": "tip log", "score": 1.0},
+        ]
+        (tmp_path / "output" / "dashboard-data.json").write_text(json.dumps(board), encoding="utf-8")
+        picked = weekly.select_expired_recheck(TODAY, max_n=4, here=str(tmp_path))
+        assert [r["canonical_query"] for r in picked] == ["mood tracker", "tip log", "mood journal", "mood log"]
 
     def test_weekly_pipeline_rechecks_when_expired_exist(self, monkeypatch, argv):
         calls = []
