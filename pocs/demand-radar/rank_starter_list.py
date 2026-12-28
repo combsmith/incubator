@@ -17,6 +17,7 @@ legible, not tuned — the labeled set (labels/) is what a real scorer trains on
 import json
 import os
 
+from export_dashboard import effective_verdict
 from records import COMMUNITY_THRESHOLDS, load_current
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -68,7 +69,7 @@ def main():
 
     rows = []
     for r in records:
-        v = r.get("verdict_heuristic", "")
+        v = effective_verdict(r)
         if v.startswith("REJECT"):
             continue
         gap = (r.get("gap") or {}).get("gap_type")

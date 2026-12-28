@@ -74,6 +74,7 @@ def make_record(
         "gap": {"gap_type": gap},
         "demand": {"community_metric": community},
         "supply": {
+            "match_rule": "subject",
             "competition_intensity": comp,
             "best_existing_satisfaction": "none",
             "best_existing_rating": None,
