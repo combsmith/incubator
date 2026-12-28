@@ -11,6 +11,7 @@ import json
 import math
 import urllib.error
 import urllib.request
+from datetime import date
 
 import pytest
 from helpers import FakeResponse, make_record, read_jsonl
@@ -896,17 +897,27 @@ class TestLoadCurrentRecords:
 
 
 class TestRankStarterList:
+    def test_expired_records_are_left_out(self, project, monkeypatch):
+        rows = gap_records()
+        rows[0]["recheck_by"] = "2026-07-31"
+        here = project(rows)
+        monkeypatch.setattr(rank, "HERE", str(here))
+        rank.main(today=date(2026, 8, 1))
+        md = (here / "output" / "starter-list.md").read_text(encoding="utf-8")
+        assert "from 6 keywords (1 more are past their recheck date and left out)." in md
+        assert rows[0]["canonical_query"] not in md
+
     def test_community_bonus_without_a_metric(self):
         assert rank.community_bonus(make_record("x")) == (0, None)
 
     def test_writes_ranked_markdown_with_worklist(self, project, monkeypatch, capsys):
         here = project(gap_records())
         monkeypatch.setattr(rank, "HERE", str(here))
-        rank.main()
+        rank.main(today=date(2026, 8, 1))
         md = (here / "output" / "starter-list.md").read_text(encoding="utf-8")
         rows = [line for line in md.splitlines() if line.startswith("| ") and "keyword" not in line]
 
-        assert "6 non-REJECT candidates from 7 keywords." in md
+        assert "6 non-REJECT candidates from 7 keywords (0 more are past their recheck date and left out)." in md
         assert [r.split(" | ")[1] for r in rows] == [
             "watermark remover",
             "coin finder",

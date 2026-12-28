@@ -190,10 +190,14 @@ numbers of the fixed priority set:
    slice only. Every run adds keywords never scored before until the idea space is covered; the
    digest then says **Lexicon exhausted**.
 2. **Resented-giant scan** of the markets that became proven since the last scan
-   (`resented_giants.py` skips leaders it already scanned), capped at `--resented-max` (40).
-3. **Deep-dives** (`deep_dive.run`) on the top `--deep-dives` (3) new board entries by signal /
+   (`resented_giants.py` skips leaders it already scanned), capped at `--resented-max` (80).
+3. **Recheck** of up to `--recheck-max` (300) expired records: the best idea of every subject first
+   (by last week's board value), then the second best of each, and so on. Ideas past their recheck
+   date are hidden on the board (**Show expired** brings them back; your shortlist always shows
+   them) and left out of the starter list and the promotion queue.
+4. **Deep-dives** (`deep_dive.run`) on the top `--deep-dives` (3) new board entries by signal /
    disruption score that have no brief yet.
-4. **`first_seen`** on every record (set by `extract.py`, backfilled from `captured_at`), a
+5. **`first_seen`** on every record (set by `extract.py`, backfilled from `captured_at`), a
    **New this week** filter on the board (first seen in the last 7 days), deep-dive links, and
    `output/weekly-digest.md`: the slice, which community source ran (YouTube is skipped without
    `YOUTUBE_API_KEY`), the new entries (the same rows as the board filter), newly resented

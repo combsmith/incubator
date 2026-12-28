@@ -16,9 +16,10 @@ legible, not tuned — the labeled set (labels/) is what a real scorer trains on
 
 import json
 import os
+from datetime import UTC, datetime
 
 from export_dashboard import effective_verdict
-from records import COMMUNITY_THRESHOLDS, load_current
+from records import COMMUNITY_THRESHOLDS, is_expired, load_current
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 GAP_W = {"absent-in-store": 3, "absent": 3, "nascent": 2, "stale": 2, "low-quality": 2, "thin": 1, "served": 0}
@@ -62,8 +63,11 @@ def load_broad():
     return out
 
 
-def main():
+def main(today=None):
     records = load_current(HERE)
+    scored = len(records)
+    today = today or datetime.now(UTC).date()
+    records = [r for r in records if not is_expired(r, today)]
     labels = load_labels()
     broad = load_broad()
 
@@ -131,7 +135,8 @@ def main():
     out = os.path.join(HERE, "output", "starter-list.md")
     with open(out, "w", encoding="utf-8") as f:
         f.write("# DemandRadar — idea starter list (ranked)\n\n")
-        f.write(f"{len(rows)} non-REJECT candidates from {len(records)} keywords. ")
+        f.write(f"{len(rows)} non-REJECT candidates from {len(records)} keywords ")
+        f.write(f"({scored - len(records)} more are past their recheck date and left out). ")
         f.write(
             "Score = gap severity + supply scarcity + community corroboration + autocomplete demand, "
             "then a MobileAction volume boost/penalty on labeled app-store keywords (legible, untuned).\n\n"
