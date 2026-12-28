@@ -21,6 +21,8 @@ _REMOTE_USES_RE = re.compile(
 _LOCAL_USES_RE = re.compile(r"^\./(?P<path>[^@\s]+?\.(?:yml|yaml))$")
 _BRACKET_STR_RE = re.compile(r"\[\s*'([A-Za-z_][A-Za-z0-9_-]*)'\s*\]")
 _JOBS_CTX_RE = re.compile(r"(?<![.\w-])jobs(?![\w-])")
+# After `normalize_expr`, a literal key that is not an identifier is left as `['']`; no job or output can have that name.
+_JOBS_BAD_KEY_RE = re.compile(r"(?<![.\w-])jobs(?:\.[A-Za-z0-9_*-]+)*\s*\[\s*''\s*\]")
 _DANGLING_DOT_RE = re.compile(r"\.(?![A-Za-z0-9_*])")
 _JOB_REF_RE = re.compile(
     r"(?<![.\w-])jobs\.([A-Za-z_][A-Za-z0-9_-]*)(?:\.([A-Za-z_][A-Za-z0-9_-]*)(?:\.([A-Za-z_][A-Za-z0-9_-]*))?)?"
@@ -432,8 +434,8 @@ def _resolve_output_value(value: str, jobs: dict[str, Any]) -> tuple[bool, list[
     if not value.strip() or value.count("${{") > sum(s.count("${{") + 1 for s in spans):
         return False, [], False  # missing value or unterminated expression
     exprs = [normalize_expr(s) for s in spans]
-    if any(_DANGLING_DOT_RE.search(e) for e in exprs):
-        return False, [], False  # malformed property access such as `jobs.build.`
+    if any(_DANGLING_DOT_RE.search(e) or _JOBS_BAD_KEY_RE.search(e) for e in exprs):
+        return False, [], False  # malformed access such as `jobs.build.` or `jobs.build.outputs['a.b']`
     if not any(_JOBS_CTX_RE.search(e) for e in exprs):
         return False, [], True
     nested: list[tuple[str, str]] = []
@@ -503,7 +505,8 @@ def extract_callee_contract(parsed: ParsedWorkflow) -> CalleeContract | None:
         for name, spec in raw_outputs.items():
             key = str(name)
             line = parsed.line_of("on", "workflow_call", "outputs", key, default=1)
-            value = str(spec.get("value", "")) if isinstance(spec, dict) else ""
+            raw_value = spec.get("value") if isinstance(spec, dict) else None
+            value = "" if raw_value is None else str(raw_value)
             valid, nested_refs, no_job_ref = _resolve_output_value(value, jobs)
             outputs[key] = OutputSpec(
                 name=key,

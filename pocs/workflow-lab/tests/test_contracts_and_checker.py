@@ -1115,6 +1115,8 @@ _TWO_JOBS = "".join(
         ("${{ jobs.linux.result }}", None),
         ("${{ toJSON(jobs) }}", None),
         ("${{ join(jobs.*.result, ',') }}", None),
+        ("${{ github.event['odd.key'] || jobs.linux.outputs.tag }}", None),
+        ("${{ jobs.linux.outputs['missing.output'] }}", "error"),
         ("${{ jobs. }}", "error"),
         ("${{ jobs.linux. }}", "error"),
         ("${{ jobs.linux.outputs.tag || jobs.macos.outputs.missing }}", "error"),
@@ -1137,6 +1139,17 @@ def test_compound_and_interpolated_output_values_wl004(tmp_path: Path, value: st
     ws = load_workspace(load_manifest(_make_manifest(tmp_path, {"org/central": central})))
     got = [f.severity for f in check_workspace(ws) if f.rule_id == "WL004"]
     assert got == ([severity] if severity else [])
+
+
+@pytest.mark.parametrize("line", ["value:", "value: null", "description: no value"])
+def test_missing_output_value_stays_wl004_error(tmp_path: Path, line: str) -> None:
+    central = tmp_path / "central"
+    _write(
+        central / ".github/workflows/out-reusable.yml",
+        _callee_yaml(outputs=f"      tag:\n        {line}\n", job_body=_TWO_JOBS),
+    )
+    ws = load_workspace(load_manifest(_make_manifest(tmp_path, {"org/central": central})))
+    assert [f.severity for f in check_workspace(ws) if f.rule_id == "WL004"] == ["error"]
 
 
 def test_compound_output_checks_every_nested_callee_reference_wl004(tmp_path: Path) -> None:
