@@ -78,6 +78,8 @@ assert sg.get("permissions") == {"contents": "read"}
 assert sg.get("if") == "github.event_name == 'pull_request'"
 scan = next(s for s in sg["steps"] if s.get("uses") == "./pocs/slopguard")
 assert (scan["with"]["base"], scan["with"]["head"]) == ("HEAD^1", "HEAD"), "diff and manifests must share one base snapshot"
+sg_checkout = next(s for s in sg["steps"] if s.get("uses", "").startswith("actions/checkout@"))
+assert (sg_checkout.get("with") or {}).get("fetch-depth") == 0, "slopguard checkout needs history so HEAD^1 resolves"
 
 for jname, jdoc in jobs.items():
     for step in jdoc.get("steps", []):

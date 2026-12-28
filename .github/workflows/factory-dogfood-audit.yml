@@ -38,6 +38,8 @@ jobs:
         with:
           persist-credentials: false
 
+      # Advisory only: on PRs the scanner and its policy come from the PR checkout, so a PR can
+      # change its own result. Nothing may treat this decision as independent verification.
       - name: AgentFirewall payload audit (shadow mode)
         id: fw
         uses: ./pocs/agent-firewall
