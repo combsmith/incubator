@@ -21,6 +21,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from itertools import zip_longest
 
 from errors import ThrottleError
 from patterns import cat_pattern
@@ -207,9 +208,11 @@ def run(inp=IN_PATH, out_path=OUT_PATH, min_market=8000, max_n=0, sleep=2.2, ref
     # run after run and starve the rest.
     deferred = [k for k in leaders if out.get(k, {}).get("note") == UNFETCHED]
     # `refresh` (lowercase app names): leaders whose records were just rechecked are re-scanned
-    # first so their resentment evidence is as fresh as their supply data.
+    # so their resentment evidence is as fresh as their supply data. They alternate with leaders
+    # never scanned: a large recheck must not use up the batch and leave new markets unscanned.
     stale = [k for k in leaders if k in (refresh or ()) and k in out and k not in deferred]
-    todo = stale + [k for k in leaders if k not in out] + deferred
+    unseen = [k for k in leaders if k not in out]
+    todo = [k for pair in zip_longest(stale, unseen) for k in pair if k is not None] + deferred
     if max_n:
         todo = todo[:max_n]
     done = len(out) - sum(1 for v in out.values() if v.get("note") == UNFETCHED)

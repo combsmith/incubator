@@ -67,8 +67,8 @@ Detail in [`market-research.md`](./market-research.md). Takeaway:
   multi-source pipeline, structured output, and *finding* the idea rather than validating one
   you already had. "Continuous" is now mostly wired: the scheduled `weekly` preset persists
   run state via the `demand-radar-state` artifact, re-runs community enrichment on each
-  rotated slice, and performs a bounded `recheck_by`-ordered supply/resentment recheck
-  (`--recheck-max`, default 20) in `pipeline.py` (PR #245); the standalone `refresh` preset
+  rotated slice, and performs a bounded supply/resentment recheck of expired records, best idea of every subject first
+  (`--recheck-max`, default 300) in `pipeline.py` (PR #245); the standalone `refresh` preset
   still targets un-scored rows, and full-catalog re-scans remain bounded rather than instant.
 - **But the differentiation only matters if someone consumes the feed.** As an internal
   tool its "market" is one funnel. The competitive picture says the idea is sound; it says

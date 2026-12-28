@@ -211,8 +211,8 @@ def main():
     ap.add_argument("--per-vertical", type=int, default=50)
     ap.add_argument("--engine", default="ddg", choices=list(broad_pass.ENGINES), help="broad autocomplete engine")
     ap.add_argument("--deep-dives", type=int, default=3, help="weekly: briefs for the top N new entries")
-    ap.add_argument("--resented-max", type=int, default=40, help="weekly: newly proven leaders scanned per run")
-    ap.add_argument("--recheck-max", type=int, default=20, help="weekly: expired records re-scored per run (0 = off)")
+    ap.add_argument("--resented-max", type=int, default=80, help="weekly: newly proven leaders scanned per run")
+    ap.add_argument("--recheck-max", type=int, default=300, help="weekly: expired records re-scored per run (0 = off)")
     ap.add_argument("--include-oss", action="store_true", default=False, help="also collect OSS ecosystem signals")
     a = ap.parse_args()
     if a.max < 0 or a.per_vertical < 0 or a.rate <= 0 or a.deep_dives < 0 or a.resented_max < 0 or a.recheck_max < 0:
