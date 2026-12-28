@@ -1,0 +1,7 @@
+# Ruff config for the mood tracker import spike (scoped to pocs/mood-tracker).
+target-version = "py311"
+line-length = 120
+
+[lint]
+select = ["E", "F", "W", "I", "UP"]
+ignore = ["E501"]

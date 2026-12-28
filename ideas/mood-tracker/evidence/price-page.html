@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>A mood diary that stays yours</title>
+<!-- Draft for evidence test 2. Not published. It has no counter or sign-up form yet; see the notes in README.md. -->
+<style>
+  :root { color-scheme: light dark; --ink: #1d2b2a; --soft: #50615f; --bg: #f6f8f5; --line: #cfd8d3; --go: #1f5f56; --on-go: #ffffff; }
+  @media (prefers-color-scheme: dark) { :root { --ink: #e9efec; --soft: #a9b8b4; --bg: #14201f; --line: #334543; --go: #8fd3c5; --on-go: #10201d; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 1.125rem/1.6 system-ui, sans-serif; }
+  main { max-width: 38rem; margin: 0 auto; padding: 4rem 1.25rem; }
+  h1 { font-size: clamp(2rem, 7vw, 3rem); line-height: 1.1; margin: 0 0 1rem; text-wrap: balance; }
+  h2 { font-size: 1.25rem; margin: 2rem 0 .25rem; }
+  p { margin: 0 0 1rem; }
+  .soft { color: var(--soft); }
+  .offer { border-top: 1px solid var(--line); margin-top: 3rem; padding-top: 2rem; }
+  button { font: inherit; font-weight: 600; color: var(--on-go); background: var(--go); border: 0; border-radius: .5rem; padding: .85rem 1.5rem; cursor: pointer; }
+  button:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>A mood diary that stays yours</h1>
+  <p>Log how you feel in two taps. Look back over years. Your entries stay on your iPhone, not on our servers.</p>
+
+  <h2>Backups you can trust</h2>
+  <p>After each backup, the app opens it again and checks that nothing is missing.</p>
+
+  <h2>Bring your history</h2>
+  <p>Move your entries over from Daylio. If something can't be read, you'll see exactly what.</p>
+
+  <h2>Leave whenever you like</h2>
+  <p>Export everything to a file that other apps can open, free of charge.</p>
+
+  <section class="offer" aria-live="polite">
+    <div id="offer">
+      <p><strong>$14.99, once.</strong> No subscription, no ads, no account.</p>
+      <button type="button" id="buy">Buy for $14.99</button>
+    </div>
+    <div id="honest" hidden>
+      <p><strong>This app isn't built yet, and you haven't been charged.</strong></p>
+      <p>We wanted to know whether people would pay for it before making it. Your click helps us decide. Thank you.</p>
+    </div>
+  </section>
+  <p class="soft">A diary, not medical advice or treatment. From CombSmith LLC.</p>
+</main>
+<script>
+  document.getElementById("buy").addEventListener("click", () => {
+    document.getElementById("offer").hidden = true;
+    document.getElementById("honest").hidden = false;
+  });
+</script>
+</body>
+</html>
