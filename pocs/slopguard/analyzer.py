@@ -119,6 +119,14 @@ def _cross_registry(
         return None, [], 0
     if canonicalize_name("pip", dep.name) in policy.allow_cross_registry or _established(primary, policy):
         return None, [], 0
+    # During a downloads outage, established status cannot be ruled out for old packages (SG008 reports the outage).
+    if (
+        primary.age_status == "ok"
+        and primary.age_days is not None
+        and primary.age_days >= policy.established_min_age_days
+        and primary.downloads_status == "unverified"
+    ):
+        return None, [], 0
     hits: list[str] = []
     unverified: list[Finding] = []
     outages = 0
