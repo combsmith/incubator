@@ -333,7 +333,7 @@ class TestDecayNormalizationAndLabels:
                 },
             ],
         )
-        old_cm = {"source": "hackernews", "mentions": 120, "collected_at": "2026-07-01T00:00:00Z"}
+        old_cm = {"source": "hackernews", "match": "phrase", "mentions": 30, "collected_at": "2026-07-01T00:00:00Z"}
         old_prov = {"mechanism": "community-sizing", "source": "hackernews", "collected_at": "2026-07-01T00:00:00Z"}
         enriched = write_jsonl(
             tmp_path / "records.enriched.jsonl",
@@ -643,24 +643,103 @@ class TestDecayNormalizationAndLabels:
         assert records.normalize_community(True, "hackernews") is None
         assert records.normalize_community(0, "hackernews") == 0.0
         assert records.normalize_community(-5, "youtube") == 0.0
-        assert records.normalize_community(50, "hackernews") == 0.35
-        assert records.normalize_community(300, "hackernews") == 0.7
-        assert records.normalize_community(3000, "hackernews") == 1.0
-        assert records.normalize_community(25, "stackexchange") == 0.7
+        assert records.normalize_community(10, "hackernews") == 0.35
+        assert records.normalize_community(50, "hackernews") == 0.7
+        assert records.normalize_community(500, "hackernews") == 1.0
+        assert records.normalize_community(10, "stackexchange") == 0.7
         assert records.normalize_community(50_000, "youtube") == 0.7
         assert records.normalize_community(10, "reddit") == 0.7
-        assert 0.0 < records.normalize_community(25, "hackernews") < 0.35
-        assert 0.35 < records.normalize_community(175, "hackernews") < 0.7
-        assert 0.7 < records.normalize_community(1650, "hackernews") < 1.0
+        assert 0.0 < records.normalize_community(5, "hackernews") < 0.35
+        assert 0.35 < records.normalize_community(30, "hackernews") < 0.7
+        assert 0.7 < records.normalize_community(275, "hackernews") < 1.0
 
         cal_path = f"{extract.HERE}/labels/community-calibration.json"
         with open(cal_path, encoding="utf-8") as f:
             cal = json.load(f)
-        assert len(cal["entries"]) == 24
         assert {e["source"] for e in cal["entries"]} == {"youtube", "stackexchange", "hackernews", "reddit"}
+        for src, t in cal["thresholds"].items():
+            assert (t["corroborate"], t["too_thin"]) == records.COMMUNITY_THRESHOLDS[src]
+
+    @pytest.mark.parametrize(("source", "min_recall"), [("hackernews", 0.9), ("stackexchange", 0.5)])
+    def test_measured_cutoffs_separate_real_phrases_from_grid_noise(self, source, min_recall):
+        with open(f"{extract.HERE}/labels/community-calibration.json", encoding="utf-8") as f:
+            rows = [e for e in json.load(f)["entries"] if e["source"] == source]
+        corr = records.COMMUNITY_THRESHOLDS[source][0]
+        real = [e["mentions"] >= corr for e in rows if e["demand"]]
+        noise = [e["mentions"] >= corr for e in rows if not e["demand"]]
+        assert len(noise) >= 10
+        assert not any(noise)
+        assert sum(real) / len(real) >= min_recall
+
+    def test_backlog_skips_rows_a_forced_stackexchange_run_cannot_size(self, tmp_path, write_jsonl, monkeypatch):
+        rows = [make_record("no site", industry="unmapped"), make_record("dog log", industry="pets-animals")]
+        inp = write_jsonl(tmp_path / "records.jsonl", rows)
+        asked = []
+
+        def fake(rec, *_args):
+            asked.append(rec["canonical_query"])
+            return {"source": "stackexchange", "match": "phrase", "mentions": 3, "query": "q"}
+
+        monkeypatch.setattr(enrich, "fetch_for", fake)
+        enrich.run(inp=str(inp), out=str(tmp_path / "o.jsonl"), source="stackexchange", sleep=0, only=set(), fill=1)
+        assert asked == ["dog log"]
+
+    def _loose_board(self, tmp_path, write_jsonl):
+        loose = {"source": "hackernews", "mentions": 53314, "match": None}
+        prov = [{"mechanism": "supply-mapping"}, {"mechanism": "community-sizing", "source": "hackernews"}]
+        noted = {"community_note": "community-corroborated", "corroboration_count": 2, "provenance": prov}
+
+        def rec(kw, verdict, community=None, **extra):
+            row = make_record(kw, industry="unmapped", channel="community", verdict=verdict, community=community)
+            return {**row, **extra}
+
+        inp = write_jsonl(tmp_path / "output" / "records.jsonl", [rec("fuel counter", "WATCH"), rec("phrase", "WATCH")])
+        out = write_jsonl(
+            tmp_path / "output" / "records.enriched.jsonl",
+            [
+                rec("fuel counter", "CANDIDATE", loose, **noted),
+                rec("phrase", "CANDIDATE", {"source": "hackernews", "mentions": 80}, **noted),
+            ],
+        )
+        return inp, out
+
+    def test_loose_counts_and_their_verdicts_are_dropped_on_load(self, tmp_path, write_jsonl):
+        self._loose_board(tmp_path, write_jsonl)
+        by_kw = {r["canonical_query"]: r for r in records.load_current(str(tmp_path))}
+        fuel = by_kw["fuel counter"]
+        assert fuel["demand"]["community_metric"] is None
+        assert fuel["verdict_heuristic"] == "WATCH"  # the supply verdict, not the one 53,314 hits bought
+        assert "community_note" not in fuel
+        assert "corroboration_count" not in fuel
+        assert [p["mechanism"] for p in fuel["provenance"]] == ["supply-mapping"]
+        assert by_kw["phrase"]["demand"]["community_metric"]["mentions"] == 80
+        assert by_kw["phrase"]["verdict_heuristic"] == "CANDIDATE"
+
+    def test_loose_verdict_without_a_base_record_becomes_unverified(self):
+        cm = {"source": "stackexchange", "mentions": 74, "match": None}
+        row = {**make_record("canning guide", community=cm), "community_note": "community-corroborated"}
+        assert records.drop_loose_counts([row], {})[0]["verdict_heuristic"] == "CANDIDATE*"
+
+    @pytest.mark.parametrize(("fill", "asked_for"), [(0, ["new"]), (1, ["new", "fuel counter"])])
+    def test_enrich_fill_recounts_the_backlog_after_the_slice(
+        self, tmp_path, write_jsonl, monkeypatch, fill, asked_for
+    ):
+        inp, out = self._loose_board(tmp_path, write_jsonl)
+        rows = read_jsonl(inp)
+        write_jsonl(tmp_path / "output" / "records.jsonl", [*rows, make_record("new", industry="unmapped")])
+        asked = []
+
+        def fake(rec, *_args):
+            asked.append(rec["canonical_query"])
+            return {"source": "hackernews", "match": "phrase", "mentions": 3, "query": "q"}
+
+        monkeypatch.setattr(enrich, "fetch_for", fake)
+        monkeypatch.delenv("YOUTUBE_API_KEY", raising=False)
+        enrich.run(inp=str(inp), out=str(out), sleep=0, only={("unmapped", "new")}, fill=fill)
+        assert asked == asked_for  # the exact-phrase count on "phrase" is kept, never re-asked
 
     def test_enrich_preserves_prior_rows_and_adds_timestamp_and_provenance(self, tmp_path, write_jsonl, monkeypatch):
-        earlier = {"source": "stackexchange", "mentions": 40}
+        earlier = {"source": "stackexchange", "match": "phrase", "mentions": 40}
         inp = write_jsonl(
             tmp_path / "records.jsonl",
             [
@@ -672,7 +751,7 @@ class TestDecayNormalizationAndLabels:
             tmp_path / "enriched.jsonl",
             [make_record("thin one", industry="unmapped", gap="thin", comp="high", community=earlier)],
         )
-        monkeypatch.setattr(enrich, "fetch_for", lambda *a: {"source": "hackernews", "mentions": 400, "query": "x"})
+        monkeypatch.setattr(enrich, "fetch_for", lambda *a: {"source": "hackernews", "mentions": 65, "query": "x"})
         monkeypatch.delenv("YOUTUBE_API_KEY", raising=False)
         enrich.run(inp=inp, out=str(out), max_n=1, sleep=0)
         by_kw = {r["canonical_query"]: r for r in read_jsonl(out)}

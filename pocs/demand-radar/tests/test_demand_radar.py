@@ -265,7 +265,21 @@ class TestExportPure:
         assert dash.disruption(rec)[2] == "Daylio Mood Tracker"  # unverifiable by name until rechecked
 
     def test_cbonus_thresholds(self):
-        assert (dash.cbonus(None), dash.cbonus(10), dash.cbonus(100), dash.cbonus(500)) == (0, 0, 1, 2)
+        assert (dash.cbonus(None), dash.cbonus(9), dash.cbonus(30), dash.cbonus(500)) == (0, 0, 1, 2)
+
+    @pytest.mark.parametrize(
+        ("mentions", "verdict", "bonus"), [(10, "WATCH", 1), (49, "WATCH", 1), (50, "CANDIDATE", 2)]
+    )
+    def test_hacker_news_cutoffs_are_inclusive(self, mentions, verdict, bonus):
+        cm = {"source": "hackernews", "mentions": mentions}
+        rec = {
+            "discovery_channel": "community",
+            "verdict_heuristic": "CANDIDATE",
+            "demand": {"community_metric": cm},
+        }
+        assert enrich.recompute(rec, cm)[0] == verdict
+        assert dash.cbonus(mentions, "hackernews") == bonus
+        assert rank.community_bonus(rec) == (bonus, mentions)
 
     def test_cbonus_normalized_by_source(self):
         # units differ by source: 300 YouTube views is nothing, 25 StackExchange posts is strong
@@ -323,10 +337,10 @@ class TestRecompute:
         )
 
     def test_too_thin(self):
-        assert enrich.recompute(self._rec(), {"source": "hackernews", "mentions": 10})[0] == "REJECT"
+        assert enrich.recompute(self._rec(), {"source": "hackernews", "mentions": 9})[0] == "REJECT"
 
     def test_weak(self):
-        assert enrich.recompute(self._rec(), {"source": "hackernews", "mentions": 100})[0] == "WATCH"
+        assert enrich.recompute(self._rec(), {"source": "hackernews", "mentions": 30})[0] == "WATCH"
 
     def test_non_community_untouched(self):
         assert enrich.recompute(self._rec(ch="app-store"), {"source": "hackernews", "mentions": 5})[0] == "CANDIDATE"
@@ -346,8 +360,8 @@ class TestCommunityBonus:
 
     def test_bonus_tiers(self):
         assert rank.community_bonus(self._rec(500)) == (2, 500)
-        assert rank.community_bonus(self._rec(100)) == (1, 100)
-        assert rank.community_bonus(self._rec(10)) == (0, 10)
+        assert rank.community_bonus(self._rec(30)) == (1, 30)
+        assert rank.community_bonus(self._rec(9)) == (0, 9)
         assert rank.community_bonus({}) == (0, None)
 
     def test_bonus_normalized_by_source(self):
@@ -456,7 +470,7 @@ class TestBroadPassScoring:
 class TestRankingLogic:
     def test_community_bonus_scales_by_mentions(self):
         rec_high = {"demand": {"community_metric": {"mentions": 1000}}}
-        rec_low = {"demand": {"community_metric": {"mentions": 50}}}
+        rec_low = {"demand": {"community_metric": {"mentions": 30}}}
         bonus_high, _ = rank.community_bonus(rec_high)
         bonus_low, _ = rank.community_bonus(rec_low)
         assert bonus_high > bonus_low

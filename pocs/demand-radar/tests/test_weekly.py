@@ -250,7 +250,7 @@ class TestFirstSeen:
 
 class TestEnrichOnly:
     def test_only_targets_the_slice_and_keeps_earlier_metrics(self, tmp_path, write_jsonl, monkeypatch):
-        earlier = {"source": "stackexchange", "mentions": 30}
+        earlier = {"source": "stackexchange", "match": "phrase", "mentions": 30}
         base = write_jsonl(tmp_path / "records.jsonl", [make_record("old", industry="pets"), make_record("new")])
         out = write_jsonl(tmp_path / "enriched.jsonl", [make_record("old", industry="pets", community=earlier)])
         asked = []
@@ -571,7 +571,7 @@ class TestWeeklyPreset:
         assert kw_["broad"] == {"inp": pipeline.weekly.SLICE_PATH, "workers": 2, "engine": "ddg"}
         assert kw_["pick"] == {"per_vertical": 50}
         assert kw_["extract"] == {"keywords_path": pipeline.weekly.WEEKLY_PATH, "workers": 2, "rate": 18, "max_n": 240}
-        assert kw_["enrich"] == {"source": "", "max_n": 240, "only": {("a", "x")}}
+        assert kw_["enrich"] == {"source": "", "max_n": 240, "only": {("a", "x")}, "fill": pipeline.COMMUNITY_FILL}
         assert kw_["resented"] == {"max_n": 40, "sleep": pipeline.RESENTED_SLEEP}
         assert kw_["deepdive"]["n"] == 3 and kw_["deepdive"]["rate"] == 18
         assert "pipeline complete" in capsys.readouterr().out
