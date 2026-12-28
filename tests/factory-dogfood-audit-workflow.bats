@@ -76,6 +76,8 @@ sg = jobs["slopguard-pr-diff"]
 assert sg.get("timeout-minutes") == 10
 assert sg.get("permissions") == {"contents": "read"}
 assert sg.get("if") == "github.event_name == 'pull_request'"
+scan = next(s for s in sg["steps"] if s.get("uses") == "./pocs/slopguard")
+assert (scan["with"]["base"], scan["with"]["head"]) == ("HEAD^1", "HEAD"), "diff and manifests must share one base snapshot"
 
 for jname, jdoc in jobs.items():
     for step in jdoc.get("steps", []):

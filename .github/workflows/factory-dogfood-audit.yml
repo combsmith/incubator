@@ -59,22 +59,11 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Fetch base ref for PR diff
-        env:
-          BASE_REF: ${{ github.base_ref }}
-        run: |
-          retry() {
-            "$@" && return 0
-            echo "::warning::'$*' failed (momentary network blip) — retrying once in 15s"
-            sleep 15
-            "$@"
-          }
-          retry git fetch -q --no-tags origin "${BASE_REF}:refs/remotes/origin/${BASE_REF}"
-
       - name: SlopGuard PR-diff check
         uses: ./pocs/slopguard
         with:
-          base: origin/${{ github.base_ref }}
+          # The checkout is the PR merge commit, so its first parent is the exact base snapshot.
+          base: HEAD^1
           head: HEAD
           cache_dir: ${{ runner.temp }}/slopguard-cache
           github_token: ${{ github.token }}
