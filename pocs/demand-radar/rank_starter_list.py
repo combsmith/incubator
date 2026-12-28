@@ -18,6 +18,7 @@ import json
 import os
 from datetime import UTC, datetime
 
+from export_dashboard import effective_verdict
 from records import COMMUNITY_THRESHOLDS, is_expired, load_current
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -72,7 +73,7 @@ def main(today=None):
 
     rows = []
     for r in records:
-        v = r.get("verdict_heuristic", "")
+        v = effective_verdict(r)
         if v.startswith("REJECT"):
             continue
         gap = (r.get("gap") or {}).get("gap_type")
