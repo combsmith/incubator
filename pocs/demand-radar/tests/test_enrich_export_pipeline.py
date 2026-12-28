@@ -75,8 +75,25 @@ class TestRedirectHandler:
 class TestCommunitySources:
     def test_hackernews_counts_hits(self, http):
         http.add("hn.algolia.com", {"nbHits": 7})
-        assert enrich.hn_mentions("mood tracker") == {"source": "hackernews", "mentions": 7, "query": "mood tracker"}
-        assert "query=mood%20tracker" in http.calls[0]
+        assert enrich.hn_mentions("mood tracker") == {
+            "source": "hackernews",
+            "match": "phrase",
+            "mentions": 7,
+            "query": "mood tracker",
+        }
+
+    def test_text_searches_ask_for_the_exact_phrase(self, http, opener):
+        """Unquoted, "fuel counter" matched 53,314 Hacker News posts; the phrase matches 3."""
+        http.add("hn.algolia.com", {"nbHits": 3}).add("api.stackexchange.com", {"total": 0})
+        fake = opener({"data": {"children": []}})
+        enrich.hn_mentions('fuel "counter')
+        enrich.se_mentions("canning guide", "cooking")
+        enrich.reddit_mentions("fall journal", "tok")
+        hn = urllib.parse.parse_qs(urllib.parse.urlsplit(http.calls[0]).query)
+        assert hn["query"] == ['"fuel  counter"']
+        assert (hn["advancedSyntax"], hn["typoTolerance"]) == (["true"], ["false"])
+        assert urllib.parse.parse_qs(urllib.parse.urlsplit(http.calls[1]).query)["q"] == ['"canning guide"']
+        assert urllib.parse.parse_qs(urllib.parse.urlsplit(fake.requests[0].full_url).query)["q"] == ['"fall journal"']
 
     def test_stackexchange_without_key(self, http, monkeypatch):
         monkeypatch.delenv("STACKEXCHANGE_KEY", raising=False)
@@ -85,6 +102,7 @@ class TestCommunitySources:
         assert cm == {
             "source": "stackexchange",
             "site": "rpg",
+            "match": "phrase",
             "mentions": 4,
             "quota_remaining": 250,
             "query": "dice roller",
@@ -157,11 +175,12 @@ class TestCommunitySources:
         fake = opener({"data": {"children": [{}, {}, {}]}})
         assert enrich.reddit_mentions("mood tracker", "tok") == {
             "source": "reddit",
+            "match": "phrase",
             "mentions": 3,
             "query": "mood tracker",
         }
         assert fake.requests[0].get_header("Authorization") == "bearer tok"
-        assert fake.requests[0].full_url.startswith("https://oauth.reddit.com/search?q=mood+tracker")
+        assert fake.requests[0].full_url.startswith("https://oauth.reddit.com/search?q=%22mood+tracker%22")
 
 
 # ───────────────────────── enrich_community.py: routing ─────────────────────────
@@ -848,7 +867,11 @@ class TestLoadCurrentRecords:
         rows = records.load_current(str(tmp_path))
         # "cat log" was appended after the last successful enrichment: still reported
         assert [r["canonical_query"] for r in rows] == ["dog log", "cat log"]
-        assert rows[0]["demand"]["community_metric"] == {"mentions": 40, "source": "stackexchange"}
+        assert rows[0]["demand"]["community_metric"] == {
+            "match": "phrase",
+            "mentions": 40,
+            "source": "stackexchange",
+        }
         assert rows[1]["demand"]["community_metric"] is None
 
     def test_same_phrase_in_two_verticals_stays_distinct(self, tmp_path, write_jsonl):

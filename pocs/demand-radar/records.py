@@ -16,12 +16,21 @@ RECHECK_DAYS = {
     "absent-in-store": 45,
     "served": 45,
 }
-COMMUNITY_THRESHOLDS = {  # (corroborate_at, too_thin_below) — units differ wildly by source
+# (corroborate_at, too_thin_below) — units differ wildly by source. The Hacker News and
+# StackExchange cutoffs are for EXACT-PHRASE counts, set from the measured sample in
+# labels/community-calibration.json (real product phrases vs. meaningless grid combinations).
+COMMUNITY_THRESHOLDS = {
     "youtube": (50_000, 2_000),
-    "hackernews": (300, 50),
-    "stackexchange": (25, 3),
+    "hackernews": (50, 10),
+    "stackexchange": (10, 2),
     "reddit": (10, 2),
 }
+
+
+# Sources whose count is only meaningful when the query was sent as an exact phrase. Metrics
+# collected before that carry no `match` marker and are wildly inflated ("fuel counter": 53,314
+# loose Hacker News hits, 3 for the phrase).
+PHRASE_SOURCES = ("hackernews", "stackexchange", "reddit")
 
 
 def _read(path):
@@ -75,7 +84,7 @@ def normalize_community(mentions, source):
         return None
     if mentions <= 0:
         return 0.0
-    corr, thin = COMMUNITY_THRESHOLDS.get(source, (300, 50))
+    corr, thin = COMMUNITY_THRESHOLDS.get(source, COMMUNITY_THRESHOLDS["hackernews"])
     top = 10 * corr
     if mentions < thin:
         score = 0.35 * (mentions / thin)
@@ -167,7 +176,7 @@ def _overlay_newer_base(r, e):
     mentions = e_cm.get("mentions") if isinstance(e_cm, dict) else None
     has_numeric_mentions = isinstance(mentions, (int, float)) and not isinstance(mentions, bool)
     if r.get("discovery_channel") == "community" and has_numeric_mentions:
-        corr, thin = COMMUNITY_THRESHOLDS.get(e_cm.get("source", ""), (300, 50))
+        corr, thin = COMMUNITY_THRESHOLDS.get(e_cm.get("source", ""), COMMUNITY_THRESHOLDS["hackernews"])
         if mentions >= corr:
             nv, note = "CANDIDATE", "community-corroborated"
         elif mentions < thin:
@@ -186,6 +195,32 @@ def _overlay_newer_base(r, e):
     if e.get("verdict_heuristic"):
         merged["verdict_heuristic"] = e["verdict_heuristic"]
     return merged
+
+
+def _is_loose(rec):
+    cm = (rec.get("demand") or {}).get("community_metric") or {}
+    return cm.get("mentions") is not None and cm.get("source") in PHRASE_SOURCES and cm.get("match") != "phrase"
+
+
+def drop_loose_counts(rows, base_rows):
+    """Remove community counts that were not exact-phrase counts, and the verdicts they decided.
+
+    The verdict falls back to the supply verdict in `base_rows` ({(industry, query): record});
+    without one, a verdict that a loose count decided becomes the unverified CANDIDATE*.
+    A dropped record has no metric, so enrich_community counts it again."""
+    out = []
+    for r in rows:
+        if not _is_loose(r):
+            out.append(r)
+            continue
+        clean = {k: v for k, v in r.items() if k not in ("community_note", "corroboration_count")}
+        clean["demand"] = {**r["demand"], "community_metric": None}
+        if "provenance" in r:
+            clean["provenance"] = [p for p in r["provenance"] or [] if p.get("mechanism") != "community-sizing"]
+        if r.get("community_note"):
+            clean["verdict_heuristic"] = (base_rows.get(_key(r)) or {}).get("verdict_heuristic") or "CANDIDATE*"
+        out.append(clean)
+    return out
 
 
 def merge(base, enriched):
@@ -223,10 +258,9 @@ def load_current(here):
     is a full rewrite from the last *successful* enrichment. Reading only the enriched file
     would hide records appended after an enrichment that failed or was skipped, so start from
     the base file and overlay the enriched copy of each record that has one."""
-    rows = merge(
-        os.path.join(here, "output", "records.jsonl"),
-        os.path.join(here, "output", "records.enriched.jsonl"),
-    )
+    base = os.path.join(here, "output", "records.jsonl")
+    rows = merge(base, os.path.join(here, "output", "records.enriched.jsonl"))
+    rows = drop_loose_counts(rows, {_key(r): r for r in _read(base)} if os.path.exists(base) else {})
     labels = load_labels(here)
     resented_apps = load_resented_apps(here)
     return [apply_mobileaction_label(_ensure_recheck_by(r, resented_apps), labels) for r in rows]

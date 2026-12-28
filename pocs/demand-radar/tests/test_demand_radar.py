@@ -174,7 +174,7 @@ class TestExportPure:
         assert not dash.name_rel("Encounter Log", "rep counter")
 
     def test_cbonus_thresholds(self):
-        assert (dash.cbonus(None), dash.cbonus(10), dash.cbonus(100), dash.cbonus(500)) == (0, 0, 1, 2)
+        assert (dash.cbonus(None), dash.cbonus(9), dash.cbonus(30), dash.cbonus(500)) == (0, 0, 1, 2)
 
     def test_cbonus_normalized_by_source(self):
         # units differ by source: 300 YouTube views is nothing, 25 StackExchange posts is strong
@@ -232,10 +232,10 @@ class TestRecompute:
         )
 
     def test_too_thin(self):
-        assert enrich.recompute(self._rec(), {"source": "hackernews", "mentions": 10})[0] == "REJECT"
+        assert enrich.recompute(self._rec(), {"source": "hackernews", "mentions": 9})[0] == "REJECT"
 
     def test_weak(self):
-        assert enrich.recompute(self._rec(), {"source": "hackernews", "mentions": 100})[0] == "WATCH"
+        assert enrich.recompute(self._rec(), {"source": "hackernews", "mentions": 30})[0] == "WATCH"
 
     def test_non_community_untouched(self):
         assert enrich.recompute(self._rec(ch="app-store"), {"source": "hackernews", "mentions": 5})[0] == "CANDIDATE"
@@ -255,8 +255,8 @@ class TestCommunityBonus:
 
     def test_bonus_tiers(self):
         assert rank.community_bonus(self._rec(500)) == (2, 500)
-        assert rank.community_bonus(self._rec(100)) == (1, 100)
-        assert rank.community_bonus(self._rec(10)) == (0, 10)
+        assert rank.community_bonus(self._rec(30)) == (1, 30)
+        assert rank.community_bonus(self._rec(9)) == (0, 9)
         assert rank.community_bonus({}) == (0, None)
 
     def test_bonus_normalized_by_source(self):
@@ -365,7 +365,7 @@ class TestBroadPassScoring:
 class TestRankingLogic:
     def test_community_bonus_scales_by_mentions(self):
         rec_high = {"demand": {"community_metric": {"mentions": 1000}}}
-        rec_low = {"demand": {"community_metric": {"mentions": 50}}}
+        rec_low = {"demand": {"community_metric": {"mentions": 30}}}
         bonus_high, _ = rank.community_bonus(rec_high)
         bonus_low, _ = rank.community_bonus(rec_low)
         assert bonus_high > bonus_low

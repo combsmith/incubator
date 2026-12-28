@@ -62,7 +62,10 @@ def make_record(
     solutions=(),
     community=None,
 ):
-    """A minimal opportunity_record in the shape extract.to_record() emits."""
+    """A minimal opportunity_record in the shape extract.to_record() emits. A `community` metric
+    counts as an exact-phrase one (what enrich_community writes) unless it sets `match` itself."""
+    if community is not None:
+        community = {"match": "phrase", **community}
     return {
         "canonical_query": kw,
         "industry": industry,

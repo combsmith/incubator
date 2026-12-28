@@ -112,8 +112,8 @@ Mapped onto [`ost.md`](./ost.md):
   - **Confidence = 3/5.** Up from the pre-spike 3 in spirit but held at 3 in number:
     free-source feasibility, relevance, and review-text resentment are proven; the
     labelled MobileAction set is 34 entries (24 app-store, 9 community, 1 baseline),
-    `normalize_community` uses a synthetic 24-entry anchor set (`labels/community-calibration.json`)
-    pending human ground-truth re-calibration, and MobileAction validation is still a human in a browser.
+    `normalize_community` cutoffs are measured for Hacker News and StackExchange but still synthetic
+    for YouTube and Reddit (`labels/community-calibration.json`), and MobileAction validation is still a human in a browser.
   - **Ease = 4/5.** Up from 3: the pipeline, weekly recheck, promotion queue, and draft
     package writer run on stdlib Python and are tested at an 80% coverage floor.
   - **ICE = 4 × 3 × 4 = 48 / 125 (≈ 0.38 normalised).** For comparison, ContentTwin
