@@ -71,12 +71,13 @@ portfolio cohort gates, and next-horizon factory capabilities.
   - **SlopGuard** (`pocs/slopguard/`, PR `#251`): PR-diff + parsed-AST hallucinated
     dependency, Actions `uses:`, cross-registry collision, and HalluSquatting gate
     (`FR-1`–`FR-14`) with DNS-pinned SSRF-safe HTTP client and isolated composite Action.
-- **Wave-3 bug/security remediation, POC gate validation & live dogfooding** (PRs `#261`–`#264`, `#269`):
+- **Wave-3 bug/security remediation, POC gate validation & live dogfooding** (PRs `#261`–`#264`, `#269`, `#272`, `#273`):
   - Resolved DemandRadar PR `#247` deferred findings (`#226`, PR `#261`), WorkflowLab
     `#252`–`#257` + 22-reusable fleet validation (PR `#262`), SlopGuard `#265`–`#266` +
     offline replay/corpus graduation gate suite (PR `#263`), AgentFirewall `#258`–`#260` +
     Phase 0 audit (PR `#264`), and CI `gitleaks` `HEAD`-scoped secret scan (`#268`, PR
-    `#269`).
+    `#269`). Follow-on false-positive fixes: WorkflowLab `WL004` compound outputs (`#270`,
+    PR `#272`) and SlopGuard local reusable workflows (`#271`, PR `#273`).
   - Hardened `.github/workflows/incubation-gate.yml` (`timeout-minutes`,
     `persist-credentials: false`, `env:` bindings), added `.workflow-lab.yml`,
     `.slopguard.yml`, CI dogfood gates in `ci.yml`,
