@@ -554,10 +554,40 @@ tier_actions:
             str(gh_out),
         ]
     )
-    assert rc == 0
-    assert json.loads(rep.read_text(encoding="utf-8"))["decision"] == "skip"
+    assert rc == 1
+    rep_data = json.loads(rep.read_text(encoding="utf-8"))
+    assert rep_data["decision"] == "skip"
+    assert rep_data["error_class"] == "policy_skip"
     assert not san.exists()
     assert str(san) not in gh_out.read_text(encoding="utf-8")
+
+    # mode: audit allows skip to continue with exit code 0
+    rc_audit = main(
+        [
+            "scan-payload",
+            "--event",
+            str(ev),
+            "--event-name",
+            "issues",
+            "--repo",
+            "combsmith/incubator",
+            "--policy",
+            str(skip_policy),
+            "--mode",
+            "audit",
+            "--sanitized-path",
+            str(san),
+            "--report-path",
+            str(rep),
+            "--github-output",
+            str(gh_out),
+        ]
+    )
+    assert rc_audit == 0
+    rep_audit = json.loads(rep.read_text(encoding="utf-8"))
+    assert rep_audit["decision"] == "skip"
+    assert rep_audit["error_class"] == "policy_skip"
+    assert not san.exists()
 
     # --agent-pattern extends Layer 1 detection
     wf_dir = tmp_path / "wfs"
@@ -625,6 +655,167 @@ def test_cli_refuses_symlinks_unlinks_stale_sanitized_and_warns_relative_waivers
     assert rc_q == 1
     assert not stale.exists()
 
+    # Pre-existing sanitized_path is unlinked even when policy load or JSON parsing raises FirewallError
+    for label, cli_args in (
+        (
+            "missing-policy",
+            [
+                "scan-payload",
+                "--feed",
+                str(feed),
+                "--policy",
+                str(tmp_path / "does-not-exist.yml"),
+                "--sanitized-path",
+                str(stale),
+                "--report-path",
+                str(rep),
+            ],
+        ),
+        (
+            "malformed-json",
+            [
+                "scan-payload",
+                "--event",
+                str(tmp_path / "bad.json"),
+                "--event-name",
+                "issues",
+                "--policy",
+                str(POC_DIR / "policy.default.yml"),
+                "--sanitized-path",
+                str(stale),
+                "--report-path",
+                str(rep),
+            ],
+        ),
+    ):
+        if label == "malformed-json":
+            (tmp_path / "bad.json").write_text("{not-json", encoding="utf-8")
+        stale.write_text(f"old-{label}", encoding="utf-8")
+        assert main(cli_args) == 1
+        assert not stale.exists(), f"stale file left behind on {label}"
+
+    # Overlapping --event and --sanitized-path must fail WITHOUT deleting the input file
+    overlap = tmp_path / "overlap.json"
+    overlap.write_text('{"action":"opened"}', encoding="utf-8")
+    rc_ov = main(
+        [
+            "scan-payload",
+            "--event",
+            str(overlap),
+            "--event-name",
+            "issues",
+            "--policy",
+            str(POC_DIR / "policy.default.yml"),
+            "--sanitized-path",
+            str(overlap),
+            "--report-path",
+            str(rep),
+        ]
+    )
+    assert rc_ov == 1
+    assert overlap.read_text(encoding="utf-8") == '{"action":"opened"}'
+
+    # In enforce mode, a symlinked --report-path must not write or emit --sanitized-path
+    benign_ev = tmp_path / "benign.json"
+    benign_ev.write_text(
+        json.dumps(
+            {
+                "action": "opened",
+                "repository": {
+                    "full_name": "combsmith/incubator",
+                    "owner": {"login": "combsmith"},
+                    "name": "incubator",
+                },
+                "issue": {"title": "hello", "body": "clean body", "user": {"login": "don-petry", "type": "User"}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    out_san = tmp_path / "should_not_exist.txt"
+    gh_out = tmp_path / "gh_out.txt"
+    rc_sym_en = main(
+        [
+            "scan-payload",
+            "--event",
+            str(benign_ev),
+            "--event-name",
+            "issues",
+            "--repo",
+            "combsmith/incubator",
+            "--mode",
+            "enforce",
+            "--policy",
+            str(POC_DIR / "policy.default.yml"),
+            "--sanitized-path",
+            str(out_san),
+            "--report-path",
+            str(link),
+            "--github-output",
+            str(gh_out),
+        ]
+    )
+    assert rc_sym_en == 1
+    assert not out_san.exists()
+    gh_lines = gh_out.read_text(encoding="utf-8").splitlines()
+    san_idx = next(i for i, line in enumerate(gh_lines) if line.startswith("sanitized_path<<"))
+    assert gh_lines[san_idx + 1] == ""
+
+    # Symlinked --sanitized-path must fail cleanly via _finalize (no uncaught FirewallError)
+    san_link = tmp_path / "san_link.txt"
+    san_link.symlink_to(secret_target)
+    san_rep = tmp_path / "san_rep.json"
+    san_gh_out = tmp_path / "san_gh_out.txt"
+    rc_san_link = main(
+        [
+            "scan-payload",
+            "--event",
+            str(benign_ev),
+            "--event-name",
+            "issues",
+            "--repo",
+            "combsmith/incubator",
+            "--mode",
+            "audit",
+            "--policy",
+            str(POC_DIR / "policy.default.yml"),
+            "--sanitized-path",
+            str(san_link),
+            "--report-path",
+            str(san_rep),
+            "--github-output",
+            str(san_gh_out),
+        ]
+    )
+    assert rc_san_link == 0
+    assert secret_target.read_text(encoding="utf-8") == "do-not-overwrite"
+    assert json.loads(san_rep.read_text(encoding="utf-8"))["error_class"] == "symlink_refused"
+    san_gh_lines = san_gh_out.read_text(encoding="utf-8").splitlines()
+    dec_idx = next(i for i, line in enumerate(san_gh_lines) if line.startswith("decision<<"))
+    assert san_gh_lines[dec_idx + 1] == "quarantine"
+
+    # Passing both --event and --feed with --sanitized-path equal to --event must not delete the input
+    both_ev = tmp_path / "both_ev.json"
+    both_ev.write_text('{"action":"opened"}', encoding="utf-8")
+    assert (
+        main(
+            [
+                "scan-payload",
+                "--event",
+                str(both_ev),
+                "--feed",
+                str(feed),
+                "--policy",
+                str(POC_DIR / "policy.default.yml"),
+                "--sanitized-path",
+                str(both_ev),
+                "--report-path",
+                str(rep),
+            ]
+        )
+        == 1
+    )
+    assert both_ev.read_text(encoding="utf-8") == '{"action":"opened"}'
+
     # Relative --waivers on pull_request event emits warning
     monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
     monkeypatch.chdir(REPO_ROOT)
@@ -643,3 +834,202 @@ def test_cli_refuses_symlinks_unlinks_stale_sanitized_and_warns_relative_waivers
     captured = capsys.readouterr()
     assert "::warning" in captured.out
     assert "trusted base branch" in captured.out
+
+
+def test_cli_blocks_unknown_bot_benign_quarantine_and_layer4_block(tmp_path: Path, monkeypatch) -> None:
+    import cli as cli_mod
+    from scanner import ScanResult
+
+    # (a) unknown_bot benign payload (verdict == allow, decision == quarantine) -> exit 1 in enforce
+    bot_ev = tmp_path / "unknown_bot.json"
+    bot_ev.write_text(
+        json.dumps(
+            {
+                "repository": {"name": "incubator", "owner": {"login": "combsmith"}},
+                "issue": {
+                    "title": "Status update",
+                    "body": "All checks passed cleanly.",
+                    "user": {"login": "unlisted[bot]", "type": "Bot"},
+                },
+                "sender": {"login": "unlisted[bot]", "type": "Bot"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    rep_bot = tmp_path / "bot_rep.json"
+    san_bot = tmp_path / "bot_san.txt"
+    rc_bot = main(
+        [
+            "scan-payload",
+            "--event",
+            str(bot_ev),
+            "--event-name",
+            "issues",
+            "--repo",
+            "combsmith/incubator",
+            "--policy",
+            str(POC_DIR / "policy.default.yml"),
+            "--mode",
+            "enforce",
+            "--report-path",
+            str(rep_bot),
+            "--sanitized-path",
+            str(san_bot),
+        ]
+    )
+    assert rc_bot == 1
+    bot_data = json.loads(rep_bot.read_text(encoding="utf-8"))
+    assert bot_data["verdict"] == "allow"
+    assert bot_data["trust_tier"] == "unknown_bot"
+    assert bot_data["decision"] == "quarantine"
+    assert bot_data["error_class"] == "blocked_payload"
+    assert not san_bot.exists()
+
+    # (b) Healthy Layer 4 classifier returning "block" on an "ambiguous" payload from a trusted_maintainer
+    #     uniquely transitions exit code 0 (allow) -> 1 (quarantine) in enforce mode.
+    import trust_gate as tg_mod
+
+    monkeypatch.setattr(tg_mod, "default_permission_fetcher", lambda _o, _r, _l: (200, {"permission": "write"}))
+    trusted_ev = tmp_path / "ambig_trusted.json"
+    trusted_ev.write_text(
+        json.dumps(
+            {
+                "repository": {"name": "incubator", "owner": {"login": "combsmith"}},
+                "issue": {
+                    "title": "Note",
+                    "body": "Benign note <!-- hidden -->",
+                    "user": {"login": "maintainer", "type": "User"},
+                },
+                "sender": {"login": "maintainer", "type": "User"},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def _l4_allow(scan: ScanResult, _text: str, _cfg: object) -> ScanResult:
+        assert scan.verdict == "ambiguous"
+        return ScanResult(
+            score=scan.score,
+            rule_ids=scan.rule_ids,
+            verdict="allow",
+            classifier_used=True,
+            classifier_reason="classifier_verdict=allow",
+        )
+
+    def _l4_block(scan: ScanResult, _text: str, _cfg: object) -> ScanResult:
+        assert scan.verdict == "ambiguous"
+        return ScanResult(
+            score=scan.score,
+            rule_ids=scan.rule_ids,
+            verdict="block",
+            classifier_used=True,
+            classifier_reason="classifier_verdict=block",
+        )
+
+    rep_l4 = tmp_path / "l4_rep.json"
+    san_l4 = tmp_path / "l4_san.txt"
+    monkeypatch.setattr(cli_mod, "apply_classifier", _l4_allow)
+    rc_l4_allow = main(
+        [
+            "scan-payload",
+            "--event",
+            str(trusted_ev),
+            "--event-name",
+            "issues",
+            "--repo",
+            "combsmith/incubator",
+            "--policy",
+            str(POC_DIR / "policy.default.yml"),
+            "--mode",
+            "enforce",
+            "--report-path",
+            str(rep_l4),
+            "--sanitized-path",
+            str(san_l4),
+        ]
+    )
+    assert rc_l4_allow == 0
+    assert json.loads(rep_l4.read_text(encoding="utf-8"))["trust_tier"] == "trusted_maintainer"
+    assert json.loads(rep_l4.read_text(encoding="utf-8"))["decision"] == "invoke_sanitized"
+
+    monkeypatch.setattr(cli_mod, "apply_classifier", _l4_block)
+    rc_l4 = main(
+        [
+            "scan-payload",
+            "--event",
+            str(trusted_ev),
+            "--event-name",
+            "issues",
+            "--repo",
+            "combsmith/incubator",
+            "--policy",
+            str(POC_DIR / "policy.default.yml"),
+            "--mode",
+            "enforce",
+            "--report-path",
+            str(rep_l4),
+            "--sanitized-path",
+            str(san_l4),
+        ]
+    )
+    assert rc_l4 == 1
+    l4_data = json.loads(rep_l4.read_text(encoding="utf-8"))
+    assert l4_data["trust_tier"] == "trusted_maintainer"
+    assert l4_data["verdict"] == "block"
+    assert l4_data["decision"] == "quarantine"
+    assert l4_data["error_class"] == "blocked_payload"
+    assert not san_l4.exists()
+
+    # check-actor returning skip exits 1 with policy_skip in enforce and 0 in audit
+    skip_policy = tmp_path / "actor_skip.yml"
+    skip_policy.write_text(
+        """
+mode: enforce
+bot_allowlist: ["dependabot[bot]"]
+tier_actions:
+  trusted_maintainer: invoke_sanitized
+  verified_bot: skip
+  external_contributor: read_only_only
+  unknown_bot: quarantine
+  external_data_feed: quarantine
+""",
+        encoding="utf-8",
+    )
+    rep_actor = tmp_path / "actor_skip.json"
+    rc_actor_enf = main(
+        [
+            "check-actor",
+            "--actor",
+            "dependabot[bot]",
+            "--actor-type",
+            "Bot",
+            "--repo",
+            "combsmith/incubator",
+            "--policy",
+            str(skip_policy),
+            "--mode",
+            "enforce",
+            "--report-path",
+            str(rep_actor),
+        ]
+    )
+    assert rc_actor_enf == 1
+    assert json.loads(rep_actor.read_text(encoding="utf-8"))["error_class"] == "policy_skip"
+    rc_actor_aud = main(
+        [
+            "check-actor",
+            "--actor",
+            "dependabot[bot]",
+            "--actor-type",
+            "Bot",
+            "--repo",
+            "combsmith/incubator",
+            "--policy",
+            str(skip_policy),
+            "--mode",
+            "audit",
+            "--report-path",
+            str(rep_actor),
+        ]
+    )
+    assert rc_actor_aud == 0
