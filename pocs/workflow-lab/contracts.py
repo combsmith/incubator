@@ -21,6 +21,7 @@ _REMOTE_USES_RE = re.compile(
 _LOCAL_USES_RE = re.compile(r"^\./(?P<path>[^@\s]+?\.(?:yml|yaml))$")
 _BRACKET_STR_RE = re.compile(r"\[\s*'([A-Za-z_][A-Za-z0-9_-]*)'\s*\]")
 _JOBS_CTX_RE = re.compile(r"(?<![.\w-])jobs(?![\w-])")
+_DANGLING_DOT_RE = re.compile(r"\.(?![A-Za-z0-9_*])")
 _JOB_REF_RE = re.compile(
     r"(?<![.\w-])jobs\.([A-Za-z_][A-Za-z0-9_-]*)(?:\.([A-Za-z_][A-Za-z0-9_-]*)(?:\.([A-Za-z_][A-Za-z0-9_-]*))?)?"
 )
@@ -431,6 +432,8 @@ def _resolve_output_value(value: str, jobs: dict[str, Any]) -> tuple[bool, list[
     if not value.strip() or value.count("${{") > sum(s.count("${{") + 1 for s in spans):
         return False, [], False  # missing value or unterminated expression
     exprs = [normalize_expr(s) for s in spans]
+    if any(_DANGLING_DOT_RE.search(e) for e in exprs):
+        return False, [], False  # malformed property access such as `jobs.build.`
     if not any(_JOBS_CTX_RE.search(e) for e in exprs):
         return False, [], True
     nested: list[tuple[str, str]] = []
