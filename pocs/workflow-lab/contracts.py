@@ -433,7 +433,8 @@ def _resolve_output_value(value: str, jobs: dict[str, Any]) -> tuple[bool, list[
     spans = iter_expr_spans(value)
     if not value.strip() or value.count("${{") > sum(s.count("${{") + 1 for s in spans):
         return False, [], False  # missing value or unterminated expression
-    exprs = [normalize_expr(s) for s in spans]
+    # Whitespace around `.` is legal between expression tokens; drop it so references match whole.
+    exprs = [".".join(part.strip() for part in normalize_expr(s).split(".")) for s in spans]
     if any(_DANGLING_DOT_RE.search(e) or _JOBS_BAD_KEY_RE.search(e) for e in exprs):
         return False, [], False  # malformed access such as `jobs.build.` or `jobs.build.outputs['a.b']`
     if not any(_JOBS_CTX_RE.search(e) for e in exprs):
