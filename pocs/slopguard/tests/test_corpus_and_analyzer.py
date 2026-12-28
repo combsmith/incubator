@@ -6,6 +6,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from analyzer import analyze
+from diff_parser import extract_from_diff
 from models import Dependency, HttpResponse
 from policy import default_policy, load_policy
 from registries import RegistryClient, escape_go_module
@@ -298,3 +299,37 @@ def test_cross_registry_downloads_outage_old_vs_young() -> None:
     assert ("SG006", "old-shared", "warn") not in got
     assert ("SG008", "young-shared", "unverified") in got
     assert ("SG006", "young-shared", "warn") in got
+
+
+def test_local_reusable_workflow_call_is_checked_as_a_file(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    workflows = repo / ".github" / "workflows"
+    workflows.mkdir(parents=True)
+    for path in (workflows / "reusable.yml", workflows / "other.yaml", repo / "config.yml", tmp_path / "outside.yml"):
+        path.write_text("on: workflow_call\n", encoding="utf-8")
+    (workflows / "notes.md").write_text("not a workflow\n", encoding="utf-8")
+    (workflows / "linked.yml").symlink_to(tmp_path / "outside.yml")
+    passing = ["./.github/workflows/reusable.yml", "./.github/workflows/other.yaml"]
+    blocked = [
+        "./.github/workflows/missing.yml",
+        "./.github/workflows/notes.md",
+        "./.github/workflows/linked.yml",
+        "./.github/workflows/../../config.yml",
+        "./.github/workflows/../../../outside.yml",
+        "./config.yml",
+    ]
+    diff = "diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml\nnew file mode 100644\n"
+    lines = ["on: push", "jobs:"]
+    for i, uses in enumerate([*passing, *blocked]):
+        lines += [f"  j{i}:", f"    uses: {uses}"]
+    diff += f"--- /dev/null\n+++ b/.github/workflows/ci.yml\n@@ -0,0 +1,{len(lines)} @@\n"
+    diff += "".join(f"+{line}\n" for line in lines)
+    deps = extract_from_diff(diff, skip_local_actions=False)
+    assert [d.name for d in deps] == [*passing, *blocked]
+
+    def no_network(url: str, h: dict[str, str], t: float) -> HttpResponse:
+        raise AssertionError(f"unexpected network call: {url}")
+
+    r = analyze(deps, default_policy(), RegistryClient(transport=no_network, max_retries=0), repo_root=repo)
+    assert sorted(f.name for f in r.findings) == sorted(blocked)
+    assert {(f.rule_id, f.status) for f in r.findings} == {("SG002", "block")}
