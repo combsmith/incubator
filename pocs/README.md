@@ -11,7 +11,18 @@ pocs/<slug>/              # one folder per POC; match the idea's slug
 
 ## Active POCs
 
-- `pocs/demand-radar/` — internal feeder-tool spike (`#44`, PR `#121`, PR `#245`).
+- `pocs/demand-radar/` — internal feeder-tool spike (`#44`, PR `#121`, PR `#245`, PR `#247`),
+  weekly discovery pipeline, GitHub Pages hub/dashboard, and `--full-package` handoff writer.
+- `pocs/workflow-lab/` — offline static GitHub Actions reusable-workflow contract verifier
+  and blast-radius differ (`#98`, PR `#248`). Dogfooded in `.github/workflows/ci.yml` via
+  `.workflow-lab.yml`.
+- `pocs/agent-firewall/` — zero-secret 4-layer prompt-injection & privilege-separation
+  harness (`#115`, PR `#250`). Layer 1 audited in `.github/workflows/ci.yml` against
+  `.github/agent-firewall-waivers.yml`; Layers 2–3 shadow-audited via
+  `.github/workflows/factory-dogfood-audit.yml` (`mode: audit`).
+- `pocs/slopguard/` — PR-diff + parsed-AST hallucinated dependency, Actions `uses:`,
+  cross-registry collision, and HalluSquatting gate (`#96`, PR `#251`). Dogfooded on PRs
+  via `.github/workflows/factory-dogfood-audit.yml` and `.slopguard.yml`.
 
 ## Multi-POC CI & SonarCloud Support
 

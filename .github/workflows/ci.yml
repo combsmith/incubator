@@ -140,6 +140,25 @@ jobs:
               echo "✓ ${poc_dir} lint / format / typecheck / tests passed"
             )
           done
+      - name: Factory dogfood gates (WorkflowLab + AgentFirewall Layer 1)
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          retry() {
+            "$@" && return 0
+            echo "::warning::'$*' failed (momentary network blip) — retrying once in 15s"
+            sleep 15
+            "$@"
+          }
+          waivers_file=".github/agent-firewall-waivers.yml"
+          if [ -n "${BASE_REF:-}" ]; then
+            retry git fetch -q --no-tags --depth=1 origin "${BASE_REF}:refs/remotes/origin/${BASE_REF}"
+            waivers_file="${RUNNER_TEMP:-/tmp}/base-af-waivers.yml"
+            git show "origin/${BASE_REF}:.github/agent-firewall-waivers.yml" > "$waivers_file"
+          fi
+          python3 pocs/workflow-lab check . --repo combsmith/incubator --fail-on warning
+          python3 pocs/agent-firewall audit-workflows --workflows-dir .github/workflows --waivers "$waivers_file"
+          echo "✓ Factory dogfood gates passed"
 
   # Canonical secret-scan job — copied verbatim from push-protection.md#required-ci-job.
   # Produces the `Secret scan (gitleaks)` required check. Uses the gitleaks CLI (not

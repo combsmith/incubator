@@ -1,8 +1,10 @@
 ---
 artifact: brief
-status: final
+status: graduated
 product_repo_scaffold: combsmith/worldchest
 evidence_sprint: pending-execution
+graduated_repo: combsmith/worldchest
+graduated_at: 2026-12-25
 ---
 
 # Decision Brief — WorldChest (formerly BlockVault): backup, sync, restore & versioning for Minecraft Bedrock worlds
@@ -10,8 +12,8 @@ evidence_sprint: pending-execution
 - **Slug:** `worldchest`
 - **Source Discussion:** https://github.com/combsmith/incubator/discussions/5
 - **Author / owner:** don-petry (idea); Mary 📊 (Analyst, brief)
-- **Status:** `ready-for-decision`
-- **Last updated:** 2026-10-20
+- **Status:** `graduated`
+- **Last updated:** 2026-12-25
 
 ## 1. Problem
 Kids' Minecraft **Bedrock** worlds live in one on-device folder. A new phone, a broken
@@ -84,7 +86,12 @@ discovery. Detail: [`market-research.md`](market-research.md); tree: [`ost.md`](
 | 5 | Mojang will not ship native mobile cloud saves within ~18 months [ASSUMPTION] | The product becomes a built-in feature | Monitor the Mojang feedback threads and release notes; time-box, no build | — |
 
 ## 7. Recommendation (go / no-go)
-**park**: buy evidence first. Feasibility is unusually well retired for a new idea: the
+**Decision (2026-12-25): graduated** to `combsmith/worldchest`. This supersedes the original
+`park` recommendation kept below. It does not mean the evidence sprint was completed: tests
+#1–#4 have no recorded results, and they and the proof criteria below carry over to the
+product repo as open evidence gates.
+
+**Original recommendation — park**: buy evidence first. Feasibility is unusually well retired for a new idea: the
 team has a real 232-world restore with a known safe file set. The bet that remains is commercial and
 legal: will parents pay, can they complete onboarding, and does Mojang allow it. Tests #1–#4
 cost about a week together and need no product code. Run them, then return for `idea:approved`.

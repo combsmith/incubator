@@ -1,0 +1,25 @@
+enterprise_owners:
+  - combsmith
+disallow_refs:
+  - main
+  - master
+  - HEAD
+require_top_level_permissions_empty: true
+paired_refs:
+  - input: central_ref
+    workflows:
+      - decision-brief.yml
+  - input: agent_ref
+    workflows:
+      - add-to-project.yml
+      - dev-lead.yml
+ignores:
+  - file: .github/workflows/agent-shield.yml
+    rule: WL026
+    reason: "Verbatim combsmith/.github synced stub declares top-level contents: read."
+  - file: .github/workflows/dependency-audit.yml
+    rule: WL026
+    reason: "Verbatim combsmith/.github synced stub declares top-level contents: read."
+  - file: .github/workflows/initiative-driver.yml
+    rule: WL026
+    reason: "Verbatim combsmith/.github synced stub declares top-level contents: read."
