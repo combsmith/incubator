@@ -19,7 +19,14 @@ _REMOTE_USES_RE = re.compile(
     r"^(?P<owner>[A-Za-z0-9_.-]+)/(?P<repo>[A-Za-z0-9_.-]+)/(?P<path>[^@\s]+?\.(?:yml|yaml))@(?P<ref>[^\s]+)$"
 )
 _LOCAL_USES_RE = re.compile(r"^\./(?P<path>[^@\s]+?\.(?:yml|yaml))$")
-_OUTPUT_REF_RE = re.compile(r"^\$\{\{\s*jobs\.([A-Za-z_][A-Za-z0-9_-]*)\.outputs\.([A-Za-z_][A-Za-z0-9_-]*)\s*\}\}$")
+_BRACKET_STR_RE = re.compile(r"\[\s*'([A-Za-z_][A-Za-z0-9_-]*)'\s*\]")
+_JOBS_CTX_RE = re.compile(r"(?<![.\w-])jobs(?![\w-])")
+# After `normalize_expr`, a literal key that is not an identifier is left as `['']`; no job or output can have that name.
+_JOBS_BAD_KEY_RE = re.compile(r"(?<![.\w-])jobs(?:\.[A-Za-z0-9_*-]+)*\s*\[\s*''\s*\]")
+_DANGLING_DOT_RE = re.compile(r"\.(?![A-Za-z0-9_*])")
+_JOB_REF_RE = re.compile(
+    r"(?<![.\w-])jobs\.([A-Za-z_][A-Za-z0-9_-]*)(?:\.([A-Za-z_][A-Za-z0-9_-]*)(?:\.([A-Za-z_][A-Za-z0-9_-]*))?)?"
+)
 _PURE_EXPR_RE = re.compile(r"^\$\{\{(.*)\}\}$", re.DOTALL)
 _QUOTED_STR_RE = re.compile(r"'(?:[^']|'')*'")
 _NUM_LIT_RE = re.compile(r"^-?\d+(?:\.\d+)?$")
@@ -59,8 +66,9 @@ class OutputSpec:
     valid_ref: bool
     description: str = ""
     line: int = 1
-    ref_job: str = ""
-    ref_out: str = ""
+    # (job_id, output) pairs served by a nested reusable call; checked once the workspace is resolved.
+    nested_refs: list[tuple[str, str]] = field(default_factory=list)
+    no_job_ref: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -360,6 +368,95 @@ def _collect_runs_on(jobs: dict[str, Any]) -> list[str]:
     return sorted(labels)
 
 
+def iter_expr_spans(text: str) -> list[str]:
+    """Extract `${{ ... }}` expression interiors without terminating on `}}` inside single-quoted literals."""
+    spans: list[str] = []
+    n = len(text)
+    i = 0
+    while i < n:
+        start = text.find("${{", i)
+        if start == -1:
+            break
+        j = start + 3
+        in_quote = False
+        closed = False
+        while j < n:
+            ch = text[j]
+            if in_quote:
+                if ch == "'":
+                    if j + 1 < n and text[j + 1] == "'":
+                        j += 2
+                        continue
+                    in_quote = False
+            elif ch == "'":
+                in_quote = True
+            elif ch == "}" and j + 1 < n and text[j + 1] == "}":
+                spans.append(text[start + 3 : j])
+                i = j + 2
+                closed = True
+                break
+            j += 1
+        if not closed:
+            break
+    return spans
+
+
+def _strip_quoted(expr: str) -> str:
+    return _QUOTED_STR_RE.sub("''", expr)
+
+
+def normalize_expr(expr: str) -> str:
+    """Normalize bracket string-key lookups (`['prop']` -> `.prop`) before stripping string literals."""
+    return _strip_quoted(_BRACKET_STR_RE.sub(r".\1", expr))
+
+
+def _job_ref_is_valid(ref: tuple[str, str, str], jobs: dict[str, Any], nested: list[tuple[str, str]]) -> bool:
+    """Check one `jobs.<job>[.<prop>[.<output>]]` reference, recording outputs owned by a nested callee."""
+    job_id, prop, out_name = ref
+    job = jobs.get(job_id)
+    if not isinstance(job, dict) or prop not in {"", "outputs", "result"}:
+        return False
+    if prop != "outputs" or not out_name:
+        return True
+    job_outputs = job.get("outputs")
+    if isinstance(job_outputs, dict) and out_name in job_outputs:
+        return True
+    if "uses" in job:
+        # Provisional until workspace check verifies `out_name` on nested callee.
+        nested.append((job_id, out_name))
+        return True
+    return False
+
+
+def _resolve_output_value(value: str, jobs: dict[str, Any]) -> tuple[bool, list[tuple[str, str]], bool]:
+    """Resolve every `jobs.*` reference in an output value to `(valid, nested_refs, no_job_ref)`."""
+    spans = iter_expr_spans(value)
+    if not value.strip() or value.count("${{") > sum(s.count("${{") + 1 for s in spans):
+        return False, [], False  # missing value or unterminated expression
+    # Whitespace around `.` is legal between expression tokens; drop it so references match whole.
+    exprs = [".".join(part.strip() for part in normalize_expr(s).split(".")) for s in spans]
+    if any(_DANGLING_DOT_RE.search(e) or _JOBS_BAD_KEY_RE.search(e) for e in exprs):
+        return False, [], False  # malformed access such as `jobs.build.` or `jobs.build.outputs['a.b']`
+    if not any(_JOBS_CTX_RE.search(e) for e in exprs):
+        return False, [], True
+    nested: list[tuple[str, str]] = []
+    refs = [m.groups(default="") for e in exprs for m in _JOB_REF_RE.finditer(e)]
+    valid = all(_job_ref_is_valid((r[0], r[1], r[2]), jobs, nested) for r in refs)
+    return valid, nested, False
+
+
+def nested_output_refs_resolve(
+    out_spec: OutputSpec, edges_by_job: dict[str, NestedCallEdge], callees: dict[str, CalleeContract]
+) -> bool:
+    """False when a resolved nested callee does not declare an output that `out_spec` reads from it."""
+    for job_id, out_name in out_spec.nested_refs:
+        edge = edges_by_job.get(job_id)
+        nested = callees.get(edge.target_id) if (edge and edge.target_id) else None
+        if nested is not None and out_name not in nested.outputs:
+            return False
+    return True
+
+
 def extract_callee_contract(parsed: ParsedWorkflow) -> CalleeContract | None:
     """Extract `CalleeContract` from a workflow declaring `on.workflow_call` (FR-2)."""
     data = parsed.data
@@ -409,31 +506,17 @@ def extract_callee_contract(parsed: ParsedWorkflow) -> CalleeContract | None:
         for name, spec in raw_outputs.items():
             key = str(name)
             line = parsed.line_of("on", "workflow_call", "outputs", key, default=1)
-            value = str(spec.get("value", "")) if isinstance(spec, dict) else ""
-            valid = False
-            nested_ref_job = ""
-            nested_ref_out = ""
-            m = _OUTPUT_REF_RE.match(value.strip())
-            if m:
-                ref_job, ref_out = m.group(1), m.group(2)
-                target_job = jobs.get(ref_job)
-                if isinstance(target_job, dict):
-                    job_outputs = target_job.get("outputs")
-                    if isinstance(job_outputs, dict) and ref_out in job_outputs:
-                        valid = True
-                    elif "uses" in target_job:
-                        # Provisional until workspace check verifies `ref_out` on nested callee.
-                        valid = True
-                        nested_ref_job = ref_job
-                        nested_ref_out = ref_out
+            raw_value = spec.get("value") if isinstance(spec, dict) else None
+            value = "" if raw_value is None else str(raw_value)
+            valid, nested_refs, no_job_ref = _resolve_output_value(value, jobs)
             outputs[key] = OutputSpec(
                 name=key,
                 value=value,
                 valid_ref=valid,
                 description=str(spec.get("description", "")) if isinstance(spec, dict) else "",
                 line=line,
-                ref_job=nested_ref_job,
-                ref_out=nested_ref_out,
+                nested_refs=nested_refs,
+                no_job_ref=no_job_ref,
             )
 
     secrets: dict[str, SecretSpec] = {}
@@ -716,10 +799,7 @@ def resolve_callee_graph(
         contract = callees[cid]
         edges_by_job = {edge.job_id: edge for edge in contract.nested_calls}
         for out_spec in contract.outputs.values():
-            if out_spec.valid_ref and out_spec.ref_job:
-                edge = edges_by_job.get(out_spec.ref_job)
-                nested = callees.get(edge.target_id) if (edge and edge.target_id) else None
-                if nested is not None and out_spec.ref_out not in nested.outputs:
-                    out_spec.valid_ref = False
+            if out_spec.valid_ref and not nested_output_refs_resolve(out_spec, edges_by_job, callees):
+                out_spec.valid_ref = False
 
     return diagnostics
