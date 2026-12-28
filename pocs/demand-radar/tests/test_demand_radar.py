@@ -8,7 +8,10 @@ resentment scoring, relevance, wedges). These lock that behavior in.
     cd pocs/demand-radar && python -m pytest tests/ -q
 """
 
+import json
 from datetime import UTC, datetime, timedelta
+
+import pytest
 
 import broad_pass
 import deep_dive
@@ -52,7 +55,7 @@ class TestRelevance:
         assert not extract.is_relevant("combo trainer", app("Workout Trainer AI"))
 
     def test_token_collision_excluded(self):
-        # 'raid dps meter' -> tokens {raid, meter}; a decibel meter matches only 'meter'
+        # a decibel meter matches only 'meter' of {raid, dps, meter}
         assert not extract.is_relevant("raid dps meter", app("Decibel Meter Pro"))
 
     def test_description_carries_relevance(self):
@@ -64,6 +67,65 @@ class TestRelevance:
         # 'counter' must NOT match inside 'encounter' (word-boundary, not substring)
         assert extract.relevance_score("rep counter", app("Encounter Log")) == 0.0
         assert not extract.is_relevant("rep counter", app("Encounter Log"))
+
+
+class TestSubjectMatching:
+    @pytest.mark.parametrize(
+        ("term", "subject"),
+        [
+            ("cbt calculator", ["cbt"]),
+            ("mod timer", ["mod"]),
+            ("tip app", ["tip"]),
+            ("reading log planner", ["reading", "log"]),  # only the trailing tool word goes
+            ("youtube thumbnail maker", ["youtube", "thumbnail"]),
+            ("mood", ["mood"]),
+            ("timer", ["timer"]),
+        ],
+    )
+    def test_subject_is_the_keyword_without_its_tool_word(self, term, subject):
+        assert extract.subject_tokens(term) == subject
+
+    @pytest.mark.parametrize(
+        ("term", "name", "desc"),
+        [
+            ("cbt calculator", "Calculator Plus", "a calculator"),
+            ("mod timer", "Interval Timer", "tabata timer"),
+            ("subscription calculator", "Calculator", "a calculator " + "x " * 120 + "subscription terms"),
+        ],
+    )
+    def test_sharing_only_the_tool_word_is_not_relevant(self, term, name, desc):
+        assert not extract.is_relevant(term, app(name, desc=desc))
+
+    def test_word_endings_match_but_word_middles_do_not(self):
+        assert extract.subject_in_name("recipe manager", "Family Recipes")
+        assert extract.subject_in_name("screen mirror log", "Screen Mirroring App")
+        assert not extract.subject_in_name("rep counter", "Report Encounter")
+        assert not extract.is_relevant("water tracker", app("Watermark Tracker"))
+        assert not extract.subject_in_name("app", "Any App")
+
+    def test_records_are_stamped_with_the_match_rule(self):
+        rec = extract.to_record({"name": "pets"}, "dog log", extract.analyze("dog log", []), "2026-12-28T00:00:00Z")
+        assert rec["supply"]["match_rule"] == extract.MATCH_RULE
+
+    def test_labelled_store_results(self):
+        """104 real results: nothing off-subject gets in; the only misses use a synonym for the
+        subject ("focus" for study, "feel" for mood)."""
+        with open(f"{extract.HERE}/labels/app-relevance.json", encoding="utf-8") as f:
+            rows = json.load(f)["rows"]
+        wrongly_in, missed = [], []
+        for r in rows:
+            desc = ["x"] * r["words"]
+            for word, n in r["counts"].items():
+                if n:
+                    desc[r["first"][word]] = word
+                    desc += [word] * (n - 1)
+            got = extract.about_subject(r["query"], {"trackName": r["app"], "description": " ".join(desc)})
+            if got and not r["about"]:
+                wrongly_in.append(r["app"])
+            elif r["about"] and not got:
+                missed.append(r["app"])
+        assert wrongly_in == []
+        assert len(missed) <= 4
 
 
 class TestAnalyze:
@@ -163,15 +225,44 @@ class TestBroadScore:
 
 
 class TestExportPure:
-    def test_toks_and_name_rel(self):
-        assert dash.toks("the mood tracker app") == ["mood", "tracker"]
-        assert dash.name_rel("Mood Tracker Pro", "mood tracker")
-        assert not dash.name_rel("Tiny Tower", "mood tracker")
+    def test_old_record_drops_a_leader_that_only_shares_the_tool_word(self):
+        """The live board scored "cbt calculator" against a plain calculator with 409,948 ratings."""
+        rec = {
+            "canonical_query": "cbt calculator",
+            "supply": {
+                "market_size": 409948,
+                "leader_rating": 4.1,
+                "disruption": True,
+                "solutions": [{"app": "Calculator‰", "rating": 4.1, "rating_count": 409948}],
+            },
+        }
+        assert dash.disruption(rec) == (0, None, None, False)
+        rec.update(verdict_heuristic="DISRUPT", gap={"gap_type": "served"})
+        rec["supply"]["best_existing_satisfaction"] = "high"
+        assert dash.effective_verdict(rec) == "REJECT"  # not a leftover DISRUPT
+        rec["supply"]["best_existing_satisfaction"] = "medium"
+        assert dash.effective_verdict(rec) == "WATCH"
+        rec["supply"]["solutions"].append({"app": "CBT Diary", "rating": 4.0, "rating_count": 9000})
+        assert dash.disruption(rec) == (9000, 4.0, "CBT Diary", True)
+        assert dash.effective_verdict(rec) == "DISRUPT"
 
-    def test_name_rel_whole_word_not_substring(self):
-        # 'counter' must NOT match inside 'encounter' (whole-word, not substring) so the
-        # dashboard can't pick an unrelated high-volume app as leaderApp.
-        assert not dash.name_rel("Encounter Log", "rep counter")
+    def test_subject_matched_record_keeps_a_leader_found_by_description(self):
+        rec = {
+            "canonical_query": "mood tracker",
+            "supply": {
+                "match_rule": extract.MATCH_RULE,
+                "market_size": 69967,
+                "leader_rating": 4.81,
+                "disruption": False,
+                "solutions": [
+                    {"app": "DailyBean", "rating": 4.81, "rating_count": 69967},
+                    {"app": "Daylio Mood Tracker", "rating": 4.77, "rating_count": 60703},
+                ],
+            },
+        }
+        assert dash.disruption(rec) == (69967, 4.81, "DailyBean", False)
+        del rec["supply"]["match_rule"]
+        assert dash.disruption(rec)[2] == "Daylio Mood Tracker"  # unverifiable by name until rechecked
 
     def test_cbonus_thresholds(self):
         assert (dash.cbonus(None), dash.cbonus(10), dash.cbonus(100), dash.cbonus(500)) == (0, 0, 1, 2)

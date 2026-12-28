@@ -52,6 +52,11 @@ python3 enrich_community.py    # + community sizing & corroboration (auto-routed
 it rated *everything* "served" (`raid dps meter` → **Decibel meters**, `valheim base builder` → **Tiny Tower**).
 Now `relevance_score()` is graded — a query token in the app NAME counts full, in the DESCRIPTION counts
 partial — which kills collisions while letting *branded* incumbents qualify via their description.
+An app must also be **about the keyword's subject** (its words minus the trailing tool word): in the name, in
+the first 100 words of the description, or mentioned at least twice. Otherwise "cbt calculator" was answered by
+any calculator. `labels/app-relevance.json` holds 104 hand-labelled store results for this rule; its known
+misses are synonyms ("How We Feel" for mood). Supply data carries `match_rule: subject`; older records have
+their leader re-derived by name until they are rechecked.
 Paired with per-record `supply_confidence`: `discovery_channel = community` ⇒ `low` (App Store is the wrong
 lens), so those emit `CANDIDATE*` = "store shows a gap, verify elsewhere."
 
