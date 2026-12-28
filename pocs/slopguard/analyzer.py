@@ -187,6 +187,10 @@ def _check_local_action(dep: Dependency, policy: Policy, repo_root: Path | None)
         return _Outcome((f,) if f else (), 0, f is None)
     if target.is_dir() and any((target / name).is_file() for name in ("action.yml", "action.yaml", "Dockerfile")):
         return _Outcome((), 0, True)
+    # `jobs.<id>.uses: ./.github/workflows/<file>.yml` names a reusable workflow file, not an action directory.
+    workflows_dir = (root / ".github" / "workflows").resolve()
+    if target.suffix.lower() in {".yml", ".yaml"} and target.is_relative_to(workflows_dir) and target.is_file():
+        return _Outcome((), 0, True)
     f = _emit(
         policy, "SG002", dep, f"Local action missing definition: {dep.name}", details={"detail": "missing_local_action"}
     )
