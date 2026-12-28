@@ -380,7 +380,7 @@ function bestWordings(rows){
   rows.forEach(x=>{ similar[ideaKey(x)]=(similar[ideaKey(x)]||0)+1; });
   if(state.all || state.rate) return rows;
   const seen = new Set();
-  return rows.filter(x=>{ const k=ideaKey(x), first=!seen.has(k); seen.add(k); return first || x.own; });
+  return rows.filter(x=>{ const k=ideaKey(x), first=!seen.has(k); seen.add(k); return first || x.own || ratings[rkey(x)]; });
 }
 
 function filtered(){
