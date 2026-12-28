@@ -522,6 +522,28 @@ class TestDecayNormalizationAndLabels:
         picked = weekly.select_expired_recheck(TODAY, max_n=4, here=str(tmp_path))
         assert [r["canonical_query"] for r in picked] == ["mood tracker", "tip log", "mood journal", "mood log"]
 
+    def test_our_own_ideas_are_rechecked_first(self, tmp_path, write_jsonl, monkeypatch):
+        rows = [{**make_record(kw), "recheck_by": "2026-10-01"} for kw in ("tip log", "mood log", "mood tracker")]
+        write_jsonl(tmp_path / "output" / "records.jsonl", rows)
+        monkeypatch.setattr(weekly, "interest_keys", lambda: {(rows[2]["industry"], "mood tracker")})
+        picked = weekly.select_expired_recheck(TODAY, max_n=1, here=str(tmp_path))
+        assert [r["canonical_query"] for r in picked] == ["mood tracker"]
+
+    def test_our_own_ideas_are_sized_even_when_rejected(self, tmp_path, write_jsonl, monkeypatch):
+        rows = [make_record("tip log"), make_record("baton twirling", verdict="REJECT", gap="served")]
+        inp = write_jsonl(tmp_path / "records.jsonl", rows)
+        asked = []
+        monkeypatch.setattr(enrich, "interest_keys", lambda: {(rows[1]["industry"], "baton twirling")})
+        monkeypatch.setattr(
+            enrich,
+            "fetch_for",
+            lambda rec, *_: (
+                asked.append(rec["canonical_query"]) or {"source": "hackernews", "match": "phrase", "mentions": 3}
+            ),
+        )
+        enrich.run(inp=str(inp), out=str(tmp_path / "out.jsonl"), sleep=0)
+        assert asked == ["baton twirling", "tip log"]
+
     def test_weekly_pipeline_rechecks_when_expired_exist(self, monkeypatch, argv):
         calls = []
         monkeypatch.setattr(pipeline, "_today", lambda: TODAY)

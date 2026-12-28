@@ -23,7 +23,8 @@ import os
 import deep_dive
 import select_priority
 from errors import StageError
-from extract import subject_tokens
+from extract import subject_key
+from generate_keywords import interest_keys
 from patterns import slug
 from records import is_expired, load_current
 
@@ -150,14 +151,16 @@ def select_slice(
 def pick_priority(slice_path=SLICE_PATH, broad_path=BROAD_PATH, out_path=WEEKLY_PATH, per_vertical=50):
     """The supply pass's keyword set for this week: every broad-scored seed in the slice plus
     the top `per_vertical` lexicon keywords of each rotated vertical by broad demand."""
-    keys = {(k.get("vertical"), k.get("keyword")) for k in _read_jsonl(slice_path)}
+    # the slice says what is a seed: a broad row may predate the phrase being made one
+    keys = {(k.get("vertical"), k.get("keyword")): bool(k.get("seed")) for k in _read_jsonl(slice_path)}
     rows = {}
     for r in _read_jsonl(broad_path):  # later rows win: a retried failure replaces the failed row
         key = (r.get("vertical"), r.get("keyword"))
         if key in keys and r.get("broad_interest") is not None:
             rows[key] = r
-    seeds = [r for r in rows.values() if r.get("seed")]
-    picked = seeds + select_priority.rank([r for r in rows.values() if not r.get("seed")], per_vertical)
+    seeds = [r for key, r in rows.items() if r.get("seed") or keys[key]]
+    lexicon = [r for key, r in rows.items() if not (r.get("seed") or keys[key])]
+    picked = seeds + select_priority.rank(lexicon, per_vertical)
     select_priority.write(out_path, picked)
     print(f"weekly priority: {len(picked)} keywords ({len(seeds)} seeds) -> {out_path}", flush=True)
     return len(picked)
@@ -176,11 +179,12 @@ def board_values(path=DATA_PATH):
 
 
 def select_expired_recheck(today, max_n=20, here=HERE):
-    """Up to `max_n` expired records: the best one of every subject, then the second best of
+    """Up to `max_n` expired records: our own ideas, then the best one of every subject, then the second best of
     every subject, and so on; best board value first, then oldest (PRD FR-5). Oldest-first spent
     the budget on "mood log", "mood diary" and "mood journal" while whole subjects went stale."""
     if max_n <= 0:
         return []
+    interests = interest_keys()
     value = board_values(os.path.join(here, "output", "dashboard-data.json"))
 
     def order(r):
@@ -190,30 +194,34 @@ def select_expired_recheck(today, max_n=20, here=HERE):
     expired = sorted((r for r in load_current(here) if is_expired(r, today)), key=order)
     turn, seen = {}, {}
     for r in expired:
-        subject = " ".join(subject_tokens(r.get("canonical_query")))
+        if (r.get("industry"), r.get("canonical_query")) in interests:
+            turn[id(r)] = 0
+            continue
+        subject = subject_key(r.get("canonical_query"))
         seen[subject] = turn[id(r)] = seen.get(subject, 0) + 1
     expired.sort(key=lambda r: turn[id(r)])  # stable: keeps the value order within a turn
     return expired[:max_n]
 
 
 def deep_dives(n=3, rate=18, data_path=DATA_PATH, written=None):
-    """Write a deep-dive brief for the top `n` NEW board entries that have none yet (the
-    board is already sorted by signal / disruption score). Returns what was written; a dive
+    """Write a deep-dive brief for our own ideas and then the top NEW board entries, `n` in all,
+    that have none yet, one per subject (the board is already sorted by score). Returns what was written; a dive
     that fails is reported after the others ran, so one throttled keyword fails the stage
     (DEGRADED) without costing the rest."""
     written = [] if written is None else written
     if n <= 0:
         return written
     rows = _read_json(data_path, [])
-    todo, slugs = [], set()
-    for r in rows:
+    todo = []
+    subjects = {subject_key(r["kw"]) or slug(r["kw"]) for r in rows if r.get("kw") and r.get("dd")}
+    for r in sorted(rows, key=lambda r: not r.get("own")):
         kw = r.get("kw")
         if not kw:
             continue
-        s = slug(kw)
-        if r.get("new") and not r.get("dd") and s not in slugs:
+        subject = subject_key(kw) or slug(kw)
+        if (r.get("new") or r.get("own")) and not r.get("dd") and subject not in subjects:
             todo.append(r)
-            slugs.add(s)
+            subjects.add(subject)
         if len(todo) >= n:
             break
     failed = []
