@@ -706,6 +706,19 @@ class TestDecayNormalizationAndLabels:
         assert not any(noise)
         assert sum(real) / len(real) >= min_recall
 
+    def test_backlog_skips_rows_a_forced_stackexchange_run_cannot_size(self, tmp_path, write_jsonl, monkeypatch):
+        rows = [make_record("no site", industry="unmapped"), make_record("dog log", industry="pets-animals")]
+        inp = write_jsonl(tmp_path / "records.jsonl", rows)
+        asked = []
+
+        def fake(rec, *_args):
+            asked.append(rec["canonical_query"])
+            return {"source": "stackexchange", "match": "phrase", "mentions": 3, "query": "q"}
+
+        monkeypatch.setattr(enrich, "fetch_for", fake)
+        enrich.run(inp=str(inp), out=str(tmp_path / "o.jsonl"), source="stackexchange", sleep=0, only=set(), fill=1)
+        assert asked == ["dog log"]
+
     def _loose_board(self, tmp_path, write_jsonl):
         loose = {"source": "hackernews", "mentions": 53314, "match": None}
         prov = [{"mechanism": "supply-mapping"}, {"mechanism": "community-sizing", "source": "hackernews"}]
