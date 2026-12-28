@@ -12,7 +12,7 @@ import math
 import os
 from datetime import UTC, datetime, timedelta
 
-from extract import MATCH_RULE, genre_compatible, subject_in_name, subject_key
+from extract import MATCH_RULE, gap_verdict, genre_compatible, subject_in_name, subject_key
 from generate_keywords import interest_keys
 from patterns import slug
 from records import COMMUNITY_THRESHOLDS, first_seen, is_expired, load_current, normalize_community
@@ -92,6 +92,17 @@ def disruption(rec):
     return ms, lr, lead.get("app"), (ms >= DISRUPT_USERS and 1.0 < lr <= DISRUPT_RATING)
 
 
+def effective_verdict(rec):
+    """The stored verdict, unless it is a DISRUPT whose leader disruption() no longer accepts:
+    then what the gap lens says, so a served market does not stay on the board as an opportunity."""
+    v = rec.get("verdict_heuristic") or ""
+    sup = rec.get("supply")
+    if v != "DISRUPT" or sup is None or disruption(rec)[3]:
+        return v
+    gap = (rec.get("gap") or {}).get("gap_type")
+    return gap_verdict(gap, sup.get("best_existing_satisfaction"), sup.get("supply_confidence"))
+
+
 def wedge_from(rg):
     """Synthesize a 'how to win' wedge from a resented leader's gripe categories."""
     if not rg:
@@ -121,7 +132,7 @@ def main(today=None):
     interests = interest_keys()
     out = []
     for r in load_current(HERE):
-        v = r.get("verdict_heuristic", "")
+        v = effective_verdict(r)
         ms, lr, lapp, star_dis = disruption(r)
         rg = resented.get((lapp or "").lower()) if lapp else None
         res_flag = bool(rg and rg.get("resented"))
