@@ -172,6 +172,7 @@ def run(out=OUT_PATH, n_tools=len(TOOLS), seeds_path=SEEDS_PATH):
         raise StageError(f"--tools must be >= 0 (got {n_tools})")
     tools = TOOLS[:n_tools]
     seeds, interests = load_seeds(seeds_path), load_seeds(seeds_path, "interests")
+    own = interest_keys(seeds_path)
     for vert in sorted((set(seeds) | set(interests)) - set(VERTICALS)):
         print(f"  ! seeds for unknown vertical {vert!r} skipped (keyword-seeds.json)")
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
@@ -190,10 +191,12 @@ def run(out=OUT_PATH, n_tools=len(TOOLS), seeds_path=SEEDS_PATH):
                     if kw in seen:
                         continue
                     seen.add(kw)
-                    f.write(json.dumps({
+                    row = {
                         "keyword": kw, "vertical": vert,
                         "discovery_channel": channel, "vertical_dynamics": dyn,
-                    }) + "\n")
+                    }
+                    # an idea of ours that the grid also produces still skips the rotation
+                    f.write(json.dumps({**row, "seed": True} if (vert, kw) in own else row) + "\n")
                     n += 1
                     c += 1
             for phrase in seeds.get(vert, []) + interests.get(vert, []):

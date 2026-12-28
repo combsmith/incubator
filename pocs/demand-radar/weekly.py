@@ -151,14 +151,16 @@ def select_slice(
 def pick_priority(slice_path=SLICE_PATH, broad_path=BROAD_PATH, out_path=WEEKLY_PATH, per_vertical=50):
     """The supply pass's keyword set for this week: every broad-scored seed in the slice plus
     the top `per_vertical` lexicon keywords of each rotated vertical by broad demand."""
-    keys = {(k.get("vertical"), k.get("keyword")) for k in _read_jsonl(slice_path)}
+    # the slice says what is a seed: a broad row may predate the phrase being made one
+    keys = {(k.get("vertical"), k.get("keyword")): bool(k.get("seed")) for k in _read_jsonl(slice_path)}
     rows = {}
     for r in _read_jsonl(broad_path):  # later rows win: a retried failure replaces the failed row
         key = (r.get("vertical"), r.get("keyword"))
         if key in keys and r.get("broad_interest") is not None:
             rows[key] = r
-    seeds = [r for r in rows.values() if r.get("seed")]
-    picked = seeds + select_priority.rank([r for r in rows.values() if not r.get("seed")], per_vertical)
+    seeds = [r for key, r in rows.items() if r.get("seed") or keys[key]]
+    lexicon = [r for key, r in rows.items() if not (r.get("seed") or keys[key])]
+    picked = seeds + select_priority.rank(lexicon, per_vertical)
     select_priority.write(out_path, picked)
     print(f"weekly priority: {len(picked)} keywords ({len(seeds)} seeds) -> {out_path}", flush=True)
     return len(picked)
