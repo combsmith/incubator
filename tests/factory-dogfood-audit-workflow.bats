@@ -60,6 +60,7 @@ for ev in ("pull_request", "issues", "issue_comment", "discussion", "discussion_
     assert ev in on, f"missing trigger {ev}"
 
 assert audit.get("permissions") == {}, f"top-level permissions must be empty: {audit.get('permissions')!r}"
+assert "edited" in on["pull_request"]["types"], "PR title/body edits must be audited"
 conc = audit.get("concurrency")
 assert isinstance(conc, dict) and conc.get("cancel-in-progress") is False
 
@@ -96,7 +97,7 @@ assert isinstance(gate_job.get("timeout-minutes"), int) and 5 <= gate_job["timeo
 for step in gate_job.get("steps", []):
     uses = step.get("uses", "")
     if uses.startswith("actions/checkout@"):
-        assert step.get("with", {}).get("persist-credentials") is False
+        assert (step.get("with") or {}).get("persist-credentials") is False
     run_body = step.get("run")
     if isinstance(run_body, str):
         assert "${{" not in run_body, "raw expression found in incubation-gate.yml run block"
@@ -104,10 +105,22 @@ PY
 }
 
 @test "factory-dogfood-audit.yml uses SHA-pinned checkouts with persist-credentials false" {
-  [ "$(grep -c "actions/checkout@${EXPECTED_CHECKOUT_SHA}" "$AUDIT_WF")" -eq 2 ]
-  [ "$(grep -c 'persist-credentials: false' "$AUDIT_WF")" -eq 2 ]
-  run grep -F 'continue-on-error' "$AUDIT_WF"
-  [ "$status" -ne 0 ]
+  python3 - "$AUDIT_WF" "$EXPECTED_CHECKOUT_SHA" <<'PY'
+import sys
+
+import yaml
+
+with open(sys.argv[1], encoding="utf-8") as fh:
+    jobs = yaml.safe_load(fh)["jobs"]
+for name, job in jobs.items():
+    assert "continue-on-error" not in job, f"continue-on-error forbidden on {name}"
+    steps = job["steps"]
+    assert all("continue-on-error" not in s for s in steps), f"continue-on-error forbidden in {name}"
+    checkouts = [s for s in steps if s.get("uses", "").startswith("actions/checkout@")]
+    assert len(checkouts) == 1, f"{name} must check out exactly once"
+    assert checkouts[0]["uses"] == f"actions/checkout@{sys.argv[2]}", f"{name} checkout is not the pinned SHA"
+    assert (checkouts[0].get("with") or {}).get("persist-credentials") is False, f"{name} persists credentials"
+PY
 }
 
 @test "factory-dogfood-audit.yml contains no suppression markers or cleartext scheme URLs" {

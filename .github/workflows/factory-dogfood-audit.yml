@@ -4,7 +4,7 @@ name: Factory Dogfood Audit
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, edited, synchronize, reopened, ready_for_review]
   issues:
     types: [opened, edited]
   issue_comment:

@@ -122,7 +122,8 @@ portfolio cohort gates, and next-horizon factory capabilities.
 - **Closed-loop DemandRadar → Queue → Package feed *(shipped — awaiting human promotion)*:**
   persistence, corroboration normalization, `recheck_by` decay (`#245`), `--full-package`
   5-file BMAD draft handoff (`#247`), and per-claim source attribution + atomic staging
-  are live; operator promotion of ≥3 Discussions into triage remains the graduation gate.
+  are live. The graduation gate remains ≥3 promoted Discussions surviving triage and ≥1
+  reaching a decision brief; promotion alone does not meet it.
 - **Scheduled triage refresh workflow *(shipped)*:** `.github/workflows/idea-triage-refresh.yml`
   runs Mondays `14:13 UTC` (30m before `decision-brief.yml`'s `43 14 * * 1`) to keep
   **"🧭 Idea Promotion Queue"** synchronized automatically.
