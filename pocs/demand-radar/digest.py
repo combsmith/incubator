@@ -83,7 +83,23 @@ def build(today, rows, prev_rows, info, resented_before, resented_after, dives, 
     L.append(f"- **{info.get('scored', 0):,}** keywords scored for the first time this run")
     L.append(f"- Never-scored keywords left in the idea space: {info.get('pending_total', 0):,}")
     new = [r for r in rows if r.get("new")]
+    ours = [r for r in rows if r.get("own")]
     L += [_sources(new, info.get("youtube_key")), ""]
+
+    if ours:
+        L += [
+            f"## Our ideas ({len(ours)})",
+            "",
+            "| Idea | Vertical | Verdict | Signal | Disrupt | Leading app | Community | Deep-dive |",
+            "|---|---|---|--:|--:|---|--:|---|",
+        ]
+        for r in ours:
+            L.append(
+                f"| {_cell(r.get('kw', ''))} | {_cell(r.get('vert'))} | {_cell(r.get('verdict'))} | "
+                f"{r.get('score', 0)} | {r.get('dScore') or 0} | {_cell(r.get('leaderApp') or '—')} | "
+                f"{'—' if r.get('comm') is None else r['comm']} | {_brief_link(r.get('dd'))} |"
+            )
+        L.append("")
 
     L += [f"## New this week ({len(new)})", ""]
     if new:

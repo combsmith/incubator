@@ -50,7 +50,7 @@ TOP_N = 8
 STOP = {"app", "apps", "the", "for", "best", "free", "pro", "plus", "with", "your"}
 RELEVANCE_THRESHOLD = 0.6
 # Words that say what KIND of tool a keyword asks for, not what it is about.
-TOOL_WORDS = set(TOOLS) | {"maker", "keeper", "alternative"}
+TOOL_WORDS = set(TOOLS) | {"maker", "keeper", "alternative", "diary"}
 # A description is about the subject when it says so early on, or more than once; one late mention
 # ("...gardening, canning, camping") is a passing reference.
 SUBJECT_EARLY_WORDS = 100
@@ -169,6 +169,11 @@ def subject_tokens(term):
     """What the keyword is about: its content words without a trailing tool word."""
     toks = content_tokens(term)
     return toks[:-1] if len(toks) > 1 and toks[-1] in TOOL_WORDS else toks
+
+
+def subject_key(term):
+    """One key for every wording of an idea: "mood tracker" and "mood log" are both "mood"."""
+    return " ".join(subject_tokens(term))
 
 
 def _same_word(a, b):

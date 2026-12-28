@@ -12,7 +12,8 @@ import math
 import os
 from datetime import UTC, datetime, timedelta
 
-from extract import MATCH_RULE, gap_verdict, genre_compatible, subject_in_name
+from extract import MATCH_RULE, gap_verdict, genre_compatible, subject_in_name, subject_key
+from generate_keywords import interest_keys
 from patterns import slug
 from records import COMMUNITY_THRESHOLDS, first_seen, is_expired, load_current, normalize_community
 
@@ -128,6 +129,7 @@ def main(today=None):
     today = today or datetime.now(UTC).date()
     cutoff = (today - timedelta(days=NEW_WINDOW_DAYS - 1)).isoformat()
     labels, broad, resented = load_labels(), load_broad(), load_resented()
+    interests = interest_keys()
     out = []
     for r in load_current(HERE):
         v = effective_verdict(r)
@@ -135,7 +137,8 @@ def main(today=None):
         rg = resented.get((lapp or "").lower()) if lapp else None
         res_flag = bool(rg and rg.get("resented"))
         dis = star_dis or res_flag  # disruption = low-rated giant OR well-rated-but-RESENTED giant
-        if v.startswith("REJECT") and not dis:  # keep gap-candidates OR disruption targets
+        own = (r.get("industry"), r.get("canonical_query")) in interests
+        if v.startswith("REJECT") and not dis and not own:  # keep gaps, disruption targets, our own ideas
             continue
         gap = r.get("gap", {}).get("gap_type", "")
         comp = r.get("supply", {}).get("competition_intensity", "")
@@ -176,6 +179,8 @@ def main(today=None):
             {
                 "kw": r.get("canonical_query", ""),
                 "vert": r.get("industry", ""),
+                "subj": subject_key(canonical_kw),
+                "own": own,
                 "ch": ch,
                 "gap": gap,
                 "comp": comp,

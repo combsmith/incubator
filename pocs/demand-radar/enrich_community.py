@@ -32,6 +32,7 @@ import urllib.request
 from datetime import UTC, datetime
 
 from errors import StageError, run_cli
+from generate_keywords import interest_keys
 from records import COMMUNITY_THRESHOLDS, drop_loose_counts, normalize_community
 from records import merge as merge_records
 
@@ -383,14 +384,18 @@ def run(inp=IN_PATH, out=OUT_PATH, source="", max_n=300, sleep=0.25, only=None, 
         raise StageError("Error: --source youtube requires YOUTUBE_API_KEY. Aborting instead of falling back.")
     base_rows = _load_base_rows(inp)
     records = drop_loose_counts(_load_records_preserving_prior(inp, out, only), base_rows)
+    # our own ideas are always sized, first, even when the store looks well served
+    interests = interest_keys()
+    own = {id(r) for r in records if (r.get("industry"), r.get("canonical_query")) in interests}
     survivors = [
         r
         for r in records
-        if not (
+        if id(r) in own
+        or not (
             base_rows.get((r.get("industry"), r.get("canonical_query")), r).get("verdict_heuristic") or ""
         ).startswith("REJECT")
     ]
-    survivors.sort(key=supply_score, reverse=True)
+    survivors.sort(key=lambda r: (id(r) in own, supply_score(r)), reverse=True)
     backlog = []
     if only is not None:
         rest = [r for r in survivors if (r.get("industry"), r.get("canonical_query")) not in only]

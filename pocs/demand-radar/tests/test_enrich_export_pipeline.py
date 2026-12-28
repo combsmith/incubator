@@ -896,6 +896,19 @@ class TestLoadCurrentRecords:
             records.load_current(str(tmp_path))
 
 
+class TestOwnIdeas:
+    def test_board_keeps_a_rejected_own_idea_and_names_its_subject(self, project, monkeypatch):
+        rows = [make_record(kw, verdict="REJECT", gap="served", comp="high") for kw in ("mood tracker", "tip log")]
+        here = project(rows)
+        monkeypatch.setattr(dash, "HERE", str(here))
+        monkeypatch.setattr(dash, "interest_keys", lambda: {(rows[0]["industry"], "mood tracker")})
+        dash.main(today=date(2026, 8, 1))
+        board = json.loads((here / "output" / "dashboard-data.json").read_text(encoding="utf-8"))
+        assert [(r["kw"], r["subj"], r["own"], r["verdict"]) for r in board] == [
+            ("mood tracker", "mood", True, "REJECT")
+        ]
+
+
 class TestRankStarterList:
     def test_expired_records_are_left_out(self, project, monkeypatch):
         rows = gap_records()
