@@ -16,6 +16,9 @@ from contracts import (
     ConfigError,
     Workspace,
     extract_triggers,
+    iter_expr_spans,
+    nested_output_refs_resolve,
+    normalize_expr,
     normalize_permissions,
     perm_missing,
     read_bounded_text,
@@ -93,8 +96,6 @@ _UNTRUSTED_EXACT_REFS: frozenset[str] = frozenset(
     }
 )
 
-_BRACKET_STR_RE = re.compile(r"\[\s*'([A-Za-z_][A-Za-z0-9_-]*)'\s*\]")
-_QUOTED_STR_RE = re.compile(r"'(?:[^']|'')*'")
 _INPUTS_REF_RE = re.compile(r"(?<![.\w-])inputs(?![\w-])")
 _CTX_REF_RE = re.compile(
     r"(?<![.\w-])(?:github|inputs|steps|needs|vars|env)(?:\.(?:[A-Za-z_][A-Za-z0-9_-]*|\*)|\[\d+\])+"
@@ -262,52 +263,10 @@ def load_policy(policy_path: Path) -> Policy:
     )
 
 
-def _iter_expr_spans(text: str) -> list[str]:
-    """Extract `${{ ... }}` expression interiors without terminating on `}}` inside single-quoted literals."""
-    spans: list[str] = []
-    n = len(text)
-    i = 0
-    while i < n:
-        start = text.find("${{", i)
-        if start == -1:
-            break
-        j = start + 3
-        in_quote = False
-        closed = False
-        while j < n:
-            ch = text[j]
-            if in_quote:
-                if ch == "'":
-                    if j + 1 < n and text[j + 1] == "'":
-                        j += 2
-                        continue
-                    in_quote = False
-            elif ch == "'":
-                in_quote = True
-            elif ch == "}" and j + 1 < n and text[j + 1] == "}":
-                spans.append(text[start + 3 : j])
-                i = j + 2
-                closed = True
-                break
-            j += 1
-        if not closed:
-            break
-    return spans
-
-
-def _strip_quoted(expr: str) -> str:
-    return _QUOTED_STR_RE.sub("''", expr)
-
-
-def _normalize_expr(expr: str) -> str:
-    """Normalize bracket string-key lookups (`['prop']` -> `.prop`) before stripping string literals."""
-    return _strip_quoted(_BRACKET_STR_RE.sub(r".\1", expr))
-
-
 def _contains_inputs_context(val: Any) -> bool:
     if isinstance(val, str):
-        for span in _iter_expr_spans(val):
-            if _INPUTS_REF_RE.search(_normalize_expr(span)):
+        for span in iter_expr_spans(val):
+            if _INPUTS_REF_RE.search(normalize_expr(span)):
                 return True
         return False
     if isinstance(val, list):
@@ -324,24 +283,24 @@ def _owner_of_repo(repo: str) -> str:
 def _check_callee_contract(contract: CalleeContract, ws: Workspace, out: list[Diagnostic]) -> None:
     edges_by_job = {edge.job_id: edge for edge in contract.nested_calls}
     for out_spec in contract.outputs.values():
-        valid = out_spec.valid_ref
-        if valid and out_spec.ref_job:
-            edge = edges_by_job.get(out_spec.ref_job)
-            nested_callee = ws.callees.get(edge.target_id) if (edge and edge.target_id) else None
-            if nested_callee is not None and out_spec.ref_out not in nested_callee.outputs:
-                valid = False
-        if not valid:
-            out.append(
-                Diagnostic(
-                    rule_id="WL004",
-                    severity="error",
-                    message=(f"Output '{out_spec.name}' references invalid job output '{out_spec.value}'"),
-                    file=contract.path,
-                    line=out_spec.line,
-                    repo=contract.repo,
-                    hint="Reference an existing `jobs.<job_id>.outputs.<key>` declared in this workflow.",
-                )
+        if out_spec.valid_ref and nested_output_refs_resolve(out_spec, edges_by_job, ws.callees):
+            continue
+        no_job_ref = out_spec.no_job_ref
+        out.append(
+            Diagnostic(
+                rule_id="WL004",
+                severity="warning" if no_job_ref else "error",
+                message=(
+                    f"Output '{out_spec.name}' never reads the `jobs` context: '{out_spec.value}'"
+                    if no_job_ref
+                    else f"Output '{out_spec.name}' references invalid job output '{out_spec.value}'"
+                ),
+                file=contract.path,
+                line=out_spec.line,
+                repo=contract.repo,
+                hint="Reference an existing `jobs.<job_id>.outputs.<key>` declared in this workflow.",
             )
+        )
     for inp in contract.inputs.values():
         if inp.required and inp.has_default:
             out.append(
@@ -422,7 +381,7 @@ def _check_workflow_hygiene(parsed: ParsedWorkflow, policy: Policy, out: list[Di
             )
         else:
             tm = job_def.get("timeout-minutes")
-            if isinstance(tm, str) and _iter_expr_spans(tm):
+            if isinstance(tm, str) and iter_expr_spans(tm):
                 pass
             elif isinstance(tm, bool) or not isinstance(tm, int) or tm <= 0 or tm > policy.max_timeout_minutes:
                 out.append(
@@ -451,8 +410,8 @@ def _check_workflow_hygiene(parsed: ParsedWorkflow, policy: Policy, out: list[Di
                 continue
             run_line = parsed.line_of("jobs", job_key, "steps", str(idx), "run", default=job_line)
             flagged_refs: set[str] = set()
-            for span in _iter_expr_spans(run_script):
-                cleaned = _normalize_expr(span)
+            for span in iter_expr_spans(run_script):
+                cleaned = normalize_expr(span)
                 for ref in _CTX_REF_RE.findall(cleaned):
                     if ref in SAFE_NUMERIC_REFS or ref in flagged_refs:
                         continue

@@ -83,7 +83,7 @@ Every `ignores` entry requires a non-empty `reason:`; blind silences exit with c
 | `WL001` | `error` | YAML syntax error, duplicate keys, file-size cap, alias/merge-key blowup guard |
 | `WL002` | `error` | `#90` unquoted `: ` in `run:` scalar or non-string `run:` value |
 | `WL003` | `error` | Non-mapping top-level doc, missing/empty `jobs:`, non-mapping job definition |
-| `WL004` | `error` | Invalid `on.workflow_call.outputs.<key>.value` reference |
+| `WL004` | `error`/`warning` | `on.workflow_call.outputs.<key>.value` reads a missing job or job output (every `jobs.*` reference in every `${{ }}` span is checked, so `a \|\| b` and `v${{ ... }}` forms pass); `warning` when the value never reads the `jobs` context |
 | `WL010` | `error` | Invalid or missing reusable `uses:` syntax at job level (rejects local `./`/`../` with `@ref` or `..`, and remote `.`/`..` owner/repo) |
 | `WL011` | `error` | Missing `required: true` callee input (enforced even when `default:` is set) |
 | `WL012` | `error` | Static input type mismatch (widens `fromJSON`, `needs.*`, `vars.*`, `matrix.*` to `dynamic`) |

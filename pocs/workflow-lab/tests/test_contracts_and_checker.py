@@ -889,12 +889,12 @@ def test_read_bounded_text_rejects_nul_byte_and_reads_valid_file(tmp_path: Path)
 
 
 def test_expr_span_scanner_handles_escaped_braces_and_quotes_in_wl024_and_wl023(tmp_path: Path) -> None:
-    from checker import _iter_expr_spans
+    from contracts import iter_expr_spans
 
-    assert _iter_expr_spans("echo ${{ format('it''s {{ok}} {0}', github.event.issue.title) }}") == [
+    assert iter_expr_spans("echo ${{ format('it''s {{ok}} {0}', github.event.issue.title) }}") == [
         " format('it''s {{ok}} {0}', github.event.issue.title) "
     ]
-    assert _iter_expr_spans("echo ${{ unclosed") == []
+    assert iter_expr_spans("echo ${{ unclosed") == []
 
     repo = tmp_path / "repo"
     _write(
@@ -1095,3 +1095,88 @@ def test_wl022_allows_dynamic_expression_timeout_minutes_but_warns_invalid(tmp_p
     assert not any(f.file.endswith("dyn.yml") and f.rule_id == "WL022" for f in findings)
     bad_jobs = {f.job for f in findings if f.file.endswith("invalid_tm.yml") and f.rule_id == "WL022"}
     assert bad_jobs == {"j_bool", "j_str", "j_zero", "j_high"}
+
+
+_TWO_JOBS = "".join(
+    f"  {job}:\n    runs-on: ubuntu-latest\n    timeout-minutes: 5\n    outputs:\n      tag: x\n"
+    "    steps:\n      - run: echo ok\n"
+    for job in ("linux", "macos")
+)
+
+
+@pytest.mark.parametrize(
+    ("value", "severity"),
+    [
+        ("${{ jobs.linux.outputs.tag || jobs.macos.outputs.tag }}", None),
+        ("v${{ jobs.linux.outputs.tag }}", None),
+        ("${{ jobs.linux.outputs.tag }}-${{ jobs.macos.outputs['tag'] }}", None),
+        ("${{ format('{0}}}', jobs.linux.outputs.tag) }}", None),
+        ("${{ format('jobs.nope.outputs.tag {0}', jobs.linux.outputs.tag) }}", None),
+        ("${{ jobs.linux.result }}", None),
+        ("${{ toJSON(jobs) }}", None),
+        ("${{ join(jobs.*.result, ',') }}", None),
+        ("${{ github.event['odd.key'] || jobs.linux.outputs.tag }}", None),
+        ("${{ jobs.linux.outputs['missing.output'] }}", "error"),
+        ("${{ jobs . linux [ 'outputs' ] [ 'tag' ] }}", None),
+        ("${{ jobs.linux.outputs [ 'missing' ] }}", "error"),
+        ("${{ jobs [ 'missing' ].outputs.tag }}", "error"),
+        ("${{ jobs.linux . outputs . missing }}", "error"),
+        ("${{ jobs.linux.outputs [ 'missing.output' ] }}", "error"),
+        ("${{ jobs. }}", "error"),
+        ("${{ jobs.linux. }}", "error"),
+        ("${{ jobs.linux.outputs.tag || jobs.macos.outputs.missing }}", "error"),
+        ("${{ jobs.nope.outputs.tag || jobs.linux.outputs.tag }}", "error"),
+        ("v${{ jobs.linux.outputs.tag }}-${{ jobs.nope.result }}", "error"),
+        ("${{ jobs.linux.output.tag }}", "error"),
+        ("${{ jobs.linux.outputs.tag", "error"),
+        ("${{ jobs.linux.outputs.tag }}-${{ jobs.macos", "error"),
+        ("", "error"),
+        ("static", "warning"),
+        ("${{ github.sha }}", "warning"),
+    ],
+)
+def test_compound_and_interpolated_output_values_wl004(tmp_path: Path, value: str, severity: str | None) -> None:
+    central = tmp_path / "central"
+    _write(
+        central / ".github/workflows/out-reusable.yml",
+        _callee_yaml(outputs=f'      tag:\n        value: "{value}"\n', job_body=_TWO_JOBS),
+    )
+    ws = load_workspace(load_manifest(_make_manifest(tmp_path, {"org/central": central})))
+    got = [f.severity for f in check_workspace(ws) if f.rule_id == "WL004"]
+    assert got == ([severity] if severity else [])
+
+
+@pytest.mark.parametrize("line", ["value:", "value: null", "description: no value"])
+def test_missing_output_value_stays_wl004_error(tmp_path: Path, line: str) -> None:
+    central = tmp_path / "central"
+    _write(
+        central / ".github/workflows/out-reusable.yml",
+        _callee_yaml(outputs=f"      tag:\n        {line}\n", job_body=_TWO_JOBS),
+    )
+    ws = load_workspace(load_manifest(_make_manifest(tmp_path, {"org/central": central})))
+    assert [f.severity for f in check_workspace(ws) if f.rule_id == "WL004"] == ["error"]
+
+
+def test_compound_output_checks_every_nested_callee_reference_wl004(tmp_path: Path) -> None:
+    central = tmp_path / "central"
+    _write(
+        central / ".github/workflows/leaf-reusable.yml",
+        _callee_yaml(outputs="      tag:\n        value: ${{ jobs.linux.outputs.tag }}\n", job_body=_TWO_JOBS),
+    )
+    _write(
+        central / ".github/workflows/outer-reusable.yml",
+        _callee_yaml(
+            outputs=(
+                "      ok:\n        value: ${{ jobs.a.outputs.tag || jobs.b.outputs.tag }}\n"
+                "      bad:\n        value: ${{ jobs.a.outputs.tag || jobs.b.outputs.gone }}\n"
+            ),
+            job_body=(
+                "  a:\n    uses: org/central/.github/workflows/leaf-reusable.yml@v1\n"
+                "  b:\n    uses: org/central/.github/workflows/leaf-reusable.yml@v1\n"
+            ),
+        ),
+    )
+    ws = load_workspace(load_manifest(_make_manifest(tmp_path, {"org/central": central})))
+    wl004 = [f for f in check_workspace(ws) if f.rule_id == "WL004"]
+    assert [f.severity for f in wl004] == ["error"]
+    assert "'bad'" in wl004[0].message
