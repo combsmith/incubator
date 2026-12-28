@@ -100,6 +100,7 @@ class TestSubjectMatching:
         assert extract.subject_in_name("recipe manager", "Family Recipes")
         assert extract.subject_in_name("screen mirror log", "Screen Mirroring App")
         assert not extract.subject_in_name("rep counter", "Report Encounter")
+        assert not extract.is_relevant("water tracker", app("Watermark Tracker"))
         assert not extract.subject_in_name("app", "Any App")
 
     def test_records_are_stamped_with_the_match_rule(self):
