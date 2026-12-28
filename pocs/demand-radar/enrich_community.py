@@ -358,6 +358,12 @@ def _stamp_enrichment(record, cm, collected_at):
     return enriched
 
 
+def _sizable(r, source):
+    """False when a forced StackExchange run has no site for the record's vertical. Such rows can
+    never get a count, so they would hold the same backlog slots run after run."""
+    return source != "stackexchange" or r.get("industry") in SITE_MAP
+
+
 def run(inp=IN_PATH, out=OUT_PATH, source="", max_n=300, sleep=0.25, only=None, fill=0):
     """Enrich the top survivors while preserving earlier enrichment on untouched records (FR-1c).
 
@@ -393,7 +399,7 @@ def run(inp=IN_PATH, out=OUT_PATH, source="", max_n=300, sleep=0.25, only=None, 
     backlog = []
     if only is not None:
         rest = [r for r in survivors if (r.get("industry"), r.get("canonical_query")) not in only]
-        backlog = [r for r in rest if not _has_count(r)][:fill]
+        backlog = [r for r in rest if not _has_count(r) and _sizable(r, source)][:fill]
         survivors = [r for r in survivors if (r.get("industry"), r.get("canonical_query")) in only]
     targets = survivors[:max_n] if max_n else survivors  # 0 = no cap (same meaning as extract --max)
     targets = targets + backlog

@@ -267,6 +267,20 @@ class TestExportPure:
     def test_cbonus_thresholds(self):
         assert (dash.cbonus(None), dash.cbonus(9), dash.cbonus(30), dash.cbonus(500)) == (0, 0, 1, 2)
 
+    @pytest.mark.parametrize(
+        ("mentions", "verdict", "bonus"), [(10, "WATCH", 1), (49, "WATCH", 1), (50, "CANDIDATE", 2)]
+    )
+    def test_hacker_news_cutoffs_are_inclusive(self, mentions, verdict, bonus):
+        cm = {"source": "hackernews", "mentions": mentions}
+        rec = {
+            "discovery_channel": "community",
+            "verdict_heuristic": "CANDIDATE",
+            "demand": {"community_metric": cm},
+        }
+        assert enrich.recompute(rec, cm)[0] == verdict
+        assert dash.cbonus(mentions, "hackernews") == bonus
+        assert rank.community_bonus(rec) == (bonus, mentions)
+
     def test_cbonus_normalized_by_source(self):
         # units differ by source: 300 YouTube views is nothing, 25 StackExchange posts is strong
         assert dash.cbonus(300, "youtube") == 0
