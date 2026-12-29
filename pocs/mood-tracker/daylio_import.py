@@ -27,9 +27,7 @@ UNNAMED_MOOD = "built-in mood "
 MAX_BACKUP_BYTES = 200 * 1024 * 1024
 TIME_FORMATS = ("%H:%M", "%I:%M %p")
 REQUIRED_COLUMNS = ("full_date", "mood")
-KNOWN_COLUMNS = frozenset(
-    ("full_date", "date", "weekday", "time", "mood", "activities", "note_title", "note", "scales", "scale")
-)
+KNOWN_COLUMNS = frozenset(("full_date", "date", "weekday", "time", "mood", "activities", "note_title", "note"))
 LINE_BREAK = re.compile(r"<br ?/?>|</p>|</div>|</li>", re.IGNORECASE)
 TAG = re.compile(r"<[^<>]*>")
 
@@ -89,7 +87,7 @@ def _csv_entry(row: dict[str, Any]) -> Entry:
         day = datetime.strptime(row["full_date"].strip(), "%Y-%m-%d")
     except ValueError:
         raise ValueError("date not understood") from None
-    hour, minute = _csv_time(row["time"]) if row.get("time") else (0, 0)
+    hour, minute = _csv_time(row["time"]) if (row.get("time") or "").strip() else (0, 0)
     names = (name.strip() for name in row.get("activities", "").split(" | "))
     return Entry(
         when=day.replace(hour=hour, minute=minute),
@@ -101,7 +99,15 @@ def _csv_entry(row: dict[str, Any]) -> Entry:
 
 
 def parse_csv(text: str) -> Result:
-    reader = csv.DictReader(io.StringIO(text.removeprefix("\ufeff"), newline=""))
+    # strict: an unclosed quote must stop the import, not swallow the entries after it
+    reader = csv.DictReader(io.StringIO(text.removeprefix("\ufeff"), newline=""), strict=True)
+    try:
+        return _csv_result(reader)
+    except csv.Error:
+        raise ImportFailure(f"damaged CSV near line {reader.line_num}") from None
+
+
+def _csv_result(reader: csv.DictReader[str]) -> Result:
     columns = reader.fieldnames or []
     missing = [name for name in REQUIRED_COLUMNS if name not in columns]
     if missing:
@@ -111,13 +117,17 @@ def parse_csv(text: str) -> Result:
         result.warnings.append("the export has no time column; every entry is set to 00:00")
     unknown = sum(name not in KNOWN_COLUMNS for name in columns)
     if unknown:
-        result.warnings.append(f"{unknown} column(s) not recognized and not imported")
+        result.warnings.append(f"{unknown} column(s) not imported")
+    untimed = 0
     for number, row in enumerate(reader, start=1):
         result.rows += 1
+        untimed += "time" in columns and not (row["time"] or "").strip()
         try:
             result.entries.append(_csv_entry(row))
         except ValueError as error:
             result.problems.append(f"row {number}: {error}")
+    if untimed:
+        result.warnings.append(f"{untimed} row(s) have no time and are set to 00:00")
     return result
 
 
@@ -140,7 +150,7 @@ def _names(items: Iterable[dict[str, Any]], key: str) -> dict[int, str]:
 
 
 def _backup_entry(raw: dict[str, Any], moods: dict[int, str], tags: dict[int, str]) -> Entry:
-    unknown = sum(tag not in tags for tag in raw.get("tags", []))
+    unknown = sum(tag not in tags for tag in raw.get("tags") or [])
     if unknown:
         raise ValueError(f"{unknown} activity id(s) not defined in the backup")
     if raw["mood"] not in moods:
@@ -149,18 +159,18 @@ def _backup_entry(raw: dict[str, Any], moods: dict[int, str], tags: dict[int, st
         # months count from 0 in the backup; these fields hold the local time the user saw
         when=datetime(raw["year"], raw["month"] + 1, raw["day"], raw["hour"], raw["minute"]),
         mood=moods[raw["mood"]] or f"{UNNAMED_MOOD}{raw['mood']}",
-        activities=tuple(sorted(tags[tag].strip() for tag in raw.get("tags", []))),
+        activities=tuple(sorted(tags[tag].strip() for tag in raw.get("tags") or [])),
         title=plain_text(raw.get("note_title") or ""),
         note=plain_text(raw.get("note") or ""),
-        photos=len(raw.get("assets", [])),
+        photos=len(raw.get("assets") or []),
     )
 
 
 def parse_backup(data: bytes) -> Result:
     document = _backup_json(data)
     try:
-        moods = _names(document.get("customMoods", []), "custom_name")
-        tags = _names(document.get("tags", []), "name")
+        moods = _names(document.get("customMoods") or [], "custom_name")
+        tags = _names(document.get("tags") or [], "name")
     except (KeyError, TypeError, AttributeError):
         raise ImportFailure("the mood or activity list has an unknown layout") from None
     result = Result()
@@ -182,17 +192,30 @@ def parse_backup(data: bytes) -> Result:
 
 
 def compare(left: Result, right: Result) -> dict[str, int]:
-    """Count entries that differ between two readings of the same diary."""
-    differences: dict[str, int] = {}
-    for name in ("when", "activities", "title", "note"):
-        a = Counter((entry.when, getattr(entry, name)) for entry in left.entries)
-        b = Counter((entry.when, getattr(entry, name)) for entry in right.entries)
-        differences[name] = max((a - b).total(), (b - a).total())
+    """Count entries that differ between two readings of the same diary.
+
+    "whole entries" is the verdict; the other counts show which fields to look at.
+    """
     # a mood without a name in the backup cannot be compared; parse_backup warns about those
     skipped = {entry.when for entry in left.entries + right.entries if entry.mood.startswith(UNNAMED_MOOD)}
-    a = Counter((entry.when, entry.mood) for entry in left.entries if entry.when not in skipped)
-    b = Counter((entry.when, entry.mood) for entry in right.entries if entry.when not in skipped)
-    differences["mood"] = max((a - b).total(), (b - a).total())
+
+    def fields(entry: Entry) -> dict[str, Any]:
+        mood = "" if entry.when in skipped else entry.mood
+        parts = {
+            "when": entry.when,
+            "mood": mood,
+            "activities": entry.activities,
+            "title": entry.title,
+            "note": entry.note,
+        }
+        return {"whole entries": tuple(parts.values())} | parts
+
+    a, b = [fields(entry) for entry in left.entries], [fields(entry) for entry in right.entries]
+    differences = {}
+    for name in ("whole entries", "when", "mood", "activities", "title", "note"):
+        first = Counter((entry["when"], entry[name]) for entry in a)
+        second = Counter((entry["when"], entry[name]) for entry in b)
+        differences[name] = max((first - second).total(), (second - first).total())
     return differences
 
 
@@ -231,7 +254,7 @@ def main(argv: list[str] | None = None) -> int:
             differences = compare(exported, backup)
             print("Entries that differ: " + ", ".join(f"{name} {count}" for name, count in differences.items()))
             complete = complete and backup.complete and not any(differences.values())
-    except (ImportFailure, OSError, UnicodeDecodeError, csv.Error) as error:
+    except (ImportFailure, OSError, UnicodeDecodeError) as error:
         reason = str(error) if isinstance(error, ImportFailure) else type(error).__name__
         print(f"Could not read the file: {reason}", file=sys.stderr)
         return 2

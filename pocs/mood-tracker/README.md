@@ -12,6 +12,7 @@ CSV export and the `.daylio` backup. The file layouts come from public write-ups
 |---|---|---|
 | Date and time, mood, activities, note title, note | Read | Read |
 | Names of built-in moods | Read | May be missing; reported |
+| Scales, or any other extra column | Not imported; reported | Not imported, **and not reported** |
 | Text formatting in notes | Turned into plain text | Turned into plain text |
 | Photos and voice recordings | Not in the file, as far as we know | Counted, not imported |
 | Goals, reminders, mood colors | Not imported | Not imported, **and not reported** |

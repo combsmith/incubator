@@ -192,7 +192,7 @@ def test_a_missing_or_changed_entry_is_found(tmp_path, capsys, monkeypatch):
     (tmp_path / "a.csv").write_text(text, encoding="utf-8", newline="")
     (tmp_path / "a.daylio").write_bytes(backup(raws[:-1]))
     assert di.main(["a.csv", "--backup", "a.daylio"]) == 1
-    assert "when 1, activities 1, title 1, note 2, mood 1" in capsys.readouterr().out
+    assert "whole entries 2, when 1, mood 1, activities 1, title 1, note 2" in capsys.readouterr().out
 
 
 def test_moods_that_differ_between_files_are_found():
@@ -231,3 +231,40 @@ def test_only_diary_files_in_the_current_folder_are_read(tmp_path, capsys, monke
         assert "outside the current folder" in capsys.readouterr().err
     assert di.main(["notes.txt"]) == 2
     assert "expected a .csv file" in capsys.readouterr().err
+
+
+def test_notes_swapped_between_entries_at_the_same_time_are_found():
+    rows = HEADER + "2026-01-31,x,x,21:05,rad,,,{}\n2026-01-31,x,x,21:05,good,,,{}\n"
+    differences = di.compare(di.parse_csv(rows.format("first", "second")), di.parse_csv(rows.format("second", "first")))
+    assert differences["whole entries"] == 2
+    assert differences["note"] == differences["mood"] == 0
+
+
+@pytest.mark.parametrize("column", ["scale", "scales"])
+def test_scale_columns_are_reported_as_not_imported(column):
+    result = di.parse_csv(f"full_date,time,mood,{column}\n2026-01-31,21:05,good,8\n")
+    assert result.warnings == ["1 column(s) not imported"]
+    assert not result.complete
+
+
+def test_an_unclosed_quote_stops_the_import():
+    text = HEADER + '2026-01-31,x,x,21:05,good,,,"unfinished\n2026-02-01,x,x,21:05,good,,,\n'
+    with pytest.raises(di.ImportFailure, match="damaged CSV"):
+        di.parse_csv(text)
+
+
+@pytest.mark.parametrize("value", ["", " "])
+def test_an_entry_without_a_time_is_reported(value):
+    result = di.parse_csv(HEADER + f"2026-01-31,x,x,{value},good,,,\n")
+    assert len(result.entries) == 1
+    assert "1 row(s) have no time" in result.warnings[0]
+    assert not result.complete
+
+
+def test_empty_lists_may_be_null_in_the_backup():
+    result = di.parse_backup(backup([raw_entry(tags=None, assets=None)], tags=None))
+    assert result.complete
+    assert result.entries[0].activities == ()
+    assert di.parse_backup(backup([raw_entry()], customMoods=None)).problems == [
+        "entry 1: mood id not defined in the backup"
+    ]

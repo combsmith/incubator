@@ -35,12 +35,12 @@
   <h2>Leave whenever you like</h2>
   <p>Export everything to a file that other apps can open, free of charge.</p>
 
-  <section class="offer" aria-live="polite">
+  <section class="offer">
     <div id="offer">
       <p><strong>$14.99, once.</strong> No subscription, no ads, no account.</p>
       <button type="button" id="buy">Buy for $14.99</button>
     </div>
-    <div id="honest" hidden>
+    <div id="honest" tabindex="-1" hidden>
       <p><strong>This app isn't built yet, and you haven't been charged.</strong></p>
       <p>We wanted to know whether people would pay for it before making it. Your click helps us decide. Thank you.</p>
     </div>
@@ -50,7 +50,9 @@
 <script>
   document.getElementById("buy").addEventListener("click", () => {
     document.getElementById("offer").hidden = true;
-    document.getElementById("honest").hidden = false;
+    const honest = document.getElementById("honest");
+    honest.hidden = false;
+    honest.focus();
   });
 </script>
 </body>
