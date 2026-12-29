@@ -20,8 +20,9 @@ and cannot lose, but nobody has yet shown they would pay for that.
 People who log their mood for months build a personal record that becomes more valuable with time.
 The apps holding it often charge by subscription, and sometimes lose it. In 2,999 recent reviews of
 six leading apps, 121 low-star reviews mention price and 27 describe lost or unrecoverable history.
-Those are small shares, about 4% and 1% of all reviews ([method](market-research.md#market-signal)).
-Most users are happy, so this is a sharp problem for a few people rather than a broad one.
+Those low-star complaints are a small share of the sample, about 4% and 1% ([method](market-research.md#market-signal)).
+Reviews cannot show how many users are affected: happier reviews were not checked for the same
+complaints, and people who lose data may leave without a review. That share is unknown — needs discovery.
 
 ## 2. Target user & JTBD
 

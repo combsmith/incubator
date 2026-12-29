@@ -46,7 +46,7 @@ and a half in DailyBean. No app reviewed here leads with proven backup and easy 
 
 ## Market signal
 
-### Reviews: complaints are real, but a small minority
+### Reviews: complaints are real, but a small share of the sample
 
 We read the latest reviews Apple publishes (up to 500 per app) for six apps on 2026-12-28:
 Daylio, DailyBean, Finch, How We Feel, EMMO and Bearable. That is 2,999 reviews, 386 of them with
@@ -63,7 +63,8 @@ three stars or fewer.
   for EMMO. Shares should not be compared closely between apps.
 - We also sampled Moodnotes but left it out: it was last updated in October 2024 and its reviews go back to 2019.
   It has the highest share of low reviews of the seven, so leaving it out makes complaints look rarer, not more common.
-- People who lose data may leave without a review, so 27 is a floor, not a rate.
+- Reviews with four or five stars were not checked for these complaints, and people who lose data may leave without
+  a review. Both counts are therefore minimums. They do not show how common the problems are among users.
 
 ### Demand
 
