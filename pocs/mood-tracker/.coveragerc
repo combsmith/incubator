@@ -1,0 +1,5 @@
+# Coverage scope for the mood tracker import spike (pytest-cov, run from this directory).
+# Tests measure product code, not themselves.
+[run]
+omit =
+    tests/*
