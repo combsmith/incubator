@@ -227,7 +227,12 @@ def read_diary_file(name: str, suffix: str) -> bytes:
         raise ImportFailure("the file is outside the current folder")
     if not path.lower().endswith(suffix):
         raise ImportFailure(f"expected a {suffix} file")
-    with open(path, "rb") as source:
+    # open a path taken from the folder listing, never one built from the command line
+    with os.scandir(folder) as listing:
+        match = next((item.path for item in listing if item.is_file() and item.name == os.path.basename(path)), None)
+    if match is None:
+        raise FileNotFoundError(name)
+    with open(match, "rb") as source:
         return source.read()
 
 
