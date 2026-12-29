@@ -226,11 +226,9 @@ def test_only_diary_files_in_the_current_folder_are_read(tmp_path, capsys, monke
     (inside / "link.csv").symlink_to(outside)
     (inside / "notes.txt").write_text("x", encoding="utf-8")
     monkeypatch.chdir(inside)
-    for name in ("../other.csv", str(outside), "link.csv"):
+    for name in ("../other.csv", str(outside), "link.csv", "notes.txt", "missing.csv"):
         assert di.main([name]) == 2
-        assert "outside the current folder" in capsys.readouterr().err
-    assert di.main(["notes.txt"]) == 2
-    assert "expected a .csv file" in capsys.readouterr().err
+        assert "no .csv file with that name in the current folder" in capsys.readouterr().err
 
 
 def test_notes_swapped_between_entries_at_the_same_time_are_found():

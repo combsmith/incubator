@@ -220,15 +220,17 @@ def compare(left: Result, right: Result) -> dict[str, int]:
 
 
 def read_diary_file(name: str, suffix: str) -> bytes:
-    """Read a diary file from the current folder; links and paths that lead elsewhere are refused."""
-    folder = os.path.realpath(os.getcwd())
-    path = os.path.realpath(os.path.join(folder, name))
-    if os.path.commonpath([folder, path]) != folder:
-        raise ImportFailure("the file is outside the current folder")
-    if not path.lower().endswith(suffix):
-        raise ImportFailure(f"expected a {suffix} file")
-    with open(path, "rb") as source:
-        return source.read()
+    """Read a diary file that sits directly in the current folder.
+
+    The name is only compared with the folder's own listing and is never used as a path,
+    so nothing outside the folder can be opened.
+    """
+    with os.scandir() as listing:
+        for item in listing:
+            if item.name == name and item.is_file(follow_symlinks=False) and item.name.lower().endswith(suffix):
+                with open(item.path, "rb") as source:
+                    return source.read()
+    raise ImportFailure(f"no {suffix} file with that name in the current folder")
 
 
 def describe(label: str, result: Result) -> list[str]:
