@@ -18,12 +18,14 @@ CSV export and the `.daylio` backup. The file layouts come from public write-ups
 
 ## Test it with a real diary
 
-You need Python 3.11 or newer. Export the CSV and a backup from the same diary on the same day, then run:
+You need Python 3.11 or newer. Export the CSV and a backup from the same diary on the same day, then open a
+terminal in the folder that holds both files and run this, with the path to your copy of the repository:
 
 ```bash
-python3 pocs/mood-tracker/daylio_import.py export.csv --backup backup.daylio
+python3 path/to/incubator/pocs/mood-tracker/daylio_import.py export.csv --backup backup.daylio
 ```
 
+It only reads `.csv` and `.daylio` files in the current folder.
 It runs on your computer, sends nothing, and prints only counts, dates and row numbers. It never prints moods,
 activities or notes. Keep diary files outside this repository; `.gitignore` also blocks them in this folder.
 

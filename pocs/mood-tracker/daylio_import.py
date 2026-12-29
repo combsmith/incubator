@@ -13,6 +13,7 @@ import csv
 import html
 import io
 import json
+import os
 import re
 import sys
 import zipfile
@@ -20,7 +21,6 @@ from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
-from pathlib import Path
 from typing import Any
 
 UNNAMED_MOOD = "built-in mood "
@@ -196,6 +196,18 @@ def compare(left: Result, right: Result) -> dict[str, int]:
     return differences
 
 
+def read_diary_file(name: str, suffix: str) -> bytes:
+    """Read a diary file from the current folder; links and paths that lead elsewhere are refused."""
+    folder = os.path.realpath(os.getcwd())
+    path = os.path.realpath(os.path.join(folder, name))
+    if os.path.commonpath([folder, path]) != folder:
+        raise ImportFailure("the file is outside the current folder")
+    if not path.lower().endswith(suffix):
+        raise ImportFailure(f"expected a {suffix} file")
+    with open(path, "rb") as source:
+        return source.read()
+
+
 def describe(label: str, result: Result) -> list[str]:
     lines = [f"{label}: {result.rows} rows, {len(result.entries)} imported, {len(result.problems)} not imported"]
     if result.entries:
@@ -206,15 +218,15 @@ def describe(label: str, result: Result) -> list[str]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Check that a Daylio history can be imported in full.")
-    parser.add_argument("csv", type=Path, help="CSV export from Daylio")
-    parser.add_argument("--backup", type=Path, help=".daylio backup of the same diary, to compare")
+    parser.add_argument("csv", help="CSV export from Daylio, in the current folder")
+    parser.add_argument("--backup", help=".daylio backup of the same diary, to compare")
     args = parser.parse_args(argv)
     try:
-        exported = parse_csv(args.csv.read_text(encoding="utf-8"))
+        exported = parse_csv(read_diary_file(args.csv, ".csv").decode("utf-8"))
         print("\n".join(describe("CSV", exported)))
         complete = exported.complete
         if args.backup:
-            backup = parse_backup(args.backup.read_bytes())
+            backup = parse_backup(read_diary_file(args.backup, ".daylio"))
             print("\n".join(describe("Backup", backup)))
             differences = compare(exported, backup)
             print("Entries that differ: " + ", ".join(f"{name} {count}" for name, count in differences.items()))

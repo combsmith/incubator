@@ -173,23 +173,25 @@ def year_of_entries():
     return raws, output.getvalue()
 
 
-def test_a_year_reads_the_same_from_both_files(tmp_path, capsys):
+def test_a_year_reads_the_same_from_both_files(tmp_path, capsys, monkeypatch):
+    monkeypatch.chdir(tmp_path)
     raws, text = year_of_entries()
     (tmp_path / "a.csv").write_text(text, encoding="utf-8", newline="")
     (tmp_path / "a.daylio").write_bytes(backup(raws))
-    assert di.main([str(tmp_path / "a.csv"), "--backup", str(tmp_path / "a.daylio")]) == 0
+    assert di.main(["a.csv", "--backup", "a.daylio"]) == 0
     output = capsys.readouterr().out
     assert "487 rows, 487 imported, 0 not imported" in output
     assert "everything was imported" in output
     assert "quoted" not in output and "work" not in output
 
 
-def test_a_missing_or_changed_entry_is_found(tmp_path, capsys):
+def test_a_missing_or_changed_entry_is_found(tmp_path, capsys, monkeypatch):
+    monkeypatch.chdir(tmp_path)
     raws, text = year_of_entries()
     raws[5]["note"] = "changed"
     (tmp_path / "a.csv").write_text(text, encoding="utf-8", newline="")
     (tmp_path / "a.daylio").write_bytes(backup(raws[:-1]))
-    assert di.main([str(tmp_path / "a.csv"), "--backup", str(tmp_path / "a.daylio")]) == 1
+    assert di.main(["a.csv", "--backup", "a.daylio"]) == 1
     assert "when 1, activities 1, title 1, note 2, mood 1" in capsys.readouterr().out
 
 
@@ -207,9 +209,25 @@ def test_moods_without_a_name_are_not_counted_as_different():
     assert not result.complete
 
 
-def test_errors_do_not_print_file_content(tmp_path, capsys):
+def test_errors_do_not_print_file_content(tmp_path, capsys, monkeypatch):
+    monkeypatch.chdir(tmp_path)
     path = tmp_path / "a.csv"
     path.write_text("my secret diary\n", encoding="utf-8")
-    assert di.main([str(path)]) == 2
+    assert di.main(["a.csv"]) == 2
     assert "secret" not in capsys.readouterr().err
-    assert di.main([str(tmp_path / "missing.csv")]) == 2
+    assert di.main(["missing.csv"]) == 2
+
+
+def test_only_diary_files_in_the_current_folder_are_read(tmp_path, capsys, monkeypatch):
+    inside = tmp_path / "diary"
+    inside.mkdir()
+    outside = tmp_path / "other.csv"
+    outside.write_text("full_date,mood\n2026-01-31,good\n", encoding="utf-8")
+    (inside / "link.csv").symlink_to(outside)
+    (inside / "notes.txt").write_text("x", encoding="utf-8")
+    monkeypatch.chdir(inside)
+    for name in ("../other.csv", str(outside), "link.csv"):
+        assert di.main([name]) == 2
+        assert "outside the current folder" in capsys.readouterr().err
+    assert di.main(["notes.txt"]) == 2
+    assert "expected a .csv file" in capsys.readouterr().err
