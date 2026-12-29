@@ -112,6 +112,9 @@ def _csv_result(reader: csv.DictReader[str]) -> Result:
     missing = [name for name in REQUIRED_COLUMNS if name not in columns]
     if missing:
         raise ImportFailure(f"not a Daylio CSV export: missing {', '.join(missing)}")
+    # a repeated name would make one column silently replace the other
+    if len(set(columns)) != len(columns):
+        raise ImportFailure("the export repeats a column name")
     result = Result()
     if "time" not in columns:
         result.warnings.append("the export has no time column; every entry is set to 00:00")

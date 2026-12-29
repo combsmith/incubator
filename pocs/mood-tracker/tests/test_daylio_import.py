@@ -266,3 +266,8 @@ def test_empty_lists_may_be_null_in_the_backup():
     assert di.parse_backup(backup([raw_entry()], customMoods=None)).problems == [
         "entry 1: mood id not defined in the backup"
     ]
+
+
+def test_repeated_column_names_are_refused():
+    with pytest.raises(di.ImportFailure, match="repeats a column"):
+        di.parse_csv("full_date,time,mood,note,note\n2026-01-31,12:00,good,first,second\n")
