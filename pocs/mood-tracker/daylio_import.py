@@ -225,10 +225,16 @@ def read_diary_file(name: str, suffix: str) -> bytes:
     The name is only compared with the folder's own listing and is never used as a path,
     so nothing outside the folder can be opened.
     """
+    if name != os.path.basename(name) or name in ("", ".", "..") or "\\" in name:
+        raise ImportFailure(f"no {suffix} file with that name in the current folder")
+    if not name.lower().endswith(suffix):
+        raise ImportFailure(f"no {suffix} file with that name in the current folder")
     with os.scandir() as listing:
         for item in listing:
-            if item.name == name and item.is_file(follow_symlinks=False) and item.name.lower().endswith(suffix):
-                with open(item.path, "rb") as source:
+            if item.name == name and item.is_file(follow_symlinks=False):
+                # open the entry the folder listing returned, without following links
+                descriptor = os.open(item.name, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+                with os.fdopen(descriptor, "rb") as source:
                     return source.read()
     raise ImportFailure(f"no {suffix} file with that name in the current folder")
 
