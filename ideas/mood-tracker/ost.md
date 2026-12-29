@@ -24,6 +24,7 @@ flowchart TD
     S1 --> A2["Test: ask Apple which backup routes are allowed"]
     S2 --> A3["Test: two-day import spike"]
     S3 --> A4["Test: price page with 200 relevant visitors"]
+    S3 --> A5["Test: record what it costs to reach each visitor"]
 ```
 
 ## Notes
