@@ -8,7 +8,7 @@ status: final
 - **Slug:** `kin-frames`
 - **Last updated:** 2026-12-30
 
-Inputs: the idea Discussion (GitHub data gathered 2026-12-29), the feature-ideation analyst enhancement (checked against the Immich v4.0.1 source), the owner's brainstorm-outcome comment, and spot checks I re-ran on 2026-12-30 (linked inline). No `brainstorm.md` exists in the package; the brainstorm outcome lives in the Discussion.
+Inputs: the idea Discussion (GitHub data gathered 2026-12-29), the feature-ideation analyst enhancement (checked against the Immich v4.0.1 source), the owner's brainstorm-outcome comment, and spot checks I re-ran on 2026-12-30 (linked inline). The brainstorm is now written up in [`brainstorm.md`](brainstorm.md).
 
 ## How it's solved today
 

@@ -51,7 +51,6 @@ Mapped in [`ost.md`](ost.md).
 **What should make the decider say no:** row 1 fails (stacking hides nothing, or stacked stills can't start a person); the immich-moments author declines and no outside testers turn up, which would leave a fifth unused tool; or Immich lands #30139 first. That last one is a fine outcome, but it means stopping. The decision is the human's, made by applying `idea:approved`.
 
 ## 8. Open questions
-- No `brainstorm.md` is in the package. The brainstorm outcome exists only as the owner's Discussion comment and should be written up as the artifact.
 - How many self-hosted libraries hold digitized family video: unknown — needs discovery.
 - immich-moments is now dual-licensed AGPL plus commercial. Would a contribution need a CLA or grant?
 - Does the nightly recognition job pick up stills flipped or added later, or is an admin "Missing" re-queue needed?
