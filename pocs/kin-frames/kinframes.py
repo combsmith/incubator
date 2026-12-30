@@ -75,6 +75,13 @@ def dated(jpeg: bytes, at: datetime, video: str) -> bytes:
     return b"\xff\xd8\xff\xe1" + struct.pack(">H", len(body) + 2) + body + jpeg[2:]
 
 
+def _forget_missing_tag(api: Immich, ledger: Ledger) -> None:
+    """Drop a recorded tag that no longer exists, whether the user deleted it or a stopped run did."""
+    if ledger.data["tag"] and all(t["id"] != ledger.data["tag"] for t in api.call("GET", "/tags")):
+        ledger.data["tag"] = None
+        ledger.save()
+
+
 def _put(api: Immich, ledger: Ledger, video: dict[str, Any], times: list[float], jpegs: Mapping[float, bytes]) -> None:
     """Upload stills, stack them under the video and tag them. Safe to repeat."""
     vid = video["id"]
@@ -102,6 +109,7 @@ def _put(api: Immich, ledger: Ledger, video: dict[str, Any], times: list[float],
         # Stacking the cover of an existing stack again merges the two and keeps the video as the cover.
         entry["stack"] = api.call("POST", "/stacks", {"assetIds": [vid, *ids]})["id"]
         ledger.save()
+    _forget_missing_tag(api, ledger)
     if not ledger.data["tag"]:
         if "tags_before" not in ledger.data:  # kept across a retry, so a tag made just before a crash is still ours
             ledger.data["tags_before"] = [t["id"] for t in api.call("GET", "/tags")]
@@ -277,6 +285,7 @@ def orphans(api: Immich, ledger: Ledger) -> list[str]:
 def remove(api: Immich, ledger: Ledger, only: list[str] | None = None) -> int:
     """Delete everything in the ledger, and nothing else."""
     gone = 0
+    _forget_missing_tag(api, ledger)
     for vid in list(ledger.videos) if only is None else only:
         entry = ledger.videos[vid]
         current: set[str] = set()

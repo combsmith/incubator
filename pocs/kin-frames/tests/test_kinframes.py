@@ -200,6 +200,27 @@ def test_a_tag_made_just_before_a_crash_is_still_removed(api, ledger, monkeypatc
     assert api.tag == {}
 
 
+def test_remove_can_be_retried_after_the_tag_is_already_gone(api, ledger, monkeypatch):
+    before = api.state()
+    add(api, ledger)
+    failing_once(api, monkeypatch, "DELETE", "/tags/t", after=True)
+    with pytest.raises(ImmichError):
+        k.remove(api, ledger)
+    again = k.Ledger(ledger.path)
+    k.remove(api, again)
+    assert api.state() == before and again.data["tag"] is None
+
+
+def test_everything_works_after_the_user_deletes_the_tag(api, ledger):
+    add(api, ledger)
+    del api.tag["t"]
+    api.assets["later"] = api._new("VIDEO")
+    add(api, ledger)
+    assert api.tag["t"] == set(k.live(ledger.videos["later"]))
+    k.remove(api, ledger)
+    assert api.tag == {}
+
+
 def test_remove_finds_an_unrecorded_tag(api, ledger, monkeypatch):
     before = api.state()
     failing_once(api, monkeypatch, "PUT", "/tags", after=True)
