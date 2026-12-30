@@ -320,7 +320,9 @@ def link(api: Immich, ledger: Ledger) -> list[str]:
                 birth_date = who.get("birthDate")
                 if filmed and birth_date and birth_date > filmed:
                     born_name = who.get("name") or "an unnamed person"
-                    log.append(f"{entry['name']}: not linked to {born_name}, who was born later (still {still}). Check the still.")
+                    log.append(
+                        f"{entry['name']}: not linked to {born_name}, who was born later (still {still}). Check the still."
+                    )
                     on_video.add(who["id"])
                     continue
                 x, y = max(0, face["boundingBoxX1"]), max(0, face["boundingBoxY1"])
