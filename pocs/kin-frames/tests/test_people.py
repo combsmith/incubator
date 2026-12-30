@@ -31,6 +31,12 @@ def test_sparse_sampling_still_tracks_a_face_that_stays_put():
     assert len(people(seen, "position", fps=1 / 2.4)) == 1
 
 
+def test_a_cut_to_someone_else_in_the_same_place_starts_a_new_person():
+    seen = [face(0), face(0.5), face(1, emb=B), face(1.5, emb=B)]
+    assert len(people(seen, "position")) == 1
+    assert len(people(seen, "sface")) == 2
+
+
 def test_two_faces_in_one_frame_are_never_merged():
     assert len(people([face(0), face(0, x=600)], "sface")) == 2
 

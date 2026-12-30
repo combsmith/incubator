@@ -27,15 +27,16 @@ a second. None had a named person in Immich before. The test server also had 1,2
 
 | Measure | Result |
 |---|---|
-| Videos that gained at least 1 person | 33 of 41 |
-| Videos matched to someone already named | 12 of 41, 3 people. **The owner hasn't confirmed these yet** |
-| Unnamed people found in 2 or more videos | 15. One appears in 23 |
+| Videos that gained at least 1 person | 34 of 41 |
+| Videos matched to someone already named | 11 of 41, 3 people. **The owner hasn't confirmed these yet** |
+| Unnamed people found in 2 or more videos | 23. One appears in 23 videos |
 | Stills on the timeline | 0 |
-| Stills kept after `tidy` | 630, about 15 per video |
+| Stills kept after `tidy` | 631, about 15 per video |
 | Removal | Exact |
 | Time to scan | about 6 minutes, on the CPU |
 
-No settings were changed for this test. **The cost is volume:** about 50 new unnamed people joined the People page, many of them seen
+No settings were changed for this test. An earlier run, before tracks were split at cuts, gave 33 and 12. Results shift a
+little between runs. **The cost is volume:** about 60 new unnamed people joined the People page, many of them seen
 in only one video.
 
 ### How many stills per person?

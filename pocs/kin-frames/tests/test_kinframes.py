@@ -86,7 +86,7 @@ class Fake:
                     raise ImmichError("DELETE: 400 not found")
                 del self.stacks[i]
             case ("GET", "tags"):
-                return [{"id": i} for i in self.tag]
+                return [{"id": i, "value": "KinFrames"} for i in self.tag]
             case ("PUT", "tags"):
                 self.tag.setdefault("t", set())
                 return [{"id": "t"}]
@@ -195,6 +195,15 @@ def test_a_tag_made_just_before_a_crash_is_still_removed(api, ledger, monkeypatc
     add(api, again)
     k.remove(api, again)
     assert api.tag == {}
+
+
+def test_remove_finds_an_unrecorded_tag(api, ledger, monkeypatch):
+    before = api.state()
+    failing_once(api, monkeypatch, "PUT", "/tags", after=True)
+    with pytest.raises(ImmichError):
+        add(api, ledger)
+    k.remove(api, k.Ledger(ledger.path))
+    assert api.state() == before
 
 
 def test_dry_run_is_refused_where_it_would_not_be_dry():

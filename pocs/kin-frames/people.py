@@ -10,6 +10,7 @@ Box = tuple[float, float, float, float]  # x, y, width, height
 METHODS = ("position", "color", "sface")
 SFACE_SAME = 0.363  # OpenCV's published cosine threshold for SFace
 COLOR_SAME = 0.80
+SFACE_CUT = 0.2  # below this, a face in the same place is someone else, as after a cut
 TRACK_GAP_S = 1.5
 BLOCK = 200  # tracks compared at once
 TRACK_IOU = 0.3
@@ -52,7 +53,14 @@ def quality(score: float, size_px: float, sharpness: float, frontal: float) -> f
     )
 
 
-def tracks(seen: list[Seen], fps: float = 2) -> list[Person]:
+def _cut(a: Seen, b: Seen) -> bool:
+    if not a.emb or not b.emb:
+        return False
+    norm = math.sqrt(sum(x * x for x in a.emb) * sum(y * y for y in b.emb))
+    return norm > 0 and sum(map(mul, a.emb, b.emb)) / norm < SFACE_CUT
+
+
+def tracks(seen: list[Seen], fps: float = 2, check_face: bool = False) -> list[Person]:
     """Join faces that stay in about the same place from one sampled frame to the next."""
     done: list[Person] = []
     gap = max(TRACK_GAP_S, 1.5 / fps)  # long videos are sampled less often
@@ -64,6 +72,7 @@ def tracks(seen: list[Seen], fps: float = 2) -> list[Person]:
                 for i, p in enumerate(done)
                 if 0 < t - p.seen[-1].t <= gap
                 for j, s in enumerate(now)
+                if not (check_face and _cut(p.seen[-1], s))
             ),
             reverse=True,
         )
@@ -94,7 +103,7 @@ def people(seen: list[Seen], method: str = "sface", fps: float = 2) -> list[Pers
     """Group faces into people, joining the most alike tracks first."""
     if method not in METHODS:
         raise ValueError(f"method must be one of {METHODS}")
-    found = dict(enumerate(tracks(seen, fps)))
+    found = dict(enumerate(tracks(seen, fps, method == "sface")))
     if method == "position":
         return list(found.values())
     limit = COLOR_SAME if method == "color" else SFACE_SAME

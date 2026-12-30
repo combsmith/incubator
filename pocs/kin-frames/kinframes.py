@@ -302,6 +302,13 @@ def remove(api: Immich, ledger: Ledger, only: list[str] | None = None) -> int:
             gone += len(ids)
         del ledger.videos[vid]
         ledger.save()
+    if not ledger.data["tag"] and "tags_before" in ledger.data:  # a tag that was made without being recorded
+        before = ledger.data.pop("tags_before")
+        ledger.data["tag"] = next(
+            (t["id"] for t in api.call("GET", "/tags") if t["value"] == TAG and t["id"] not in before), None
+        )
+        ledger.data["made_tag"] = True
+        ledger.save()
     if ledger.data["tag"] and not ledger.videos:
         if ledger.data["made_tag"]:
             api.call("DELETE", f"/tags/{ledger.data['tag']}")
