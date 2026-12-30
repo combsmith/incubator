@@ -8,13 +8,14 @@ import os
 import struct
 import sys
 import tempfile
+import uuid
 from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 from immich import Immich, ImmichError
-from people import METHODS, Box, Seen, choose, people
+from people import METHODS, Box, ScanError, Seen, choose, people
 
 TAG = "KinFrames"
 Scan = Callable[[Path], tuple[list[Seen], Mapping[float, bytes], float]]
@@ -29,11 +30,16 @@ class Ledger:
             raise ValueError(f"ledger path must be a .json file: {path.name}")
         self.path = path
         self.data: dict[str, Any] = json.loads(path.read_text()) if path.exists() else {"tag": None, "videos": {}}
+        self.data.setdefault("id", uuid.uuid4().hex)  # goes into every still, so two ledgers never share one
 
     def save(self) -> None:
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps(self.data, indent=1))
         tmp.replace(self.path)
+
+    def mark(self, video: str) -> str:
+        """An ID for this ledger's stills of one video."""
+        return uuid.uuid5(uuid.UUID(self.data["id"]), video).hex
 
     @property
     def videos(self) -> dict[str, Any]:
@@ -47,18 +53,18 @@ def still_time(video: dict[str, Any], seconds: float) -> datetime:
     return (utc + timedelta(seconds=seconds)).astimezone(timezone(local - utc))
 
 
-def dated(jpeg: bytes, at: datetime, video: str) -> bytes:
-    """Add the capture time, time zone and source video as EXIF.
+def dated(jpeg: bytes, at: datetime, mark: str) -> bytes:
+    """Add the capture time, time zone and `Ledger.mark` as EXIF.
 
-    Immich ignores the zone of an upload's own date fields. The video ID makes each still unique to its video, so when
-    Immich answers "duplicate", that file is a KinFrames still of this video and never someone else's photo.
+    Immich ignores the zone of an upload's own date fields. The mark makes each still unique to its ledger and video, so
+    when Immich answers "duplicate", that file is this ledger's still of this video and never someone else's photo.
     """
     zone = at.strftime("%z")
     values = [
         (0x9003, at.strftime("%Y:%m:%d %H:%M:%S")),  # DateTimeOriginal
         (0x9011, f"{zone[:3]}:{zone[3:5]}"),  # OffsetTimeOriginal
         (0x9291, f"{at.microsecond // 1000:03d}"),  # SubSecTimeOriginal
-        (0xA420, video.replace("-", "")),  # ImageUniqueID
+        (0xA420, mark),  # ImageUniqueID
     ]
     entries, extra = b"", b""
     start = 26 + 2 + 12 * len(values) + 4
@@ -82,25 +88,39 @@ def _forget_missing_tag(api: Immich, ledger: Ledger) -> None:
         ledger.save()
 
 
+def _recover_uploads(api: Immich, ledger: Ledger, vid: str) -> None:
+    """Record uploads that finished although their reply was lost. The rest stay listed, in case they turn up later."""
+    entry = ledger.videos[vid]
+    for t, name in list(entry["uploading"]):
+        if found := api.named(name):
+            entry["stills"][t] = found[0]
+            entry["stacked"] = False
+            entry["uploading"].remove([t, name])
+            ledger.save()
+
+
 def _put(api: Immich, ledger: Ledger, video: dict[str, Any], times: list[float], jpegs: Mapping[float, bytes]) -> None:
     """Upload stills, stack them under the video and tag them. Safe to repeat."""
     vid = video["id"]
     entry = ledger.videos[vid]
+    _recover_uploads(api, ledger, vid)
     fresh = [t for t in times if str(t) not in entry["stills"]]
     if fresh:
         entry["stacked"] = False  # stays false until these are stacked and tagged, so a retry finishes the job
         ledger.save()
+    mark = ledger.mark(vid)
     for t in fresh:
         at = still_time(video, t)
-        name = f"kinframes-{vid[:8]}-{t:09.3f}s.jpg"
-        entry["uploading"] = name
-        ledger.save()
+        pending = [str(t), f"kinframes-{mark}-{t:09.3f}s.jpg"]
+        if pending not in entry["uploading"]:
+            entry["uploading"].append(pending)
+            ledger.save()
         # After an interruption Immich answers "duplicate" with the ID of the still it already has.
         asset, _ = api.upload(
-            name, dated(jpegs[t], at, vid), at.isoformat(timespec="milliseconds"), {"video": vid, "seconds": t}
+            pending[1], dated(jpegs[t], at, mark), at.isoformat(timespec="milliseconds"), {"video": vid, "seconds": t}
         )
         entry["stills"][str(t)] = asset
-        entry["uploading"] = None
+        entry["uploading"].remove(pending)
         ledger.save()
     ids = live(entry)
     if not ids:
@@ -130,7 +150,10 @@ def live(entry: dict[str, Any]) -> list[str]:
 def _scan(api: Immich, video: dict[str, Any], scan: Scan) -> tuple[list[Seen], Mapping[float, bytes], float]:
     with tempfile.TemporaryDirectory() as tmp:
         local = Path(tmp) / ("video" + Path(video["originalFileName"]).suffix)
-        api.download(video["id"], local)
+        try:
+            api.download(video["id"], local)
+        except ImmichError as e:
+            raise ScanError(str(e)) from e
         return scan(local)
 
 
@@ -157,7 +180,11 @@ def add(
         if full["stack"] and not (entry and (entry["stack"] or entry["stills"])):
             log.append(f"{name}: skipped, already in a stack")
             continue
-        seen, jpegs, fps = _scan(api, video, scan)
+        try:
+            seen, jpegs, fps = _scan(api, video, scan)
+        except ScanError as e:  # not marked done, so the next run tries it again
+            log.append(f"{name}: skipped, could not be read: {e}")
+            continue
         found = people(seen, method, fps)
         times = choose(found, per_person, min_score)
         log.append(f"{name}: {len(seen)} faces, {len(found)} people, {len(times)} stills, {fps:.2f} frames/s")
@@ -165,7 +192,16 @@ def add(
             continue
         entry = ledger.videos.setdefault(
             vid,
-            {"name": name, "stills": {}, "stack": None, "links": [], "stacked": False, "done": False, "second": False},
+            {
+                "name": name,
+                "stills": {},
+                "uploading": [],
+                "stack": None,
+                "links": [],
+                "stacked": False,
+                "done": False,
+                "second": False,
+            },
         )
         _put(api, ledger, video, times, jpegs)
         entry["done"] = True
@@ -202,7 +238,11 @@ def second_pass(api: Immich, ledger: Ledger, scan: Scan, per_person: int, method
         if not entry["stacked"]:
             _put(api, ledger, video, [], {})
         if entry["stills"]:
-            seen, jpegs, fps = _scan(api, video, scan)
+            try:
+                seen, jpegs, fps = _scan(api, video, scan)
+            except ScanError as e:
+                log.append(f"{entry['name']}: skipped, could not be read: {e}")
+                continue
             for person in people(seen, method, fps):
                 mine = [(entry["stills"][str(s.t)], s.box) for s in person.seen if str(s.t) in entry["stills"]]
                 if mine and not any(a and _matched(api, a, b) for a, b in mine):  # a dropped still matched nobody
@@ -288,6 +328,7 @@ def remove(api: Immich, ledger: Ledger, only: list[str] | None = None) -> int:
     _forget_missing_tag(api, ledger)
     for vid in list(ledger.videos) if only is None else only:
         entry = ledger.videos[vid]
+        _recover_uploads(api, ledger, vid)
         current: set[str] = set()
         if api.asset(vid):
             _record_link(api, ledger, vid)
@@ -302,8 +343,6 @@ def remove(api: Immich, ledger: Ledger, only: list[str] | None = None) -> int:
                 if ": 400 " not in str(e) and ": 404 " not in str(e):
                     raise
         ids = [a for a in live(entry) if api.asset(a)]
-        if entry.get("uploading"):  # an upload that finished without being recorded
-            ids += [a for a in api.named(entry["uploading"]) if a not in ids]
         if ids:
             if ledger.data["tag"]:  # Immich v4.0.1 answers 500 if a tag is deleted while its photos are being deleted
                 api.call("DELETE", f"/tags/{ledger.data['tag']}/assets", {"ids": ids})
@@ -339,9 +378,16 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--min-score", type=float, default=0.8, help="lowest detector confidence for a still")
     ap.add_argument("--min-face-px", type=float, default=0)
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--only", type=Path, help="with add: a text file of video IDs, one per line")
+    ap.add_argument("--no-wait", action="store_true", help="don't wait for Immich to finish looking for faces")
     args = ap.parse_args(argv)
     if args.dry_run and args.command != "add":
         ap.error("--dry-run only works with add")
+    if args.only and args.command != "add":
+        ap.error("--only only works with add")
+    only = set(args.only.read_text().split()) if args.only else None
+    if only is not None and not only:
+        ap.error(f"{args.only} lists no videos")
     try:
         api = Immich(os.environ["IMMICH_URL"], os.environ["IMMICH_API_KEY"])
     except KeyError as e:
@@ -350,6 +396,8 @@ def main(argv: list[str] | None = None) -> int:
     ledger = Ledger(args.ledger)
     try:
         api.check_version()
+        if args.command in ("second-pass", "link", "tidy") and not args.no_wait:
+            api.settle()  # all three act on what Immich found, and tidy deletes stills with no face
         if args.command in ("add", "second-pass"):
             from vision import Scanner
 
@@ -359,7 +407,7 @@ def main(argv: list[str] | None = None) -> int:
                 return scanner.scan(p, args.fps, args.max_frames)
 
             if args.command == "add":
-                lines = add(api, ledger, scan, args.per_person, args.method, args.min_score, args.dry_run)
+                lines = add(api, ledger, scan, args.per_person, args.method, args.min_score, args.dry_run, only)
             else:
                 lines = second_pass(api, ledger, scan, args.per_person, args.method, args.min_score)
         elif args.command == "link":

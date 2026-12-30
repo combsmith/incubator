@@ -83,6 +83,16 @@ class FakeProc:
         return False
 
 
+@pytest.mark.parametrize("cmd", ["exit 1", "echo N/A"])
+def test_a_file_with_no_length_is_a_scan_error(vision, monkeypatch, tmp_path, cmd):
+    probe = tmp_path / "ffprobe"
+    probe.write_text(f"#!/bin/sh\n{cmd}\n")
+    probe.chmod(0o755)
+    monkeypatch.setattr(vision.shutil, "which", lambda n: str(probe))
+    with pytest.raises(vision.ScanError):
+        vision.duration(Path("v.mp4"))
+
+
 def test_frames_splits_jpegs(vision, monkeypatch):
     monkeypatch.setattr(vision.shutil, "which", lambda n: f"/usr/bin/{n}")
     data = b"\xff\xd8aa\xff\xd9\xff\xd8bb\xff\xd9"

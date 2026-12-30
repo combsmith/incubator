@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import Any
 
 TESTED_MAJOR = 4
+# The jobs a new still goes through before its faces are matched.
+FACE_QUEUES = {"sidecar", "metadataExtraction", "thumbnailGeneration", "faceDetection", "facialRecognition"}
 
 
 class ImmichError(RuntimeError):
@@ -76,6 +78,9 @@ class Immich:
         try:
             with urllib.request.urlopen(req, timeout=120) as res, to.open("wb") as out:
                 shutil.copyfileobj(res, out, 1 << 20)
+                size = res.headers.get("Content-Length")
+                if size and out.tell() != int(size):  # a dropped connection can look like a normal end
+                    raise ImmichError(f"GET /assets/{asset}/original: got {out.tell()} of {size} bytes")
         except urllib.error.HTTPError as e:
             raise ImmichError(f"GET /assets/{asset}/original: {e.code}") from e
         except OSError as e:
@@ -114,15 +119,15 @@ class Immich:
         return self.call("GET", "/faces", id=asset)
 
     def settle(self, quiet_s: float = 6, timeout_s: float = 1800) -> None:
-        """Wait until Immich's job queues have been empty for a while. Needs queue.read."""
+        """Wait until Immich has had no face work for a while. Needs queue.read and an admin's API key."""
         end = time.monotonic() + timeout_s
         idle_since: float | None = None
         while time.monotonic() < end:
-            stats = [q["statistics"] for q in self.call("GET", "/queues")]
+            stats = [q["statistics"] for q in self.call("GET", "/queues") if q["name"] in FACE_QUEUES]
             busy = sum(s["active"] + s["waiting"] + s["delayed"] for s in stats)
             now = time.monotonic()
             idle_since = None if busy else (idle_since or now)
             if idle_since and now - idle_since >= quiet_s:
                 return
             time.sleep(1)
-        raise ImmichError("Immich's job queues did not finish in time")
+        raise ImmichError("Immich is still looking for faces. Nothing was changed; try again later.")

@@ -90,9 +90,12 @@ Counted before the confidence filter was added. Position alone isn't usable.
 
 ## Try it
 
-**Use a test server, not your real library.** You need Python 3.11 or newer, `ffmpeg`, and an Immich v4 API key with these permissions:
+**Use a test server, not your real library.** You need Python 3.12 or newer, `ffmpeg`, and an Immich v4 API key with these permissions:
 `asset.read`, `asset.download`, `asset.upload`, `asset.update`, `asset.delete`, `stack.create`, `stack.read`, `stack.delete`,
-`tag.create`, `tag.read`, `tag.asset`, `tag.delete`, `face.create`, `face.read`, `face.delete`, `person.read`.
+`tag.create`, `tag.read`, `tag.asset`, `tag.delete`, `face.create`, `face.read`, `face.delete`, `person.read`, `queue.read`.
+`queue.read` lets KinFrames wait until Immich has finished looking for faces, and Immich allows it only for an admin. Without
+it, wait yourself and add `--no-wait` to `second-pass`, `link` and `tidy`. **`tidy` deletes stills with no detected face, so
+running it too early deletes good ones.**
 
 Put these two files from [OpenCV Zoo](https://github.com/opencv/opencv_zoo) in `models/`:
 `face_detection_yunet_2023mar.onnx` (MIT) and `face_recognition_sface_2021dec.onnx` (Apache-2.0). SFace's license covers
@@ -102,12 +105,14 @@ the model file; check the terms of its training data before any release.
 pip install -r requirements.txt
 export IMMICH_URL=http://localhost:2283 IMMICH_API_KEY=...
 python3 kinframes.py add --dry-run   # report only
-python3 kinframes.py add             # then wait for Immich's jobs to finish
-python3 kinframes.py second-pass     # a third still for people Immich didn't match; wait again
+python3 kinframes.py add             # or: add --only ids.txt, with one video ID per line
+python3 kinframes.py second-pass     # a third still for people Immich didn't match
 python3 kinframes.py link            # put recognized people on the source video
 python3 kinframes.py tidy            # drop unusable stills, archive fully named ones
 python3 kinframes.py remove          # undo everything
 ```
+
+A video that can't be downloaded or read is reported and skipped, and the next run tries it again.
 
 `kinframes-ledger.json` records everything that was added. **Keep it:** `remove` needs it.
 Nothing leaves your computer except requests to your own Immich server.
