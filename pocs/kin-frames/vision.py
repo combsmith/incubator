@@ -53,10 +53,13 @@ def _torso(img: Any, box: tuple[float, float, float, float]) -> tuple[float, ...
 
 class Scanner:
     def __init__(self, models: Path, min_score: float = 0.7, min_face_px: float = 0) -> None:
-        self.detector = cv2.FaceDetectorYN.create(
-            str(next(models.glob("face_detection_yunet*.onnx"))), "", (320, 320), min_score
-        )
-        self.recognizer = cv2.FaceRecognizerSF.create(str(next(models.glob("face_recognition_sface*.onnx"))), "")
+        try:
+            det_path = str(next(models.glob("face_detection_yunet*.onnx")))
+            rec_path = str(next(models.glob("face_recognition_sface*.onnx")))
+        except StopIteration as e:
+            raise FileNotFoundError(f"Required ONNX models not found in {models}") from e
+        self.detector = cv2.FaceDetectorYN.create(det_path, "", (320, 320), min_score)
+        self.recognizer = cv2.FaceRecognizerSF.create(rec_path, "")
         self.min_face_px = min_face_px
 
     def scan(self, video: Path, fps: float = 2, max_frames: int = 3000) -> tuple[list[Seen], dict[float, bytes], float]:
@@ -66,6 +69,8 @@ class Scanner:
         kept: dict[float, bytes] = {}
         for n, jpeg in enumerate(frames(video, fps)):
             img = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
+            if img is None or img.size == 0:
+                continue
             t = round(n / fps, 3)
             for face in self._detect(img):
                 box = (float(face[0]), float(face[1]), float(face[2]), float(face[3]))

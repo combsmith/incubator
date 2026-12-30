@@ -32,6 +32,8 @@ class Immich:
                 return res.read()
         except urllib.error.HTTPError as e:
             raise ImmichError(f"{method} {path}: {e.code} {e.read().decode(errors='replace')[:500]}") from e
+        except urllib.error.URLError as e:
+            raise ImmichError(f"{method} {path}: {e.reason}") from e
 
     def call(self, method: str, path: str, body: Any = None, **params: Any) -> Any:
         if params:
@@ -56,7 +58,8 @@ class Immich:
         parts = [
             f'--{mark}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode() for k, v in fields.items()
         ]
-        head = f'--{mark}\r\nContent-Disposition: form-data; name="assetData"; filename="{name}"\r\n'
+        safe_name = name.replace('"', '\\"')
+        head = f'--{mark}\r\nContent-Disposition: form-data; name="assetData"; filename="{safe_name}"\r\n'
         parts += [
             head.encode(),
             b"Content-Type: application/octet-stream\r\n\r\n",

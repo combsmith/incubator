@@ -24,6 +24,9 @@ class Ledger:
     """A local record of everything KinFrames added. Saved after every change, so a run can stop at any point."""
 
     def __init__(self, path: Path) -> None:
+        path = path.resolve()
+        if path.suffix != ".json":
+            raise ValueError(f"ledger path must be a .json file: {path.name}")
         self.path = path
         self.data: dict[str, Any] = json.loads(path.read_text()) if path.exists() else {"tag": None, "videos": {}}
 
@@ -224,8 +227,9 @@ def link(api: Immich, ledger: Ledger) -> list[str]:
                 if not who or who["id"] in on_video:
                     continue
                 x, y = max(0, face["boundingBoxX1"]), max(0, face["boundingBoxY1"])
+                x2, y2 = min(face["imageWidth"], face["boundingBoxX2"]), min(face["imageHeight"], face["boundingBoxY2"])
                 body = {"assetId": vid, "personId": who["id"], "x": x, "y": y}
-                body |= {"width": face["boundingBoxX2"] - x, "height": face["boundingBoxY2"] - y}
+                body |= {"width": max(1, x2 - x), "height": max(1, y2 - y)}
                 body |= {"imageWidth": face["imageWidth"], "imageHeight": face["imageHeight"]}
                 api.call("POST", "/faces", body)
                 known = {f["id"] for f in before}
