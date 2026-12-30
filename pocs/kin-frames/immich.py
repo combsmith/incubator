@@ -61,7 +61,7 @@ class Immich:
         parts = [
             f'--{mark}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode() for k, v in fields.items()
         ]
-        safe_name = name.replace('"', '\\"')
+        safe_name = name.replace("\\", "\\\\").replace('"', '\\"')
         head = f'--{mark}\r\nContent-Disposition: form-data; name="assetData"; filename="{safe_name}"\r\n'
         parts += [
             head.encode(),
