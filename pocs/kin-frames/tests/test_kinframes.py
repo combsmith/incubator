@@ -458,6 +458,16 @@ def test_link_adds_each_person_once(api, ledger):
     assert len(api.faces("vid")) == 1
 
 
+def test_link_skips_people_born_after_the_video(api, ledger):
+    add(api, ledger)
+    for s in stills(ledger):
+        api.see(s, "p", "Ann")
+    for f in api.face.values():
+        f["person"]["birthDate"] = "2021-01-01"
+    (line,) = k.link(api, ledger)
+    assert "born later" in line and api.faces("vid") == []
+
+
 def test_link_skips_people_already_on_the_video(api, ledger):
     api.see("vid", "p", "Ann")
     add(api, ledger)
@@ -513,6 +523,12 @@ def test_orphans(api, ledger):
     assert k.orphans(api, ledger) == []
     del api.assets["vid"]
     assert k.orphans(api, ledger) == ["vid"]
+
+
+def test_main_explains_a_refused_ledger(ledger, cli, capsys):
+    ledger.path.write_text('{"tag": null, "videos": {}}')
+    assert cli("remove") == 2
+    assert "first KinFrames version" in capsys.readouterr().err
 
 
 def test_main_needs_settings(monkeypatch, capsys):
