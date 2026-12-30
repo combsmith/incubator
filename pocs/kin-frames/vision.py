@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 import tempfile
 from collections.abc import Iterator, Mapping
@@ -14,14 +15,31 @@ import numpy as np
 from people import Seen, quality
 
 
+def _exe(name: str) -> str:
+    """Full path of an ffmpeg tool, so no command is launched by bare name."""
+    found = shutil.which(name)
+    if not found:
+        raise FileNotFoundError(f"{name} is required; install ffmpeg")
+    return found
+
+
 def duration(video: Path) -> float:
-    cmd = ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(video)]
+    cmd = [_exe("ffprobe"), "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(video)]
     return float(subprocess.run(cmd, capture_output=True, text=True, check=True).stdout.strip())
 
 
 def frames(video: Path, fps: float) -> Iterator[bytes]:
     """JPEG frames, rotated upright, with interlaced frames deinterlaced."""
-    cmd = ["ffmpeg", "-v", "error", "-i", str(video), "-an", "-vf", f"bwdif=mode=send_frame:deint=interlaced,fps={fps}"]
+    cmd = [
+        _exe("ffmpeg"),
+        "-v",
+        "error",
+        "-i",
+        str(video),
+        "-an",
+        "-vf",
+        f"bwdif=mode=send_frame:deint=interlaced,fps={fps}",
+    ]
     cmd += ["-f", "image2pipe", "-c:v", "mjpeg", "-q:v", "2", "-"]
     with subprocess.Popen(cmd, stdout=subprocess.PIPE) as proc:
         assert proc.stdout

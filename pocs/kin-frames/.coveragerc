@@ -1,6 +1,4 @@
 # Coverage scope for the KinFrames spike (pytest-cov, run from this directory).
-# vision.py needs OpenCV and ffmpeg, which the shared CI tools don't install.
 [run]
 omit =
     tests/*
-    vision.py
