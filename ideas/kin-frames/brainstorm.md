@@ -47,6 +47,6 @@ Delivery order: prove the still-photo step on a throwaway server, offer it to im
 
 - Do stacked stills stay off the timeline and still start new people?
 - Immich's default is three similar faces. Is a third still for unrecognized people enough to suggest someone seen in a single video?
-- Can people be told apart within one video by position alone, without a face-recognition model?
+- Can people be told apart within one video without a face-recognition model? Position alone may fail with camera movement and cuts.
 - Would immich-moments want the feature, and on what license terms?
 - Does linking a manual face to the source video make it show on the person's page?

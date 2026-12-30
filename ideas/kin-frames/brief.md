@@ -25,7 +25,7 @@ Detail is in [`market-research.md`](market-research.md). The takeaway: the only 
 Mapped in [`ost.md`](ost.md).
 - **Desired outcome (metric):** share of face-bearing videos with at least one person linkable in stock Immich (baseline 0/12 in the scan, target 6/12 or more), with precision of 95% or more and 0 stills visible in the timeline. The targets come from the analyst enhancement [ASSUMPTION].
 - **Opportunity addressed:** relatives seen only on video never reach People, and named people's video history is incomplete. Both jobs carry equal weight (owner).
-- **Proposed solution(s):** one pipeline. Pick the 1–2 clearest frames per person (up to 3 for people Immich doesn't recognize), using a detector only, e.g. MIT-licensed YuNet. Upload them as timeline photos with the video's capture date, stack them under the video, and tag them for full removal. Once Immich assigns a person, link that person to the source video. Delivery order: offer it to immich-moments, else release a small open-source tool, then share the results on #5936 in a human-written post.
+- **Proposed solution(s):** one pipeline. Pick the 1–2 clearest frames per person, using a detector such as MIT-licensed YuNet plus a way to tell people apart within the video (§8). An optional second pass waits for Immich's recognition, then adds a third still for faces it left unassigned. Upload them as timeline photos with the video's capture date, stack them under the video, and tag them for full removal. Once Immich assigns a person, link that person to the source video. Delivery order: offer it to immich-moments, else release a small open-source tool, then share the results on #5936 in a human-written post.
 
 ## 5. Value & feasibility (rough)
 - **Impact:** medium. It is high for the affected families (irreplaceable people) and is multiplied across a cluster group, but the segment is niche and the size is unknown.
@@ -38,7 +38,7 @@ Mapped in [`ost.md`](ost.md).
 ## 6. Riskiest assumptions & cheapest test
 | # | Assumption | If wrong… | Cheapest test | Result |
 |---|-----------|-----------|---------------|--------|
-| 1 | Stills kept in Timeline visibility and stacked under their video stay out of the timeline and still start new people (F1/F2), with no unacceptable Duplicates or Memories noise | The stock-Immich path loses its advantage. Fall back to the fork or wait for upstream | 1-evening spike: stock Immich v4.0.1 in Docker, 10 videos from the scan, deinterlaced stills with the capture date, upload, tag, stack; check the timeline, People, Duplicates and removal by tag | — |
+| 1 | Stills kept in Timeline visibility and stacked under their video stay out of the timeline and still start new people (F1/F2), with no unacceptable Duplicates or Memories noise | The stock-Immich path loses its advantage. Fall back to the fork or wait for upstream | 1-evening spike: stock Immich v4.0.1 in Docker, the 12 face-bearing videos from the scan, deinterlaced stills with the capture date, upload, tag, stack; check the timeline, People, Duplicates and removal by tag | — |
 | 2 | 1–3 stills per person cross Immich's `minFaces = 3` and its detection threshold on SD footage | People seen in one video are never suggested, and the value shrinks to matching named people | Same server: 1, 2 and 3 stills per unknown person; count suggestions and faces Immich detects vs. YuNet | — |
 | 3 | People will run an add-on, or the immich-moments author will take the feature | A fifth small add-on that few people install | Send the Phase 0–1 numbers to the immich-moments author and recruit on #5936; pass with acceptance or 3 or more outside testers [ASSUMPTION: threshold from the enhancement] | — |
 | 4 | Linking the source video to a person via a manual face makes the video show on that person's page | Job 2 (complete history) is only half-served | 10-minute API test on the same server | — |
@@ -46,7 +46,7 @@ Mapped in [`ost.md`](ost.md).
 ## 7. Recommendation (go / no-go)
 **go**, for a time-boxed POC (Phases 0–2, about 1 week), not for a product. The test of the riskiest assumption costs one evening. The owner accepts success by any route, including upstream, and has dropped the paid product, which removes the InsightFace licensing and willingness-to-pay questions. The wedge (stock Immich, no fork, nothing permanently manual) is confirmed in source but not tested in the UI. The POC is how to buy that evidence.
 
-**A POC must prove** (thresholds from the enhancement [ASSUMPTION]): (a) stacked timeline stills are hidden and still seed People on stock v4.0.1; (b) at least 6 of the 12 face-bearing scan videos yield a linkable or matched person, with precision of 95% or more confirmed by a person; (c) removal by tag returns the asset and People counts exactly to baseline; (d) a second cluster-group user's named people match the stills without manual linking.
+**A POC must prove** (thresholds from the enhancement [ASSUMPTION]): (a) stacked timeline stills are hidden and still seed People on stock v4.0.1; (b) at least 6 of the 12 face-bearing scan videos yield a linkable or matched person, with precision of 95% or more confirmed by a person; (c) removal returns the asset count, People count and the people linked to each source video exactly to baseline; (d) a second cluster-group user's named people match the stills without manual linking.
 
 **What should make the decider say no:** row 1 fails (stacking hides nothing, or stacked stills can't start a person); the immich-moments author declines and no outside testers turn up, which would leave a fifth unused tool; or Immich lands #30139 first. That last one is a fine outcome, but it means stopping. The decision is the human's, made by applying `idea:approved`.
 
@@ -54,5 +54,5 @@ Mapped in [`ost.md`](ost.md).
 - How many self-hosted libraries hold digitized family video: unknown — needs discovery.
 - immich-moments is now dual-licensed AGPL plus commercial. Would a contribution need a CLA or grant?
 - Does the nightly recognition job pick up stills flipped or added later, or is an admin "Missing" re-queue needed?
-- The detector still has to tell people apart within one video. Does IoU tracking alone suffice, or is an embedding model needed (and under what license)?
+- The detector still has to tell people apart within one video. IoU tracking alone is likely to struggle with camera movement and cuts. The POC should compare it with position plus color, and with a permissively licensed embedding model.
 - Should this stay separate from CloudAlbumSync? The enhancement says yes until Phase 2. The owner has not decided.

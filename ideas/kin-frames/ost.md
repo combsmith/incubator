@@ -29,7 +29,7 @@ flowchart TD
 ```
 
 ## Notes
-- **Outcome** is the enhancement's recall metric. The guard-rails are precision (target 95% or more of created people confirmed as one real person), 0 stills visible in the timeline, and 100% clean removal. Picking recall as the headline outcome is my choice [ASSUMPTION]. The owner said that success can come by any delivery route.
+- **Outcome** is the enhancement's recall metric. The guard-rails are precision (target 95% or more of matches to named people and newly created people confirmed correct by a person), 0 stills visible in the timeline, and 100% clean removal, including people linked to source videos. Picking recall as the headline outcome is my choice [ASSUMPTION]. The owner said that success can come by any delivery route.
 - Opportunities 1 and 2 are the owner's two jobs, given equal weight. Opportunity 3 is the adoption problem behind the 0–1 star add-ons.
 - A1 is the riskiest-assumption test from brief §6 row 1. If stacked stills can't stay hidden and still start a person, the stock-Immich path loses its advantage and S4 becomes the route.
 - The review step for unknown faces was dropped by the owner, since Immich's People page does that job. It is not in the tree.

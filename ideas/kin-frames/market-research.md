@@ -49,7 +49,7 @@ Among the add-ons reviewed, none leaves a lasting, machine-detected reference ph
 - **Incumbency or obsolescence.** Immich may ship this itself. Groundwork PR #30139 has been open and unchanged since 2026-08-16 (https://github.com/immich-app/immich/pull/30139). Immich asks for no LLM-generated PRs, so any upstream contribution needs a human author (https://github.com/immich-app/immich/blob/main/CONTRIBUTING.md). The owner counts an upstream landing as success.
 - **Host-project licensing.** immich-moments is now dual-licensed AGPL plus commercial (https://github.com/Booyaka101/immich-moments). Contributing there may need a CLA or a relicensing grant. Unknown — needs discovery.
 - **Biometric privacy.** Face data is biometric: local-only processing, no telemetry, tag every still, support full removal (thread).
-- **Clutter and false merges.** Stills from the same scene may show up in Duplicates, smart search and Memories. Look-alike relatives may be merged across a cluster group (enhancement R2/R4). Background strangers get stills too (owner comment).
+- **Clutter and false merges.** Stills from the same scene may show up in Duplicates, smart search and Memories. Look-alike relatives may be merged across a cluster group (enhancement R2/R4). Background strangers get stills too (owner comment). Optional size and time-on-screen filters could reduce this, but a time filter could also drop a relative's only appearance.
 - **SD video quality.** Faces in 480i footage are often under 60 px and Immich's detection `minScore` is 0.7 (https://docs.immich.app/install/config-file/). How many faces survive the upload: unknown — needs discovery.
 
 ## Sources
