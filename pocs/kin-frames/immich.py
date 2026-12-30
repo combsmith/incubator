@@ -33,8 +33,8 @@ class Immich:
                 return res.read()
         except urllib.error.HTTPError as e:
             raise ImmichError(f"{method} {path}: {e.code} {e.read().decode(errors='replace')[:500]}") from e
-        except urllib.error.URLError as e:
-            raise ImmichError(f"{method} {path}: {e.reason}") from e
+        except OSError as e:  # refused, dropped or timed out
+            raise ImmichError(f"{method} {path}: {e}") from e
 
     def call(self, method: str, path: str, body: Any = None, **params: Any) -> Any:
         if params:
@@ -78,8 +78,8 @@ class Immich:
                 shutil.copyfileobj(res, out, 1 << 20)
         except urllib.error.HTTPError as e:
             raise ImmichError(f"GET /assets/{asset}/original: {e.code}") from e
-        except urllib.error.URLError as e:
-            raise ImmichError(f"GET /assets/{asset}/original: {e.reason}") from e
+        except OSError as e:
+            raise ImmichError(f"GET /assets/{asset}/original: {e}") from e
 
     def videos(self) -> list[dict[str, Any]]:
         """Every video in the timeline. Hidden, archived, locked and trashed videos are left out."""
@@ -91,6 +91,11 @@ class Immich:
             out += res["items"]
             page = res.get("nextPage")
         return [v for v in out if not v["isTrashed"]]
+
+    def named(self, name: str) -> list[str]:
+        """IDs of photos with exactly this file name."""
+        found = self.call("POST", "/search/metadata", {"originalFileName": name, "type": "IMAGE"})["assets"]["items"]
+        return [a["id"] for a in found if a["originalFileName"] == name]
 
     def asset(self, asset: str) -> dict[str, Any] | None:
         try:

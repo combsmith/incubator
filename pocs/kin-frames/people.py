@@ -11,6 +11,7 @@ METHODS = ("position", "color", "sface")
 SFACE_SAME = 0.363  # OpenCV's published cosine threshold for SFace
 COLOR_SAME = 0.80
 TRACK_GAP_S = 1.5
+BLOCK = 200  # tracks compared at once
 TRACK_IOU = 0.3
 
 
@@ -51,16 +52,17 @@ def quality(score: float, size_px: float, sharpness: float, frontal: float) -> f
     )
 
 
-def tracks(seen: list[Seen]) -> list[Person]:
+def tracks(seen: list[Seen], fps: float = 2) -> list[Person]:
     """Join faces that stay in about the same place from one sampled frame to the next."""
     done: list[Person] = []
+    gap = max(TRACK_GAP_S, 1.5 / fps)  # long videos are sampled less often
     for t in sorted({s.t for s in seen}):
         now = [s for s in seen if s.t == t]
         pairs = sorted(
             (
                 (iou(p.seen[-1].box, s.box), i, j)
                 for i, p in enumerate(done)
-                if 0 < t - p.seen[-1].t <= TRACK_GAP_S
+                if 0 < t - p.seen[-1].t <= gap
                 for j, s in enumerate(now)
             ),
             reverse=True,
@@ -88,11 +90,11 @@ def _unit(p: Person, method: str) -> tuple[float, ...]:
     return tuple(x / norm for x in mean) if norm else ()
 
 
-def people(seen: list[Seen], method: str = "sface") -> list[Person]:
+def people(seen: list[Seen], method: str = "sface", fps: float = 2) -> list[Person]:
     """Group faces into people, joining the most alike tracks first."""
     if method not in METHODS:
         raise ValueError(f"method must be one of {METHODS}")
-    found = dict(enumerate(tracks(seen)))
+    found = dict(enumerate(tracks(seen, fps)))
     if method == "position":
         return list(found.values())
     limit = COLOR_SAME if method == "color" else SFACE_SAME
@@ -103,15 +105,33 @@ def people(seen: list[Seen], method: str = "sface") -> list[Person]:
             return -1.0
         return sum(map(mul, unit[i], unit[j]))
 
-    pairs = {(i, j): v for i in found for j in found if i < j and (v := alike(i, j)) >= limit}
-    while pairs:
-        i, j = max(pairs, key=lambda k: pairs[k])
-        found[i].seen = sorted(found[i].seen + found.pop(j).seen, key=lambda s: s.t)
-        unit[i] = _unit(found[i], method)
-        pairs = {k: v for k, v in pairs.items() if not {i, j} & set(k)}
-        for k in found:
-            if k != i and (v := alike(i, k)) >= limit:
-                pairs[min(i, k), max(i, k)] = v
+    def join_closest(ids: list[int]) -> None:
+        """Merge the most alike pair again and again until no pair is alike enough."""
+        near = {i: max(((alike(i, j), j) for j in ids if j != i), default=(-1.0, -1)) for i in ids}
+        while near:
+            i = max(near, key=lambda k: near[k][0])
+            score, j = near[i]
+            if score < limit:
+                return
+            found[i].seen = sorted(found[i].seen + found.pop(j).seen, key=lambda s: s.t)
+            unit[i] = _unit(found[i], method)
+            del near[j]
+            for k in near:
+                if k == i or near[k][1] in (i, j):
+                    near[k] = max(((alike(k, m), m) for m in near if m != k), default=(-1.0, -1))
+                elif (v := alike(k, i)) > near[k][0]:
+                    near[k] = (v, i)
+
+    # Work in blocks so time grows with video length, not with its cube. Then join the people found in each block.
+    ids = list(found)
+    while len(ids) > BLOCK:
+        for n in range(0, len(ids), BLOCK):
+            join_closest(ids[n : n + BLOCK])
+        before, ids = len(ids), [i for i in ids if i in found]
+        if len(ids) > 0.9 * before:  # blocks no longer help; the rest really are different
+            break
+    ids.sort(key=lambda i: -max(s.quality for s in found[i].seen))
+    join_closest(ids[: 4 * BLOCK])
     return list(found.values())
 
 

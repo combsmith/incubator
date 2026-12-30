@@ -27,7 +27,7 @@ faces). In the other 3 it found faces but matched nobody.
 | 1 | 30 | 1 | 3 |
 | 2 | 50 | 2 | 5 |
 | 3 | 68 | 5 | 6 |
-| **2, then a third only for the unmatched** | 61, of which 39 kept | not tested | **6** |
+| **2, then a third only for the unmatched** | 59, of which 39 kept | not tested | **6** |
 
 **Use two passes.** Three similar stills are enough for Immich to start a new person. Uploaded together, they split a
 known person into a duplicate in 2 of 3 runs of one test. Two stills matched the right person in both runs.
@@ -50,7 +50,8 @@ Counted before the confidence filter was added. Position alone isn't usable.
 - **Search shows stills too**, at least through the metadata search API.
 - **Detector confidence predicts what Immich accepts** better than face size or sharpness. Immich accepted about 87% of
   faces YuNet scored 0.85 or higher, and about 15% of those below 0.80.
-- **Hard to recognize:** one child in a helmet was split into more than one unnamed person.
+- **Hard to recognize:** one child in a helmet was usually split into unnamed people and
+  once matched to a named one. Which happens can change from run to run, because it depends on the order Immich works in.
 - **Two accounts:** matching works across accounts in the same Immich v4 cluster group. The second account sees the name
   only after the first shares that person.
 - **Speed:** about 25 times real time on an Apple M6, without a GPU.

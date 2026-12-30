@@ -33,6 +33,9 @@ class Handler(BaseHTTPRequestHandler):
         Handler.got.append((self.path, self.headers["x-api-key"], raw))
         if self.path.endswith("/assets"):
             return self._reply({"id": "new", "status": "created"})
+        if "originalFileName" in json.loads(raw):
+            items = [{"id": "x", "originalFileName": "a.jpg"}, {"id": "y", "originalFileName": "aa.jpg"}]
+            return self._reply({"assets": {"items": items}})
         page = json.loads(raw)["page"]
         item = {"id": f"v{page}", "isTrashed": page == 2}
         self._reply({"assets": {"items": [item], "nextPage": "2" if page == 1 else None}})
@@ -83,3 +86,15 @@ def test_settle(api):
     api.settle(quiet_s=0)
     with pytest.raises(ImmichError, match="did not finish"):
         api.settle(timeout_s=0)
+
+
+def test_named_needs_an_exact_match(api):
+    assert api.named("a.jpg") == ["x"]
+
+
+def test_no_server(tmp_path):
+    down = Immich("http://127.0.0.1:1", "key")
+    with pytest.raises(ImmichError):
+        down.check_version()
+    with pytest.raises(ImmichError):
+        down.download("a", tmp_path / "f")

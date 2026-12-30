@@ -86,11 +86,14 @@ def _put(api: Immich, ledger: Ledger, video: dict[str, Any], times: list[float],
     for t in fresh:
         at = still_time(video, t)
         name = f"kinframes-{vid[:8]}-{t:09.3f}s.jpg"
+        entry["uploading"] = name
+        ledger.save()
         # After an interruption Immich answers "duplicate" with the ID of the still it already has.
         asset, _ = api.upload(
             name, dated(jpegs[t], at, vid), at.isoformat(timespec="milliseconds"), {"video": vid, "seconds": t}
         )
         entry["stills"][str(t)] = asset
+        entry["uploading"] = None
         ledger.save()
     ids = live(entry)
     if not ids:
@@ -100,9 +103,11 @@ def _put(api: Immich, ledger: Ledger, video: dict[str, Any], times: list[float],
         entry["stack"] = api.call("POST", "/stacks", {"assetIds": [vid, *ids]})["id"]
         ledger.save()
     if not ledger.data["tag"]:
-        before = {t["id"] for t in api.call("GET", "/tags")}
+        if "tags_before" not in ledger.data:  # kept across a retry, so a tag made just before a crash is still ours
+            ledger.data["tags_before"] = [t["id"] for t in api.call("GET", "/tags")]
+            ledger.save()
         ledger.data["tag"] = api.call("PUT", "/tags", {"tags": [TAG]})[0]["id"]
-        ledger.data["made_tag"] = ledger.data["tag"] not in before
+        ledger.data["made_tag"] = ledger.data["tag"] not in ledger.data.pop("tags_before")
         ledger.save()
     api.call("PUT", f"/tags/{ledger.data['tag']}/assets", {"ids": ids})
     entry["stacked"] = True
@@ -145,7 +150,7 @@ def add(
             log.append(f"{name}: skipped, already in a stack")
             continue
         seen, jpegs, fps = _scan(api, video, scan)
-        found = people(seen, method)
+        found = people(seen, method, fps)
         times = choose(found, per_person, min_score)
         log.append(f"{name}: {len(seen)} faces, {len(found)} people, {len(times)} stills, {fps:.2f} frames/s")
         if dry:
@@ -189,8 +194,8 @@ def second_pass(api: Immich, ledger: Ledger, scan: Scan, per_person: int, method
         if not entry["stacked"]:
             _put(api, ledger, video, [], {})
         if entry["stills"]:
-            seen, jpegs, _ = _scan(api, video, scan)
-            for person in people(seen, method):
+            seen, jpegs, fps = _scan(api, video, scan)
+            for person in people(seen, method, fps):
                 mine = [(entry["stills"][str(s.t)], s.box) for s in person.seen if str(s.t) in entry["stills"]]
                 if mine and not any(a and _matched(api, a, b) for a, b in mine):  # a dropped still matched nobody
                     times += [t for t in choose([person], per_person + 1, min_score) if str(t) not in entry["stills"]][
@@ -288,6 +293,8 @@ def remove(api: Immich, ledger: Ledger, only: list[str] | None = None) -> int:
                 if ": 400 " not in str(e) and ": 404 " not in str(e):
                     raise
         ids = [a for a in live(entry) if api.asset(a)]
+        if entry.get("uploading"):  # an upload that finished without being recorded
+            ids += [a for a in api.named(entry["uploading"]) if a not in ids]
         if ids:
             if ledger.data["tag"]:  # Immich v4.0.1 answers 500 if a tag is deleted while its photos are being deleted
                 api.call("DELETE", f"/tags/{ledger.data['tag']}/assets", {"ids": ids})
@@ -316,6 +323,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--min-face-px", type=float, default=0)
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args(argv)
+    if args.dry_run and args.command != "add":
+        ap.error("--dry-run only works with add")
     try:
         api = Immich(os.environ["IMMICH_URL"], os.environ["IMMICH_API_KEY"])
     except KeyError as e:
@@ -327,7 +336,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command in ("add", "second-pass"):
             from vision import Scanner
 
-            scanner = Scanner(args.models, min_face_px=args.min_face_px)
+            scanner = Scanner(args.models, min_score=min(0.7, args.min_score), min_face_px=args.min_face_px)
 
             def scan(p: Path) -> tuple[list[Seen], dict[float, bytes], float]:
                 return scanner.scan(p, args.fps, args.max_frames)

@@ -47,12 +47,15 @@ class Fake:
             if a.get("data") == data:
                 return i, False
         i = self._id()
-        self.assets[i] = {**self._new("IMAGE"), "data": data, "taken": taken}
+        self.assets[i] = {**self._new("IMAGE"), "data": data, "taken": taken, "name": name}
         if self.fail_after is not None:
             self.fail_after -= 1
             if self.fail_after == 0:
                 raise KeyboardInterrupt
         return i, True
+
+    def named(self, name):
+        return [i for i, a in self.assets.items() if a.get("name") == name]
 
     def asset(self, i):
         if i not in self.assets:
@@ -173,6 +176,30 @@ def test_resume_after_an_unrecorded_upload(api, ledger):
     again = k.Ledger(ledger.path)
     add(api, again)
     assert len(api.assets) == 2 + len(stills(again)) == 4
+
+
+def test_remove_finds_an_unrecorded_upload(api, ledger):
+    before = api.state()
+    api.fail_after = 1
+    with pytest.raises(KeyboardInterrupt):
+        add(api, ledger)
+    assert k.remove(api, k.Ledger(ledger.path)) == 1
+    assert api.state() == before
+
+
+def test_a_tag_made_just_before_a_crash_is_still_removed(api, ledger, monkeypatch):
+    failing_once(api, monkeypatch, "PUT", "/tags", after=True)
+    with pytest.raises(ImmichError):
+        add(api, ledger)
+    again = k.Ledger(ledger.path)
+    add(api, again)
+    k.remove(api, again)
+    assert api.tag == {}
+
+
+def test_dry_run_is_refused_where_it_would_not_be_dry():
+    with pytest.raises(SystemExit):
+        k.main(["remove", "--dry-run"])
 
 
 def test_second_pass_only_adds_for_unmatched_people(api, ledger):

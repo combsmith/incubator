@@ -26,12 +26,28 @@ def test_position_splits_a_person_who_moves_but_recognition_rejoins_them():
     assert len(people(seen, "sface")) == 1
 
 
+def test_sparse_sampling_still_tracks_a_face_that_stays_put():
+    seen = [face(t * 2.4) for t in range(5)]
+    assert len(people(seen, "position", fps=1 / 2.4)) == 1
+
+
 def test_two_faces_in_one_frame_are_never_merged():
     assert len(people([face(0), face(0, x=600)], "sface")) == 2
 
 
 def test_different_people_stay_apart():
     assert len(people([face(0), face(5, emb=B)], "sface")) == 2
+
+
+def test_long_videos_are_compared_in_blocks():
+    names = [tuple(float(i == n) for i in range(3)) for n in range(3)]
+    seen = [face(t * 5, emb=names[t % 3]) for t in range(500)]
+    assert len(people(seen, "sface")) == 3
+
+
+def test_blocks_stop_when_everyone_is_different():
+    seen = [face(t * 5, emb=tuple(float(i == t) for i in range(210))) for t in range(210)]
+    assert len(people(seen, "sface")) == 210
 
 
 def test_no_embedding_is_not_a_match():
