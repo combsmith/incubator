@@ -1,0 +1,18 @@
+__pycache__/
+*.pyc
+coverage.xml
+.coverage
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+# family media, face models, keys and run records must never be committed
+*.jpg
+*.jpeg
+*.png
+*.mp4
+*.mov
+*.avi
+*.onnx
+*.env
+*ledger*.json
+output/

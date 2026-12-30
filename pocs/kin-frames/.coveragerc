@@ -1,0 +1,4 @@
+# Coverage scope for the KinFrames spike (pytest-cov, run from this directory).
+[run]
+omit =
+    tests/*
