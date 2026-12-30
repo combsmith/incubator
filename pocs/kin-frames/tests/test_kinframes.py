@@ -57,6 +57,9 @@ class Fake:
     def named(self, name):
         return [i for i, a in self.assets.items() if a.get("name") == name]
 
+    def tagged(self, tag):
+        return bool(self.tag[tag])
+
     def asset(self, i):
         if i not in self.assets:
             return None
@@ -204,6 +207,15 @@ def test_remove_finds_an_unrecorded_tag(api, ledger, monkeypatch):
         add(api, ledger)
     k.remove(api, k.Ledger(ledger.path))
     assert api.state() == before
+
+
+def test_remove_keeps_a_tag_made_by_someone_else_after_a_failed_request(api, ledger, monkeypatch):
+    failing_once(api, monkeypatch, "PUT", "/tags", after=False)
+    with pytest.raises(ImmichError):
+        add(api, ledger)
+    api.tag["t"] = {"mine"}  # the user made the tag and used it
+    k.remove(api, k.Ledger(ledger.path))
+    assert api.tag == {"t": {"mine"}}
 
 
 def test_dry_run_is_refused_where_it_would_not_be_dry():

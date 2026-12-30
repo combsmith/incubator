@@ -97,6 +97,11 @@ class Immich:
         found = self.call("POST", "/search/metadata", {"originalFileName": name, "type": "IMAGE"})["assets"]["items"]
         return [a["id"] for a in found if a["originalFileName"] == name]
 
+    def tagged(self, tag: str) -> bool:
+        """Does any photo or video carry this tag?"""
+        found = self.call("POST", "/search/metadata", {"tagIds": [tag], "withDeleted": True, "size": 1})
+        return bool(found["assets"]["items"])
+
     def asset(self, asset: str) -> dict[str, Any] | None:
         try:
             return self.call("GET", f"/assets/{asset}")

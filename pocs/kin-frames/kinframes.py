@@ -307,7 +307,8 @@ def remove(api: Immich, ledger: Ledger, only: list[str] | None = None) -> int:
         ledger.data["tag"] = next(
             (t["id"] for t in api.call("GET", "/tags") if t["value"] == TAG and t["id"] not in before), None
         )
-        ledger.data["made_tag"] = ledger.data["tag"] is not None  # no new tag was found, so none is ours
+        # A new tag is ours only if nothing uses it. One that is in use was made by someone else after the failed request.
+        ledger.data["made_tag"] = ledger.data["tag"] is not None and not api.tagged(ledger.data["tag"])
         ledger.save()
     if ledger.data["tag"] and not ledger.videos:
         if ledger.data["made_tag"]:
