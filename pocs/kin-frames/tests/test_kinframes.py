@@ -206,6 +206,36 @@ def test_remove_accepts_a_ledger_from_before_uploads_were_tracked(api, ledger):
     assert k.remove(api, k.Ledger(ledger.path)) == 2
 
 
+def test_remove_accepts_the_old_upload_states(api, ledger):
+    """The first version stored null after an upload and the bare filename while one was interrupted."""
+    api.fail_after = 1
+    with pytest.raises(KeyboardInterrupt):
+        add(api, ledger)
+    (entry,) = ledger.videos.values()
+    (_, name) = entry["uploading"][0]
+    entry["uploading"] = name
+    ledger.save()
+    assert k.Ledger(ledger.path).videos["vid"]["uploading"][0][1] == name
+    assert k.remove(api, k.Ledger(ledger.path)) == 1
+    ledger = k.Ledger(ledger.path)
+    add(api, ledger)
+    for entry in ledger.videos.values():
+        entry["uploading"] = None
+    ledger.save()
+    assert k.Ledger(ledger.path).videos["vid"]["uploading"] == []
+    assert k.remove(api, k.Ledger(ledger.path)) == 2
+
+
+def test_add_finishes_stacking_of_a_done_video(api, ledger):
+    add(api, ledger)
+    ledger.videos["vid"]["stacked"] = False
+    api.stacks.clear()
+    ledger.save()
+    again = k.Ledger(ledger.path)
+    k.add(api, again, lambda p: (scan(p)[0], scan(p)[1], 2.0), 1, "sface", 0.8, False)
+    assert len(api.stacks) == 1 and again.videos["vid"]["stacked"]
+
+
 def lose_a_reply(api, monkeypatch):
     """The first upload reaches Immich, but its reply is lost."""
     real, left = api.upload, [1]

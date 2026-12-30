@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import struct
 import sys
 import tempfile
@@ -31,6 +32,8 @@ class Ledger:
         self.path = path
         self.data: dict[str, Any] = json.loads(path.read_text()) if path.exists() else {"tag": None, "videos": {}}
         self.data.setdefault("id", uuid.uuid4().hex)  # goes into every still, so two ledgers never share one
+        for entry in self.data["videos"].values():
+            entry["uploading"] = _pending_uploads(entry.get("uploading"))
 
     def save(self) -> None:
         tmp = self.path.with_suffix(".tmp")
@@ -44,6 +47,17 @@ class Ledger:
     @property
     def videos(self) -> dict[str, Any]:
         return self.data["videos"]
+
+
+def _pending_uploads(old: Any) -> list[list[str]]:
+    """Bring the older forms of "uploading" to a list of [time, filename]: absent or null (nothing pending), or one name."""
+    if not old:
+        return []
+    if isinstance(old, str):  # the oldest ledgers kept only the name of the interrupted upload, which ends in its time
+        if m := re.search(r"-(\d+\.\d+)s\.jpg$", old):
+            return [[str(float(m[1])), old]]
+        return []
+    return [list(p) for p in old]
 
 
 def still_time(video: dict[str, Any], seconds: float) -> datetime:
@@ -91,7 +105,7 @@ def _forget_missing_tag(api: Immich, ledger: Ledger) -> None:
 def _recover_uploads(api: Immich, ledger: Ledger, vid: str) -> None:
     """Record uploads that finished although their reply was lost. The rest stay listed, in case they turn up later."""
     entry = ledger.videos[vid]
-    uploading = entry.setdefault("uploading", [])  # ledgers from older versions lack the key
+    uploading = entry["uploading"]
     for t, name in list(uploading):
         if found := api.named(name):
             entry["stills"][t] = found[0]
@@ -177,7 +191,8 @@ def add(
         if only and vid not in only:
             continue
         if entry and entry["done"]:
-            if entry.get("uploading") and not dry:  # one may have turned up since
+            # An upload may have turned up since, or an earlier run may have stopped before stacking and tagging.
+            if (entry["uploading"] or (live(entry) and not entry["stacked"])) and not dry:
                 _put(api, ledger, video, [], {})
             continue
         full = api.asset(vid)  # search results leave the stack out
@@ -241,7 +256,7 @@ def second_pass(api: Immich, ledger: Ledger, scan: Scan, per_person: int, method
             continue
         times: list[float] = []
         jpegs: Mapping[float, bytes] = {}
-        if not entry["stacked"] or entry.get("uploading"):
+        if not entry["stacked"] or entry["uploading"]:
             _put(api, ledger, video, [], {})
         if entry["stills"]:
             try:
