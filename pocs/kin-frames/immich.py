@@ -78,6 +78,8 @@ class Immich:
                 shutil.copyfileobj(res, out, 1 << 20)
         except urllib.error.HTTPError as e:
             raise ImmichError(f"GET /assets/{asset}/original: {e.code}") from e
+        except urllib.error.URLError as e:
+            raise ImmichError(f"GET /assets/{asset}/original: {e.reason}") from e
 
     def videos(self) -> list[dict[str, Any]]:
         """Every video in the timeline. Hidden, archived, locked and trashed videos are left out."""
