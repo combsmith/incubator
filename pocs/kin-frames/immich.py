@@ -12,7 +12,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-TESTED_MAJOR = 4
+TESTED_MAJORS = (3, 4)
 # The jobs a new still goes through before its faces are matched.
 FACE_QUEUES = {"sidecar", "metadataExtraction", "thumbnailGeneration", "faceDetection", "facialRecognition"}
 
@@ -25,6 +25,7 @@ class Immich:
     def __init__(self, url: str, key: str) -> None:
         self.url = url.rstrip("/") + "/api"
         self.key = key
+        self.major = max(TESTED_MAJORS)  # corrected by check_version
 
     def _send(self, method: str, path: str, data: bytes | None, content_type: str) -> bytes:
         req = urllib.request.Request(self.url + path, data=data, method=method, headers={"x-api-key": self.key})
@@ -46,10 +47,12 @@ class Immich:
 
     def check_version(self) -> str:
         v = self.call("GET", "/server/version")
-        if v["major"] != TESTED_MAJOR:
+        if v["major"] not in TESTED_MAJORS:
+            tested = " and ".join(f"v{m}" for m in TESTED_MAJORS)
             raise ImmichError(
-                f"KinFrames is tested on Immich v{TESTED_MAJOR}; this server is v{v['major']}. Nothing was changed."
+                f"KinFrames is tested on Immich {tested}; this server is v{v['major']}. Nothing was changed."
             )
+        self.major = v["major"]
         return f"v{v['major']}.{v['minor']}.{v['patch']}"
 
     def upload(self, name: str, data: bytes, taken: str, metadata: dict[str, Any] | None = None) -> tuple[str, bool]:
@@ -114,6 +117,10 @@ class Immich:
             if ": 400 " in str(e) or ": 404 " in str(e):
                 return None
             raise
+
+    def archive(self, asset: str) -> None:
+        # Immich v4 changed this request from PUT to PATCH.
+        self.call("PUT" if self.major < 4 else "PATCH", "/assets", {"ids": [asset], "visibility": "archive"})
 
     def faces(self, asset: str) -> list[dict[str, Any]]:
         return self.call("GET", "/faces", id=asset)

@@ -68,9 +68,21 @@ def api():
 
 def test_version(api):
     assert api.check_version() == "v4.0.1"
+    Handler.major = 3
+    assert api.check_version() == "v3.0.1"
     Handler.major = 5
     with pytest.raises(ImmichError, match="Nothing was changed"):
         api.check_version()
+
+
+@pytest.mark.parametrize(("major", "method"), [(3, "PUT"), (4, "PATCH")])
+def test_archive_uses_the_request_of_each_version(api, monkeypatch, major, method):
+    Handler.major = major
+    api.check_version()
+    calls = []
+    monkeypatch.setattr(api, "call", lambda *a: calls.append(a))
+    api.archive("a")
+    assert calls == [(method, "/assets", {"ids": ["a"], "visibility": "archive"})]
 
 
 def test_upload_sends_the_file_and_fields(api):

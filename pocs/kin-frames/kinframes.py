@@ -115,6 +115,7 @@ def _put(api: Immich, ledger: Ledger, video: dict[str, Any], times: list[float],
         pending = [str(t), f"kinframes-{mark}-{t:09.3f}s.jpg"]
         if pending not in entry["uploading"]:
             entry["uploading"].append(pending)
+            entry.pop("removed", None)
             ledger.save()
         # After an interruption Immich answers "duplicate" with the ID of the still it already has.
         asset, _ = api.upload(
@@ -173,7 +174,11 @@ def add(
     for video in api.videos():
         vid, name = video["id"], video["originalFileName"]
         entry = ledger.videos.get(vid)
-        if (only and vid not in only) or (entry and entry["done"]):
+        if only and vid not in only:
+            continue
+        if entry and entry["done"]:
+            if entry.get("uploading") and not dry:  # one may have turned up since
+                _put(api, ledger, video, [], {})
             continue
         full = api.asset(vid)  # search results leave the stack out
         if full is None:
@@ -236,7 +241,7 @@ def second_pass(api: Immich, ledger: Ledger, scan: Scan, per_person: int, method
             continue
         times: list[float] = []
         jpegs: Mapping[float, bytes] = {}
-        if not entry["stacked"]:
+        if not entry["stacked"] or entry.get("uploading"):
             _put(api, ledger, video, [], {})
         if entry["stills"]:
             try:
@@ -275,7 +280,7 @@ def tidy(api: Immich, ledger: Ledger) -> list[str]:
                 ledger.save()
                 dropped += 1
             elif all(f["person"] and f["person"]["name"] for f in faces):
-                api.call("PATCH", "/assets", {"ids": [asset], "visibility": "archive"})
+                api.archive(asset)
                 archived += 1
     return [f"dropped {dropped} stills with no usable face, archived {archived} with everyone named"]
 
@@ -349,7 +354,10 @@ def remove(api: Immich, ledger: Ledger, only: list[str] | None = None) -> int:
                 api.call("DELETE", f"/tags/{ledger.data['tag']}/assets", {"ids": ids})
             api.call("DELETE", "/assets", {"ids": ids, "force": True})
             gone += len(ids)
-        del ledger.videos[vid]
+        if entry["uploading"] and not entry.get("removed"):  # it may still turn up, so look once more next time
+            entry.update(stills={}, stack=None, links=[], stacked=False, done=False, second=False, removed=True)
+        else:
+            del ledger.videos[vid]
         ledger.save()
     if not ledger.data["tag"] and "tags_before" in ledger.data:  # a tag that was made without being recorded
         before = ledger.data.pop("tags_before")
@@ -379,20 +387,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--min-score", type=float, default=0.8, help="lowest detector confidence for a still")
     ap.add_argument("--min-face-px", type=float, default=0)
     ap.add_argument("--dry-run", action="store_true")
-    ap.add_argument("--only", type=Path, help="with add: a text file of video IDs, one per line")
+    ap.add_argument("--only", nargs="+", metavar="ID", help="with add: just these videos")
     ap.add_argument("--no-wait", action="store_true", help="don't wait for Immich to finish looking for faces")
     args = ap.parse_args(argv)
     if args.dry_run and args.command != "add":
         ap.error("--dry-run only works with add")
     if args.only and args.command != "add":
         ap.error("--only only works with add")
-    if args.only:
-        args.only = args.only.resolve()
-        if not args.only.is_file():
-            ap.error(f"{args.only} is not a file")
-    only = set(args.only.read_text().split()) if args.only else None
-    if only is not None and not only:
-        ap.error(f"{args.only} lists no videos")
+    only = set(args.only) if args.only else None
     try:
         api = Immich(os.environ["IMMICH_URL"], os.environ["IMMICH_API_KEY"])
     except KeyError as e:
@@ -423,6 +425,8 @@ def main(argv: list[str] | None = None) -> int:
             lines = [f"{ledger.videos[v]['name']}: source video is gone" for v in orphans(api, ledger)]
         else:
             lines = [f"removed {remove(api, ledger)} stills"]
+            if ledger.videos:
+                lines.append("Some uploads never got an answer. Run remove again in a few minutes to finish.")
     except ImmichError as e:
         print(e, file=sys.stderr)
         return 1

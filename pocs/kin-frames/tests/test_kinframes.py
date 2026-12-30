@@ -74,6 +74,9 @@ class Fake:
         stack = next(({"id": s} for s, ids in self.stacks.items() if i in ids), None)
         return {"id": i, **self.assets[i], "stack": stack}
 
+    def archive(self, i):
+        self.assets[i]["visibility"] = "archive"
+
     def faces(self, i):
         return [f for f in self.face.values() if f["asset"] == i]
 
@@ -115,9 +118,6 @@ class Fake:
                 for i in body["ids"]:
                     del self.assets[i]
                     self.face = {f: v for f, v in self.face.items() if v["asset"] != i}
-            case ("PATCH", "assets"):
-                for i in body["ids"]:
-                    self.assets[i]["visibility"] = body["visibility"]
             case _:
                 raise AssertionError(what)
         return None
@@ -206,13 +206,6 @@ def test_remove_accepts_a_ledger_from_before_uploads_were_tracked(api, ledger):
     assert k.remove(api, k.Ledger(ledger.path)) == 2
 
 
-def test_only_must_name_a_file(tmp_path, monkeypatch):
-    monkeypatch.setenv("IMMICH_URL", "http://x")
-    monkeypatch.setenv("IMMICH_API_KEY", "x")
-    with pytest.raises(SystemExit):
-        k.main(["add", "--only", str(tmp_path)])
-
-
 def lose_a_reply(api, monkeypatch):
     """The first upload reaches Immich, but its reply is lost."""
     real, left = api.upload, [1]
@@ -241,7 +234,7 @@ def test_an_unrecorded_upload_is_kept_when_settings_change(api, ledger, monkeypa
     assert api.state() == before
 
 
-def test_a_failed_upload_stays_listed_until_it_turns_up(api, ledger, monkeypatch):
+def one_unanswered_upload(api, ledger, monkeypatch):
     real = api.upload
     monkeypatch.setattr(api, "upload", lambda *_: (_ for _ in ()).throw(ImmichError("down")))
     with pytest.raises(ImmichError):
@@ -249,9 +242,35 @@ def test_a_failed_upload_stays_listed_until_it_turns_up(api, ledger, monkeypatch
     monkeypatch.setattr(api, "upload", real)
     k.add(api, ledger, lambda p: (scan(p)[0][3:], scan(p)[1], 2.0), 1, "sface", 0.8, False)
     ((_, name),) = ledger.videos["vid"]["uploading"]
+    return name
+
+
+@pytest.mark.parametrize("command", [add, lambda a, led: k.second_pass(a, led, scan, 2, "sface", 0.8)])
+def test_a_late_upload_is_stacked_and_tagged(api, ledger, monkeypatch, command):
+    name = one_unanswered_upload(api, ledger, monkeypatch)
     late, _ = api.upload(name, b"late", "")
-    k.remove(api, ledger)
-    assert late not in api.assets
+    for s in stills(ledger):
+        api.see(s, "p", "Ann")
+    command(api, ledger)
+    ((_, ids),) = api.stacks.items()
+    assert late in ids and late in api.tag["t"] and late in stills(ledger)
+
+
+def test_remove_looks_once_more_for_a_late_upload(api, ledger, monkeypatch, cli, capsys):
+    before = api.state()
+    name = one_unanswered_upload(api, ledger, monkeypatch)
+    assert cli("remove") == 0
+    assert "Run remove again" in capsys.readouterr().out
+    api.upload(name, b"late", "")
+    assert cli("remove") == 0
+    assert api.state() == before and k.Ledger(ledger.path).videos == {}
+
+
+def test_remove_gives_up_on_an_upload_that_never_arrived(api, ledger, monkeypatch, cli):
+    one_unanswered_upload(api, ledger, monkeypatch)
+    cli("remove")
+    cli("remove")
+    assert k.Ledger(ledger.path).data["videos"] == {} and api.tag == {}
 
 
 def test_two_ledgers_never_share_a_still(api, ledger, tmp_path, monkeypatch):
@@ -519,16 +538,12 @@ def test_tidy_deletes_nothing_while_immich_is_busy(api, ledger, cli):
     assert api.state() != before
 
 
-def test_add_only_the_listed_videos(api, ledger, cli, monkeypatch, tmp_path):
+def test_add_only_the_listed_videos(api, ledger, cli, monkeypatch):
     monkeypatch.setitem(
         sys.modules, "vision", SimpleNamespace(Scanner=lambda *_, **__: SimpleNamespace(scan=lambda p, *_: scan(p)))
     )
     api.assets["later"] = api._new("VIDEO")
-    ids = tmp_path / "ids.txt"
-    ids.write_text("later\n")
-    assert cli("add", "--only", str(ids)) == 0
+    assert cli("add", "--only", "later") == 0
     assert list(k.Ledger(ledger.path).videos) == ["later"]
-    ids.write_text("")
-    for args in (["add", "--only", str(ids)], ["tidy", "--only", str(ids)]):
-        with pytest.raises(SystemExit):
-            cli(*args)
+    with pytest.raises(SystemExit):
+        cli("tidy", "--only", "later")

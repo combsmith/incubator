@@ -86,11 +86,12 @@ Counted before the confidence filter was added. Position alone isn't usable.
 - HDR phone video is not tone-mapped, so those stills look washed out.
 - The confidence threshold was tuned on the same 12 videos it was measured on. The old home movies are a
   separate check, but both sets come from one family.
-- Large libraries and other Immich versions.
+- Large libraries, and Immich versions other than v4.0.1 and v3.4.3. The v3.4.3 test was smaller: 4 of the old home movies, all steps from
+  `add` to `remove`, with the timeline unchanged and an exact removal.
 
 ## Try it
 
-**Use a test server, not your real library.** You need Python 3.12 or newer, `ffmpeg`, and an Immich v4 API key with these permissions:
+**Use a test server, not your real library.** You need Python 3.12 or newer, `ffmpeg`, and an Immich v3 or v4 API key with these permissions:
 `asset.read`, `asset.download`, `asset.upload`, `asset.update`, `asset.delete`, `stack.create`, `stack.read`, `stack.delete`,
 `tag.create`, `tag.read`, `tag.asset`, `tag.delete`, `face.create`, `face.read`, `face.delete`, `person.read`, `queue.read`.
 `queue.read` lets KinFrames wait until Immich has finished looking for faces, and Immich allows it only for an admin. Without
@@ -105,7 +106,7 @@ the model file; check the terms of its training data before any release.
 pip install -r requirements.txt
 export IMMICH_URL=http://localhost:2283 IMMICH_API_KEY=...
 python3 kinframes.py add --dry-run   # report only
-python3 kinframes.py add             # or: add --only ids.txt, with one video ID per line
+python3 kinframes.py add             # or: add --only ID ID ..., to start with a few videos
 python3 kinframes.py second-pass     # a third still for people Immich didn't match
 python3 kinframes.py link            # put recognized people on the source video
 python3 kinframes.py tidy            # drop unusable stills, archive fully named ones
