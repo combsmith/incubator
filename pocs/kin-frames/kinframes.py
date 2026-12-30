@@ -307,7 +307,7 @@ def remove(api: Immich, ledger: Ledger, only: list[str] | None = None) -> int:
         ledger.data["tag"] = next(
             (t["id"] for t in api.call("GET", "/tags") if t["value"] == TAG and t["id"] not in before), None
         )
-        ledger.data["made_tag"] = True
+        ledger.data["made_tag"] = ledger.data["tag"] is not None  # no new tag was found, so none is ours
         ledger.save()
     if ledger.data["tag"] and not ledger.videos:
         if ledger.data["made_tag"]:
