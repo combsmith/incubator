@@ -53,8 +53,8 @@ The same 41 videos were then added to the owner's own library: Immich v3.4.3, ab
 | Time | About 8 minutes, most of it waiting for Immich |
 
 In a library that already has old photos, the volume problem seen on the test server mostly goes away. Naming one person then
-labels both their photos and their videos. `link` now skips anyone whose birth date in Immich is after the video's date and reports the
-still to check, but it can only do that for people who have a birth date set.
+labels both their photos and their videos. `link` now skips anyone whose birth date in Immich is after the video's date and flags
+the case, but it can only do that for people who have a birth date set.
 
 ### How many stills per person?
 
@@ -103,8 +103,8 @@ Counted before the confidence filter was added. Position alone isn't usable.
 - HDR phone video is not tone-mapped, so those stills look washed out.
 - The confidence threshold was tuned on the same 12 videos it was measured on. The old home movies are a
   separate check, but both sets come from one family.
-- Large libraries, and Immich versions other than v4.0.1 and v3.4.3. The v3.4.3 test was smaller: 4 of the old home movies, all steps from
-  `add` to `remove`, with the timeline unchanged and an exact removal.
+- Immich versions other than v4.0.1 and v3.4.3 (the full spike on v4.0.1 and all 41 old home movies on v3.4.3
+  cover large libraries).
 
 ## Try it
 
