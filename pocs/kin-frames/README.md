@@ -28,8 +28,8 @@ a second. None had a named person in Immich before. The test server also had 1,2
 | Measure | Result |
 |---|---|
 | Videos that gained at least 1 person | 34 of 41 |
-| Videos matched to someone already named | 11 of 41, 3 people. **The owner hasn't confirmed these yet** |
-| Unnamed people found in 2 or more videos | 23. One appears in 23 videos |
+| Videos matched to someone already named | 11 of 41, 3 people. The owner confirmed all 16 matches |
+| Unnamed people found in 2 or more videos | 23. One appears in 23 videos. The owner recognized the 14 most frequent as family |
 | Stills on the timeline | 0 |
 | Stills kept after `tidy` | 631, about 15 per video |
 | Removal | Exact |
