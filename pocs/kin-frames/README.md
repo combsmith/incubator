@@ -103,8 +103,8 @@ Counted before the confidence filter was added. Position alone isn't usable.
 - HDR phone video is not tone-mapped, so those stills look washed out.
 - The confidence threshold was tuned on the same 12 videos it was measured on. The old home movies are a
   separate check, but both sets come from one family.
-- Immich versions other than v4.0.1 and v3.4.3 (the full spike on v4.0.1 and all 41 old home movies on v3.4.3
-  cover large libraries).
+- Immich versions other than v4.0.1 and v3.4.3. Only v3.4.3 was tried on a large library (about 173,000 items);
+  the v4.0.1 server held 12 videos and 1,265 photos.
 
 ## Try it
 
