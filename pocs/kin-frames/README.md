@@ -15,7 +15,7 @@ and duplicate people, both below.
 | Videos with at least 1 person linkable | at least 6 of 12 | 6 of 12 |
 | Matches confirmed correct by a person | at least 95% | **Not measured yet**, waiting for the owner's review |
 | Extra items in Duplicates | at most 1 per video | 0 |
-| State after removal equals the starting state | 100% | 100%, in every full run on the main account |
+| State after removal equals the starting state | 100% | 100% in every full run on the main account, apart from one change made by Immich's nightly job (below) |
 
 Of the 6 videos that gained nobody, Immich's own detector accepted no still in 3 (hands, foliage, partly hidden
 faces). In the other 3 it found faces but matched nobody.
@@ -56,6 +56,8 @@ Counted before the confidence filter was added. Position alone isn't usable.
 - **Speed:** about 25 times real time on an Apple M6, without a GPU.
 - **Immich v4.0.1 bug:** deleting a tag while its photos are being deleted returns a 500, although the tag is deleted.
   KinFrames untags first.
+- **Immich's nightly job matches waiting faces by itself.** During one run it named a face it had already found on a video.
+  KinFrames didn't make that change, so `remove` doesn't undo it.
 - After removal, Immich keeps empty person records until its nightly cleanup. It doesn't show them.
 
 ### Not tested
@@ -63,7 +65,7 @@ Counted before the confidence filter was added. Position alone isn't usable.
 - **Interlaced tape.** None of the 12 videos is interlaced, so deinterlacing has never run on real tape.
 - HDR phone video is not tone-mapped, so those stills look washed out.
 - The confidence threshold was tuned on the same 12 videos it was measured on. Expect somewhat worse results elsewhere.
-- Large libraries, other Immich versions, and Immich's nightly recognition run.
+- Large libraries and other Immich versions.
 
 ## Try it
 

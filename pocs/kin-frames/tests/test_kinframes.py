@@ -140,9 +140,9 @@ def stills(ledger):
 def test_still_keeps_the_videos_time_zone(api):
     at = k.still_time(api.videos()[0], 90.5)
     assert at.isoformat() == "2020-07-01T12:01:30.500000-05:00"
-    raw = k.dated(JPEG, at)
+    raw = k.dated(JPEG, at, "ab-cd")
     assert raw.startswith(b"\xff\xd8\xff\xe1") and raw.endswith(b"rest")
-    assert b"2020:07:01 12:01:30\0" in raw and b"-05:00\0" in raw and b"500\0" in raw
+    assert b"2020:07:01 12:01:30\0" in raw and b"-05:00\0" in raw and b"500\0" in raw and b"abcd\0" in raw
 
 
 def test_dry_run_changes_nothing(api, ledger):
@@ -189,6 +189,58 @@ def test_second_pass_leaves_matched_people_alone(api, ledger):
     api.see(stills(ledger)[0], "p", "Ann")
     assert k.second_pass(api, ledger, scan, 2, "sface", 0.8) == []
     assert len(stills(ledger)) == 2
+
+
+def failing_once(api, monkeypatch, method, path, after=False):
+    """Fail one request, before or after the server acts on it."""
+    real, left = api.call, [1]
+
+    def call(m, p, body=None, **kw):
+        if left[0] and (m, p) == (method, path):
+            left[0] = 0
+            if after:
+                real(m, p, body, **kw)
+            raise ImmichError("503")
+        return real(m, p, body, **kw)
+
+    monkeypatch.setattr(api, "call", call)
+
+
+def test_second_pass_finishes_stacking_after_a_failure(api, ledger, monkeypatch):
+    add(api, ledger)
+    for s in stills(ledger):
+        api.see(s)
+    failing_once(api, monkeypatch, "POST", "/stacks")
+    with pytest.raises(ImmichError):
+        k.second_pass(api, ledger, scan, 2, "sface", 0.8)
+    k.second_pass(api, ledger, scan, 2, "sface", 0.8)
+    ((_, ids),) = api.stacks.items()
+    assert set(stills(ledger)) < set(ids) and api.tag["t"] == set(stills(ledger))
+
+
+def test_second_pass_after_tidy_dropped_everything(api, ledger):
+    add(api, ledger)
+    k.tidy(api, ledger)
+    assert stills(ledger) == []
+    k.second_pass(api, ledger, scan, 2, "sface", 0.8)
+    assert len(stills(ledger)) == 1
+
+
+def test_a_link_made_just_before_a_crash_is_still_removed(api, ledger, monkeypatch):
+    add(api, ledger)
+    api.see(stills(ledger)[0], "p", "Ann")
+    failing_once(api, monkeypatch, "POST", "/faces", after=True)
+    with pytest.raises(ImmichError):
+        k.link(api, ledger)
+    assert len(api.faces("vid")) == 1
+    k.remove(api, k.Ledger(ledger.path))
+    assert api.faces("vid") == []
+
+
+def test_copies_of_one_video_get_separate_stills(api, ledger):
+    api.assets["copy"] = api._new("VIDEO")
+    add(api, ledger)
+    assert not set(stills(ledger)) & set(k.live(ledger.videos["copy"]))
 
 
 def test_link_adds_each_person_once(api, ledger):

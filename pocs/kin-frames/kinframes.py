@@ -47,13 +47,18 @@ def still_time(video: dict[str, Any], seconds: float) -> datetime:
     return (utc + timedelta(seconds=seconds)).astimezone(timezone(local - utc))
 
 
-def dated(jpeg: bytes, at: datetime) -> bytes:
-    """Add the capture time and time zone as EXIF. Immich ignores the zone of an upload's own date fields."""
+def dated(jpeg: bytes, at: datetime, video: str) -> bytes:
+    """Add the capture time, time zone and source video as EXIF.
+
+    Immich ignores the zone of an upload's own date fields. The video ID makes each still unique to its video, so when
+    Immich answers "duplicate", that file is a KinFrames still of this video and never someone else's photo.
+    """
     zone = at.strftime("%z")
     values = [
         (0x9003, at.strftime("%Y:%m:%d %H:%M:%S")),  # DateTimeOriginal
         (0x9011, f"{zone[:3]}:{zone[3:5]}"),  # OffsetTimeOriginal
         (0x9291, f"{at.microsecond // 1000:03d}"),  # SubSecTimeOriginal
+        (0xA420, video.replace("-", "")),  # ImageUniqueID
     ]
     entries, extra = b"", b""
     start = 26 + 2 + 12 * len(values) + 4
@@ -75,19 +80,22 @@ def _put(api: Immich, ledger: Ledger, video: dict[str, Any], times: list[float],
     vid = video["id"]
     entry = ledger.videos[vid]
     fresh = [t for t in times if str(t) not in entry["stills"]]
+    if fresh:
+        entry["stacked"] = False  # stays false until these are stacked and tagged, so a retry finishes the job
+        ledger.save()
     for t in fresh:
         at = still_time(video, t)
         name = f"kinframes-{vid[:8]}-{t:09.3f}s.jpg"
         # After an interruption Immich answers "duplicate" with the ID of the still it already has.
         asset, _ = api.upload(
-            name, dated(jpegs[t], at), at.isoformat(timespec="milliseconds"), {"video": vid, "seconds": t}
+            name, dated(jpegs[t], at, vid), at.isoformat(timespec="milliseconds"), {"video": vid, "seconds": t}
         )
         entry["stills"][str(t)] = asset
         ledger.save()
     ids = live(entry)
     if not ids:
         return
-    if fresh or not entry["stack"]:
+    if not entry["stacked"]:
         # Stacking the cover of an existing stack again merges the two and keeps the video as the cover.
         entry["stack"] = api.call("POST", "/stacks", {"assetIds": [vid, *ids]})["id"]
         ledger.save()
@@ -97,6 +105,8 @@ def _put(api: Immich, ledger: Ledger, video: dict[str, Any], times: list[float],
         ledger.data["made_tag"] = ledger.data["tag"] not in before
         ledger.save()
     api.call("PUT", f"/tags/{ledger.data['tag']}/assets", {"ids": ids})
+    entry["stacked"] = True
+    ledger.save()
 
 
 def live(entry: dict[str, Any]) -> list[str]:
@@ -141,7 +151,8 @@ def add(
         if dry:
             continue
         entry = ledger.videos.setdefault(
-            vid, {"name": name, "stills": {}, "stack": None, "links": [], "done": False, "second": False}
+            vid,
+            {"name": name, "stills": {}, "stack": None, "links": [], "stacked": False, "done": False, "second": False},
         )
         _put(api, ledger, video, times, jpegs)
         entry["done"] = True
@@ -175,11 +186,13 @@ def second_pass(api: Immich, ledger: Ledger, scan: Scan, per_person: int, method
             continue
         times: list[float] = []
         jpegs: dict[float, bytes] = {}
-        if live(entry):
+        if not entry["stacked"]:
+            _put(api, ledger, video, [], {})
+        if entry["stills"]:
             seen, jpegs, _ = _scan(api, video, scan)
             for person in people(seen, method):
-                mine = [(entry["stills"][str(s.t)], s.box) for s in person.seen if entry["stills"].get(str(s.t))]
-                if mine and not any(_matched(api, a, b) for a, b in mine):
+                mine = [(entry["stills"][str(s.t)], s.box) for s in person.seen if str(s.t) in entry["stills"]]
+                if mine and not any(a and _matched(api, a, b) for a, b in mine):  # a dropped still matched nobody
                     times += [t for t in choose([person], per_person + 1, min_score) if str(t) not in entry["stills"]][
                         :1
                     ]
@@ -213,14 +226,26 @@ def tidy(api: Immich, ledger: Ledger) -> list[str]:
     return [f"dropped {dropped} stills with no usable face, archived {archived} with everyone named"]
 
 
+def _record_link(api: Immich, ledger: Ledger, vid: str) -> None:
+    """Record the face made by the last link request, including one from a run that stopped before recording it."""
+    entry = ledger.videos[vid]
+    if entry.get("linking"):
+        person, known = entry["linking"]
+        entry["links"] += [
+            f["id"] for f in api.faces(vid) if f["id"] not in known and f["person"] and f["person"]["id"] == person
+        ]
+        entry["linking"] = None
+        ledger.save()
+
+
 def link(api: Immich, ledger: Ledger) -> list[str]:
     """Put each person Immich recognized in a still on the source video too."""
     log: list[str] = []
     for vid, entry in ledger.videos.items():
         if not live(entry) or api.asset(vid) is None:
             continue
-        before = api.faces(vid)
-        on_video = {f["person"]["id"] for f in before if f["person"]}
+        _record_link(api, ledger, vid)
+        on_video = {f["person"]["id"] for f in api.faces(vid) if f["person"]}
         for still in live(entry):
             for face in api.faces(still):
                 who = face["person"]
@@ -231,11 +256,10 @@ def link(api: Immich, ledger: Ledger) -> list[str]:
                 body = {"assetId": vid, "personId": who["id"], "x": x, "y": y}
                 body |= {"width": max(1, x2 - x), "height": max(1, y2 - y)}
                 body |= {"imageWidth": face["imageWidth"], "imageHeight": face["imageHeight"]}
-                api.call("POST", "/faces", body)
-                known = {f["id"] for f in before}
-                before = api.faces(vid)
-                entry["links"] += [f["id"] for f in before if f["id"] not in known]
+                entry["linking"] = [who["id"], [f["id"] for f in api.faces(vid)]]
                 ledger.save()
+                api.call("POST", "/faces", body)
+                _record_link(api, ledger, vid)
                 on_video.add(who["id"])
                 log.append(f"{entry['name']}: linked {who['name'] or 'an unnamed person'}")
     return log
@@ -250,7 +274,10 @@ def remove(api: Immich, ledger: Ledger, only: list[str] | None = None) -> int:
     gone = 0
     for vid in list(ledger.videos) if only is None else only:
         entry = ledger.videos[vid]
-        current = {f["id"] for f in api.faces(vid)} if api.asset(vid) else set()
+        current: set[str] = set()
+        if api.asset(vid):
+            _record_link(api, ledger, vid)
+            current = {f["id"] for f in api.faces(vid)}
         for face in entry["links"]:
             if face in current:
                 api.call("DELETE", f"/faces/{face}", {"force": True})

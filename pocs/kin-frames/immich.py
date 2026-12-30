@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import time
 import urllib.error
 import urllib.parse
@@ -70,7 +71,13 @@ class Immich:
         return res["id"], res["status"] == "created"
 
     def download(self, asset: str, to: Path) -> None:
-        to.write_bytes(self._send("GET", f"/assets/{asset}/original", None, ""))
+        """Stream to disk, because home videos can be larger than memory."""
+        req = urllib.request.Request(f"{self.url}/assets/{asset}/original", headers={"x-api-key": self.key})
+        try:
+            with urllib.request.urlopen(req, timeout=120) as res, to.open("wb") as out:
+                shutil.copyfileobj(res, out, 1 << 20)
+        except urllib.error.HTTPError as e:
+            raise ImmichError(f"GET /assets/{asset}/original: {e.code}") from e
 
     def videos(self) -> list[dict[str, Any]]:
         """Every video in the timeline. Hidden, archived, locked and trashed videos are left out."""
