@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import subprocess
-from collections.abc import Iterator
+import tempfile
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -51,6 +52,29 @@ def _torso(img: Any, box: tuple[float, float, float, float]) -> tuple[float, ...
     return tuple(float(v) for v in cv2.normalize(hist, None).flatten())
 
 
+class FrameSpool(Mapping[float, bytes]):
+    """Candidate JPEGs held on disk, so memory does not grow with the number of frames kept."""
+
+    def __init__(self) -> None:
+        self._dir = tempfile.TemporaryDirectory(prefix="kinframes-")
+        self._paths: dict[float, Path] = {}
+
+    def add(self, t: float, jpeg: bytes) -> None:
+        if t not in self._paths:
+            path = Path(self._dir.name) / f"{len(self._paths)}.jpg"
+            path.write_bytes(jpeg)
+            self._paths[t] = path
+
+    def __getitem__(self, t: float) -> bytes:
+        return self._paths[t].read_bytes()
+
+    def __iter__(self) -> Iterator[float]:
+        return iter(self._paths)
+
+    def __len__(self) -> int:
+        return len(self._paths)
+
+
 class Scanner:
     def __init__(self, models: Path, min_score: float = 0.7, min_face_px: float = 0) -> None:
         try:
@@ -62,11 +86,13 @@ class Scanner:
         self.recognizer = cv2.FaceRecognizerSF.create(rec_path, "")
         self.min_face_px = min_face_px
 
-    def scan(self, video: Path, fps: float = 2, max_frames: int = 3000) -> tuple[list[Seen], dict[float, bytes], float]:
+    def scan(
+        self, video: Path, fps: float = 2, max_frames: int = 3000
+    ) -> tuple[list[Seen], Mapping[float, bytes], float]:
         """Faces, the JPEG of each frame that has one, and the sampling rate used."""
         fps = min(fps, max_frames / max(duration(video), 0.1))  # long videos are sampled less often, never cut short
         seen: list[Seen] = []
-        kept: dict[float, bytes] = {}
+        kept = FrameSpool()
         for n, jpeg in enumerate(frames(video, fps)):
             img = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
             if img is None or img.size == 0:
@@ -82,7 +108,7 @@ class Scanner:
                 emb = tuple(float(v) for v in self.recognizer.feature(aligned).flatten())
                 score = float(face[14])
                 seen.append(Seen(t, box, quality(score, size, sharp, _frontal(face)), score, _torso(img, box), emb))
-                kept[t] = jpeg
+                kept.add(t, jpeg)
         return seen, kept, fps
 
     def _detect(self, img: Any) -> Any:

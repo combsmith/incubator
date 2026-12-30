@@ -8,7 +8,7 @@ import os
 import struct
 import sys
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -17,7 +17,7 @@ from immich import Immich, ImmichError
 from people import METHODS, Box, Seen, choose, people
 
 TAG = "KinFrames"
-Scan = Callable[[Path], tuple[list[Seen], dict[float, bytes], float]]
+Scan = Callable[[Path], tuple[list[Seen], Mapping[float, bytes], float]]
 
 
 class Ledger:
@@ -75,7 +75,7 @@ def dated(jpeg: bytes, at: datetime, video: str) -> bytes:
     return b"\xff\xd8\xff\xe1" + struct.pack(">H", len(body) + 2) + body + jpeg[2:]
 
 
-def _put(api: Immich, ledger: Ledger, video: dict[str, Any], times: list[float], jpegs: dict[float, bytes]) -> None:
+def _put(api: Immich, ledger: Ledger, video: dict[str, Any], times: list[float], jpegs: Mapping[float, bytes]) -> None:
     """Upload stills, stack them under the video and tag them. Safe to repeat."""
     vid = video["id"]
     entry = ledger.videos[vid]
@@ -119,7 +119,7 @@ def live(entry: dict[str, Any]) -> list[str]:
     return [a for a in entry["stills"].values() if a]
 
 
-def _scan(api: Immich, video: dict[str, Any], scan: Scan) -> tuple[list[Seen], dict[float, bytes], float]:
+def _scan(api: Immich, video: dict[str, Any], scan: Scan) -> tuple[list[Seen], Mapping[float, bytes], float]:
     with tempfile.TemporaryDirectory() as tmp:
         local = Path(tmp) / ("video" + Path(video["originalFileName"]).suffix)
         api.download(video["id"], local)
@@ -190,7 +190,7 @@ def second_pass(api: Immich, ledger: Ledger, scan: Scan, per_person: int, method
         if not entry or not entry["done"] or entry["second"]:
             continue
         times: list[float] = []
-        jpegs: dict[float, bytes] = {}
+        jpegs: Mapping[float, bytes] = {}
         if not entry["stacked"]:
             _put(api, ledger, video, [], {})
         if entry["stills"]:
@@ -345,7 +345,7 @@ def main(argv: list[str] | None = None) -> int:
 
             scanner = Scanner(args.models, min_score=min(0.7, args.min_score), min_face_px=args.min_face_px)
 
-            def scan(p: Path) -> tuple[list[Seen], dict[float, bytes], float]:
+            def scan(p: Path) -> tuple[list[Seen], Mapping[float, bytes], float]:
                 return scanner.scan(p, args.fps, args.max_frames)
 
             if args.command == "add":
