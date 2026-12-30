@@ -131,10 +131,13 @@ class Immich:
         idle_since: float | None = None
         while time.monotonic() < end:
             stats = [q["statistics"] for q in self.call("GET", "/queues") if q["name"] in FACE_QUEUES]
-            busy = sum(s["active"] + s["waiting"] + s["delayed"] for s in stats)
+            # v4 counts paused jobs as waiting; v3 counts them only as paused.
+            busy = sum(s["active"] + s["waiting"] + s["delayed"] + s["paused"] for s in stats)
             now = time.monotonic()
             idle_since = None if busy else (idle_since or now)
             if idle_since and now - idle_since >= quiet_s:
                 return
             time.sleep(1)
-        raise ImmichError("Immich is still looking for faces. Nothing was changed; try again later.")
+        raise ImmichError(
+            "Immich is still looking for faces, or its jobs are paused. Nothing was changed; try again later."
+        )

@@ -39,6 +39,23 @@ No settings were changed for this test. An earlier run, before tracks were split
 little between runs. **The cost is volume:** about 60 new unnamed people joined the People page, many of them seen
 in only one video.
 
+### First use on a real library
+
+The same 41 videos were then added to the owner's own library: Immich v3.4.3, about 173,000 photos and videos.
+
+| Measure | Result |
+|---|---|
+| Videos that gained at least 1 person | 34 of 41 |
+| Matches to someone already named | 25 across 15 videos. **2 were wrong:** toddlers in the film matched to a boy born decades later. The owner has not reviewed the other 23 yet |
+| Unnamed people found | 88, but the library gained only 3 new people. Nearly all the others were already there, unnamed, from old photos |
+| Timeline and Duplicates | Unchanged |
+| Stills kept | 630 |
+| Time | About 8 minutes, most of it waiting for Immich |
+
+In a library that already has old photos, the volume problem seen on the test server mostly goes away. Naming one person then
+labels both their photos and their videos. `link` now skips anyone whose birth date in Immich is after the video's date and reports the
+still to check, but it can only do that for people who have a birth date set.
+
 ### How many stills per person?
 
 | Stills per person | Stills uploaded | Videos with a person, empty library | Videos with a person, library with named people |

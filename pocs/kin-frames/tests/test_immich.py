@@ -9,7 +9,7 @@ from immich import Immich, ImmichError
 
 class Handler(BaseHTTPRequestHandler):
     major = 4
-    busy = False
+    busy: str = ""
     got: list = []
 
     def _reply(self, body, code=200):
@@ -25,8 +25,8 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(b"part")
             return None
         path = self.path.removeprefix("/api")
-        idle = {"active": 0, "waiting": 0, "delayed": 0}
-        busy = {"active": 1, "waiting": 0, "delayed": 0}
+        idle = {"active": 0, "waiting": 0, "delayed": 0, "paused": 0}
+        busy = {**idle, Handler.busy or "active": 1}
         known = {
             "/server/version": {"major": Handler.major, "minor": 0, "patch": 1},
             "/faces?id=a": [{"id": "f"}],
@@ -60,7 +60,7 @@ def api():
     server = HTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     Handler.major = 4
-    Handler.busy = False
+    Handler.busy = ""
     Handler.got = []
     yield Immich(f"http://127.0.0.1:{server.server_port}/", "key")
     server.shutdown()
@@ -113,9 +113,10 @@ def test_a_cut_off_download_is_an_error(api, tmp_path):
 
 def test_settle_waits_for_face_work_only(api):
     api.settle(quiet_s=0)
-    Handler.busy = True
-    with pytest.raises(ImmichError, match="still looking for faces"):
-        api.settle(quiet_s=0, timeout_s=0.1)
+    for state in ("active", "waiting", "delayed", "paused"):
+        Handler.busy = state
+        with pytest.raises(ImmichError, match="still looking for faces"):
+            api.settle(quiet_s=0, timeout_s=0.1)
 
 
 def test_named_needs_an_exact_match(api):

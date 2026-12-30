@@ -307,14 +307,19 @@ def link(api: Immich, ledger: Ledger) -> list[str]:
     """Put each person Immich recognized in a still on the source video too."""
     log: list[str] = []
     for vid, entry in ledger.videos.items():
-        if not live(entry) or api.asset(vid) is None:
+        if not live(entry) or (source := api.asset(vid)) is None:
             continue
         _record_link(api, ledger, vid)
+        filmed = source["localDateTime"][:10]
         on_video = {f["person"]["id"] for f in api.faces(vid) if f["person"]}
         for still in live(entry):
             for face in api.faces(still):
                 who = face["person"]
                 if not who or who["id"] in on_video:
+                    continue
+                if (who.get("birthDate") or "") > filmed:
+                    log.append(f"{entry['name']}: not linked to {who['name']}, who was born later. Check the still.")
+                    on_video.add(who["id"])
                     continue
                 x, y = max(0, face["boundingBoxX1"]), max(0, face["boundingBoxY1"])
                 x2, y2 = min(face["imageWidth"], face["boundingBoxX2"]), min(face["imageHeight"], face["boundingBoxY2"])
@@ -406,7 +411,11 @@ def main(argv: list[str] | None = None) -> int:
     except KeyError as e:
         print(f"Set {e.args[0]} first.", file=sys.stderr)
         return 2
-    ledger = Ledger(args.ledger)
+    try:
+        ledger = Ledger(args.ledger)
+    except ValueError as e:
+        print(e, file=sys.stderr)
+        return 2
     try:
         api.check_version()
         if args.command in ("second-pass", "link", "tidy") and not args.no_wait:
