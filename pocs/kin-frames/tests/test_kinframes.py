@@ -198,6 +198,21 @@ def test_remove_finds_an_unrecorded_upload(api, ledger):
     assert api.state() == before
 
 
+def test_remove_accepts_a_ledger_from_before_uploads_were_tracked(api, ledger):
+    add(api, ledger)
+    for entry in ledger.videos.values():
+        del entry["uploading"]
+    ledger.save()
+    assert k.remove(api, k.Ledger(ledger.path)) == 2
+
+
+def test_only_must_name_a_file(tmp_path, monkeypatch):
+    monkeypatch.setenv("IMMICH_URL", "http://x")
+    monkeypatch.setenv("IMMICH_API_KEY", "x")
+    with pytest.raises(SystemExit):
+        k.main(["add", "--only", str(tmp_path)])
+
+
 def lose_a_reply(api, monkeypatch):
     """The first upload reaches Immich, but its reply is lost."""
     real, left = api.upload, [1]

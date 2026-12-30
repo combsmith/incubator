@@ -91,11 +91,12 @@ def _forget_missing_tag(api: Immich, ledger: Ledger) -> None:
 def _recover_uploads(api: Immich, ledger: Ledger, vid: str) -> None:
     """Record uploads that finished although their reply was lost. The rest stay listed, in case they turn up later."""
     entry = ledger.videos[vid]
-    for t, name in list(entry["uploading"]):
+    uploading = entry.setdefault("uploading", [])  # ledgers from older versions lack the key
+    for t, name in list(uploading):
         if found := api.named(name):
             entry["stills"][t] = found[0]
             entry["stacked"] = False
-            entry["uploading"].remove([t, name])
+            uploading.remove([t, name])
             ledger.save()
 
 
@@ -385,6 +386,10 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("--dry-run only works with add")
     if args.only and args.command != "add":
         ap.error("--only only works with add")
+    if args.only:
+        args.only = args.only.resolve()
+        if not args.only.is_file():
+            ap.error(f"{args.only} is not a file")
     only = set(args.only.read_text().split()) if args.only else None
     if only is not None and not only:
         ap.error(f"{args.only} lists no videos")
