@@ -86,11 +86,14 @@ def _put(api: Immich, ledger: Ledger, video: dict[str, Any], times: list[float],
     for t in fresh:
         at = still_time(video, t)
         name = f"kinframes-{vid[:8]}-{t:09.3f}s.jpg"
+        entry.setdefault("pending", {})[str(t)] = name  # lets `remove` find the still if the reply is lost
+        ledger.save()
         # After an interruption Immich answers "duplicate" with the ID of the still it already has.
         asset, _ = api.upload(
             name, dated(jpegs[t], at, vid), at.isoformat(timespec="milliseconds"), {"video": vid, "seconds": t}
         )
         entry["stills"][str(t)] = asset
+        entry["pending"].pop(str(t), None)
         ledger.save()
     ids = live(entry)
     if not ids:
@@ -100,9 +103,13 @@ def _put(api: Immich, ledger: Ledger, video: dict[str, Any], times: list[float],
         entry["stack"] = api.call("POST", "/stacks", {"assetIds": [vid, *ids]})["id"]
         ledger.save()
     if not ledger.data["tag"]:
-        before = {t["id"] for t in api.call("GET", "/tags")}
+        if "tag_before" not in ledger.data:  # kept across a lost reply, so a retry still knows what existed before
+            ledger.data["tag_before"] = [t["id"] for t in api.call("GET", "/tags")]
+            ledger.save()
+        before = set(ledger.data["tag_before"])
         ledger.data["tag"] = api.call("PUT", "/tags", {"tags": [TAG]})[0]["id"]
         ledger.data["made_tag"] = ledger.data["tag"] not in before
+        ledger.data.pop("tag_before")
         ledger.save()
     api.call("PUT", f"/tags/{ledger.data['tag']}/assets", {"ids": ids})
     entry["stacked"] = True
@@ -274,6 +281,12 @@ def remove(api: Immich, ledger: Ledger, only: list[str] | None = None) -> int:
     gone = 0
     for vid in list(ledger.videos) if only is None else only:
         entry = ledger.videos[vid]
+        for t, name in list(entry.get("pending", {}).items()):  # uploads whose reply never arrived
+            if str(t) not in entry["stills"] or not entry["stills"][t]:
+                found = api.find(name)
+                if found:
+                    entry["stills"][t] = found[0]
+        entry["pending"] = {}
         current: set[str] = set()
         if api.asset(vid):
             _record_link(api, ledger, vid)
@@ -316,6 +329,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--min-face-px", type=float, default=0)
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args(argv)
+    if args.dry_run and args.command != "add":
+        ap.error("--dry-run is only supported by the add command")
     try:
         api = Immich(os.environ["IMMICH_URL"], os.environ["IMMICH_API_KEY"])
     except KeyError as e:
@@ -327,7 +342,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command in ("add", "second-pass"):
             from vision import Scanner
 
-            scanner = Scanner(args.models, min_face_px=args.min_face_px)
+            scanner = Scanner(args.models, min_score=min(0.7, args.min_score), min_face_px=args.min_face_px)
 
             def scan(p: Path) -> tuple[list[Seen], dict[float, bytes], float]:
                 return scanner.scan(p, args.fps, args.max_frames)

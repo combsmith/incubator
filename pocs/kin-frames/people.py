@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import heapq
 import math
 from dataclasses import dataclass, field
 from operator import mul
@@ -103,15 +104,21 @@ def people(seen: list[Seen], method: str = "sface") -> list[Person]:
             return -1.0
         return sum(map(mul, unit[i], unit[j]))
 
-    pairs = {(i, j): v for i in found for j in found if i < j and (v := alike(i, j)) >= limit}
-    while pairs:
-        i, j = max(pairs, key=lambda k: pairs[k])
+    version = dict.fromkeys(found, 0)
+    heap = [(-v, i, j, 0, 0) for i in found for j in found if i < j and (v := alike(i, j)) >= limit]
+    heapq.heapify(heap)
+    while heap:
+        _, i, j, vi, vj = heapq.heappop(heap)
+        if i not in found or j not in found or version[i] != vi or version[j] != vj:
+            continue  # one side has merged since this pair was scored
         found[i].seen = sorted(found[i].seen + found.pop(j).seen, key=lambda s: s.t)
+        del version[j]
+        version[i] += 1
         unit[i] = _unit(found[i], method)
-        pairs = {k: v for k, v in pairs.items() if not {i, j} & set(k)}
         for k in found:
             if k != i and (v := alike(i, k)) >= limit:
-                pairs[min(i, k), max(i, k)] = v
+                lo, hi = min(i, k), max(i, k)
+                heapq.heappush(heap, (-v, lo, hi, version[lo], version[hi]))
     return list(found.values())
 
 

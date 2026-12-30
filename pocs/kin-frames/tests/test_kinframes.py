@@ -47,12 +47,15 @@ class Fake:
             if a.get("data") == data:
                 return i, False
         i = self._id()
-        self.assets[i] = {**self._new("IMAGE"), "data": data, "taken": taken}
+        self.assets[i] = {**self._new("IMAGE"), "data": data, "taken": taken, "originalFileName": name}
         if self.fail_after is not None:
             self.fail_after -= 1
             if self.fail_after == 0:
                 raise KeyboardInterrupt
         return i, True
+
+    def find(self, name):
+        return [i for i, a in self.assets.items() if a.get("originalFileName") == name]
 
     def asset(self, i):
         if i not in self.assets:
@@ -323,3 +326,47 @@ def test_main(command, api, monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(k, "Immich", lambda *_: api)
     assert k.main([command, "--ledger", str(tmp_path / "l.json")]) == 0
     assert capsys.readouterr().out
+
+
+class LostReply(Fake):
+    """Immich accepts the upload, but the reply never reaches KinFrames."""
+
+    def upload(self, *args, **kwargs):
+        super().upload(*args, **kwargs)
+        raise ImmichError("POST /assets: timed out")
+
+
+def test_remove_recovers_an_upload_whose_reply_was_lost(ledger):
+    api = LostReply()
+    with pytest.raises(ImmichError):
+        add(api, ledger)
+    assert len(api.assets) == 3
+    assert k.remove(api, ledger) == 1
+    assert set(api.assets) == {"mine", "vid"}
+
+
+def test_tag_made_by_kinframes_is_still_removed_after_a_lost_reply(api, ledger):
+    real = api.call
+    lost = []
+
+    def call(method, path, body=None, **kw):
+        out = real(method, path, body, **kw)
+        if (method, path) == ("PUT", "/tags") and not lost:
+            lost.append(1)
+            raise ImmichError("PUT /tags: timed out")
+        return out
+
+    api.call = call
+    with pytest.raises(ImmichError):
+        add(api, ledger)
+    add(api, ledger)
+    k.remove(api, ledger)
+    assert api.tag == {}
+
+
+def test_dry_run_is_rejected_for_commands_that_do_not_support_it(monkeypatch, tmp_path):
+    monkeypatch.setenv("IMMICH_URL", "http://x")
+    monkeypatch.setenv("IMMICH_API_KEY", "key")
+    with pytest.raises(SystemExit) as e:
+        k.main(["remove", "--dry-run", "--ledger", str(tmp_path / "l.json")])
+    assert e.value.code == 2

@@ -83,3 +83,21 @@ def test_settle(api):
     api.settle(quiet_s=0)
     with pytest.raises(ImmichError, match="did not finish"):
         api.settle(timeout_s=0)
+
+
+def test_timeout_while_reading_a_response_becomes_immich_error(monkeypatch):
+    import urllib.request
+
+    class Slow:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def read(self, *_):
+            raise TimeoutError
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: Slow())
+    with pytest.raises(ImmichError, match="timed out"):
+        Immich("http://x", "k").call("GET", "/server/version")

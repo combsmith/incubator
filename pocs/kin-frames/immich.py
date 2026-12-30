@@ -35,6 +35,8 @@ class Immich:
             raise ImmichError(f"{method} {path}: {e.code} {e.read().decode(errors='replace')[:500]}") from e
         except urllib.error.URLError as e:
             raise ImmichError(f"{method} {path}: {e.reason}") from e
+        except TimeoutError as e:  # a stalled read of the response body is not wrapped in URLError
+            raise ImmichError(f"{method} {path}: timed out") from e
 
     def call(self, method: str, path: str, body: Any = None, **params: Any) -> Any:
         if params:
@@ -80,6 +82,8 @@ class Immich:
             raise ImmichError(f"GET /assets/{asset}/original: {e.code}") from e
         except urllib.error.URLError as e:
             raise ImmichError(f"GET /assets/{asset}/original: {e.reason}") from e
+        except TimeoutError as e:
+            raise ImmichError(f"GET /assets/{asset}/original: timed out") from e
 
     def videos(self) -> list[dict[str, Any]]:
         """Every video in the timeline. Hidden, archived, locked and trashed videos are left out."""
@@ -99,6 +103,15 @@ class Immich:
             if ": 400 " in str(e) or ": 404 " in str(e):
                 return None
             raise
+
+    def find(self, name: str) -> list[str]:
+        """IDs of the assets with exactly this original file name, trashed ones included."""
+        body = {"originalFileName": name, "withDeleted": True}
+        return [
+            a["id"]
+            for a in self.call("POST", "/search/metadata", body)["assets"]["items"]
+            if a["originalFileName"] == name
+        ]
 
     def faces(self, asset: str) -> list[dict[str, Any]]:
         return self.call("GET", "/faces", id=asset)
