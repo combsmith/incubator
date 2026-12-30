@@ -13,12 +13,30 @@ and duplicate people, both below.
 |---|---|---|
 | Stills visible in the main timeline | 0 | 0 |
 | Videos with at least 1 person linkable | at least 6 of 12 | 6 of 12 |
-| Matches confirmed correct by a person | at least 95% | **Not measured yet**, waiting for the owner's review |
+| Matches confirmed correct by a person | at least 95% | 100%: the owner confirmed all 6 named matches, across 5 videos. Unnamed people were not reviewed |
 | Extra items in Duplicates | at most 1 per video | 0 |
 | State after removal equals the starting state | 100% | 100% in every full run on the main account, apart from one change made by Immich's nightly job (below) |
 
 Of the 6 videos that gained nobody, Immich's own detector accepted no still in 3 (hands, foliage, partly hidden
 faces). In the other 3 it found faces but matched nobody.
+
+### Old home movies
+
+A second test used 41 videos the owner dates to about 1980, 3.5 hours in all. 40 are scanned film reels, 640 × 480 at 17 frames
+a second. None had a named person in Immich before. The test server also had 1,200 photos from before 1995 with named people.
+
+| Measure | Result |
+|---|---|
+| Videos that gained at least 1 person | 33 of 41 |
+| Videos matched to someone already named | 12 of 41, 3 people. **The owner hasn't confirmed these yet** |
+| Unnamed people found in 2 or more videos | 15. One appears in 23 |
+| Stills on the timeline | 0 |
+| Stills kept after `tidy` | 630, about 15 per video |
+| Removal | Exact |
+| Time to scan | about 6 minutes, on the CPU |
+
+No settings were changed for this test. **The cost is volume:** about 50 new unnamed people joined the People page, many of them seen
+in only one video.
 
 ### How many stills per person?
 
@@ -63,9 +81,10 @@ Counted before the confidence filter was added. Position alone isn't usable.
 
 ### Not tested
 
-- **Interlaced tape.** None of the 12 videos is interlaced, so deinterlacing has never run on real tape.
+- **Interlaced tape.** None of the 53 videos is interlaced, so deinterlacing has never run on real tape. The old home movies are film scans.
 - HDR phone video is not tone-mapped, so those stills look washed out.
-- The confidence threshold was tuned on the same 12 videos it was measured on. Expect somewhat worse results elsewhere.
+- The confidence threshold was tuned on the same 12 videos it was measured on. The old home movies are a
+  separate check, but both sets come from one family.
 - Large libraries and other Immich versions.
 
 ## Try it
