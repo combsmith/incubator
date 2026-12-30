@@ -198,32 +198,11 @@ def test_remove_finds_an_unrecorded_upload(api, ledger):
     assert api.state() == before
 
 
-def test_remove_accepts_a_ledger_from_before_uploads_were_tracked(api, ledger):
-    add(api, ledger)
-    for entry in ledger.videos.values():
-        del entry["uploading"]
-    ledger.save()
-    assert k.remove(api, k.Ledger(ledger.path)) == 2
-
-
-def test_remove_accepts_the_old_upload_states(api, ledger):
-    """The first version stored null after an upload and the bare filename while one was interrupted."""
-    api.fail_after = 1
-    with pytest.raises(KeyboardInterrupt):
-        add(api, ledger)
-    (entry,) = ledger.videos.values()
-    (_, name) = entry["uploading"][0]
-    entry["uploading"] = name
-    ledger.save()
-    assert k.Ledger(ledger.path).videos["vid"]["uploading"][0][1] == name
-    assert k.remove(api, k.Ledger(ledger.path)) == 1
-    ledger = k.Ledger(ledger.path)
-    add(api, ledger)
-    for entry in ledger.videos.values():
-        entry["uploading"] = None
-    ledger.save()
-    assert k.Ledger(ledger.path).videos["vid"]["uploading"] == []
-    assert k.remove(api, k.Ledger(ledger.path)) == 2
+def test_a_ledger_from_the_first_version_is_refused(tmp_path):
+    old = tmp_path / "old.json"
+    old.write_text('{"tag": null, "videos": {}}')
+    with pytest.raises(ValueError, match="first KinFrames version"):
+        k.Ledger(old)
 
 
 def test_add_finishes_stacking_of_a_done_video(api, ledger):

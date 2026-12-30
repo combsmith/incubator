@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import struct
 import sys
 import tempfile
@@ -30,10 +29,13 @@ class Ledger:
         if path.suffix != ".json":
             raise ValueError(f"ledger path must be a .json file: {path.name}")
         self.path = path
-        self.data: dict[str, Any] = json.loads(path.read_text()) if path.exists() else {"tag": None, "videos": {}}
-        self.data.setdefault("id", uuid.uuid4().hex)  # goes into every still, so two ledgers never share one
-        for entry in self.data["videos"].values():
-            entry["uploading"] = _pending_uploads(entry.get("uploading"))
+        # The ID goes into every still, so two ledgers never share one.
+        new: dict[str, Any] = {"id": uuid.uuid4().hex, "tag": None, "videos": {}}
+        self.data: dict[str, Any] = json.loads(path.read_text()) if path.exists() else new
+        if "id" not in self.data:
+            raise ValueError(
+                f"{path.name} was made by the first KinFrames version. Use that version to remove its stills."
+            )
 
     def save(self) -> None:
         tmp = self.path.with_suffix(".tmp")
@@ -47,17 +49,6 @@ class Ledger:
     @property
     def videos(self) -> dict[str, Any]:
         return self.data["videos"]
-
-
-def _pending_uploads(old: Any) -> list[list[str]]:
-    """Bring the older forms of "uploading" to a list of [time, filename]: absent or null (nothing pending), or one name."""
-    if not old:
-        return []
-    if isinstance(old, str):  # the oldest ledgers kept only the name of the interrupted upload, which ends in its time
-        if m := re.search(r"-(\d+\.\d+)s\.jpg$", old):
-            return [[str(float(m[1])), old]]
-        return []
-    return [list(p) for p in old]
 
 
 def still_time(video: dict[str, Any], seconds: float) -> datetime:
