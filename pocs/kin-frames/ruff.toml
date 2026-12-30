@@ -1,0 +1,7 @@
+# Ruff config for the KinFrames spike (scoped to pocs/kin-frames).
+target-version = "py311"
+line-length = 120
+
+[lint]
+select = ["E", "F", "W", "I", "UP"]
+ignore = ["E501"]

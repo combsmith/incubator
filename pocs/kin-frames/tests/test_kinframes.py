@@ -1,0 +1,273 @@
+import json
+
+import pytest
+
+import kinframes as k
+from immich import ImmichError
+from people import Seen
+
+JPEG = b"\xff\xd8rest"
+
+
+class Fake:
+    """An in-memory Immich with just the behavior KinFrames relies on."""
+
+    def __init__(self):
+        self.assets = {"mine": self._new("IMAGE"), "vid": self._new("VIDEO")}
+        self.face = {}
+        self.stacks = {}
+        self.tag = {}
+        self.fail_after = None
+        self.n = 0
+
+    def _new(self, kind):
+        when = {"fileCreatedAt": "2020-07-01T17:00:00.000Z", "localDateTime": "2020-07-01T12:00:00.000Z"}
+        return {
+            "type": kind,
+            "visibility": "timeline",
+            "isTrashed": False,
+            "width": 1000,
+            "height": 1000,
+            "tags": [],
+            **when,
+        }
+
+    def _id(self):
+        self.n += 1
+        return f"id{self.n}"
+
+    def videos(self):
+        return [{"id": i, "originalFileName": f"{i}.mov", **a} for i, a in self.assets.items() if a["type"] == "VIDEO"]
+
+    def download(self, asset, to):
+        to.write_bytes(b"video")
+
+    def upload(self, name, data, taken, metadata=None):
+        for i, a in self.assets.items():
+            if a.get("data") == data:
+                return i, False
+        i = self._id()
+        self.assets[i] = {**self._new("IMAGE"), "data": data, "taken": taken}
+        if self.fail_after is not None:
+            self.fail_after -= 1
+            if self.fail_after == 0:
+                raise KeyboardInterrupt
+        return i, True
+
+    def asset(self, i):
+        if i not in self.assets:
+            return None
+        stack = next(({"id": s} for s, ids in self.stacks.items() if i in ids), None)
+        return {"id": i, **self.assets[i], "stack": stack}
+
+    def faces(self, i):
+        return [f for f in self.face.values() if f["asset"] == i]
+
+    def see(self, asset, person=None, name="", x=0):
+        i = self._id()
+        box = {"boundingBoxX1": x, "boundingBoxY1": 0, "boundingBoxX2": x + 100, "boundingBoxY2": 100}
+        who = {"id": person, "name": name} if person else None
+        self.face[i] = {"id": i, "asset": asset, "person": who, "imageWidth": 1000, "imageHeight": 1000, **box}
+
+    def call(self, method, path, body=None, **_):
+        what = (method, *path.strip("/").split("/"))
+        match what:
+            case ("POST", "stacks"):
+                old = [s for s, ids in self.stacks.items() if ids[0] in body["assetIds"]]
+                ids = list(body["assetIds"]) + [i for s in old for i in self.stacks.pop(s) if i not in body["assetIds"]]
+                i = self._id()
+                self.stacks[i] = ids
+                return {"id": i}
+            case ("DELETE", "stacks", i):
+                if i not in self.stacks:
+                    raise ImmichError("DELETE: 400 not found")
+                del self.stacks[i]
+            case ("GET", "tags"):
+                return [{"id": i} for i in self.tag]
+            case ("PUT", "tags"):
+                self.tag.setdefault("t", set())
+                return [{"id": "t"}]
+            case ("PUT", "tags", i, "assets"):
+                self.tag[i] |= set(body["ids"])
+            case ("DELETE", "tags", i, "assets"):
+                self.tag[i] -= set(body["ids"])
+            case ("DELETE", "tags", i):
+                del self.tag[i]
+            case ("POST", "faces"):
+                self.see(body["assetId"], body["personId"])
+            case ("DELETE", "faces", i):
+                del self.face[i]
+            case ("DELETE", "assets"):
+                for i in body["ids"]:
+                    del self.assets[i]
+                    self.face = {f: v for f, v in self.face.items() if v["asset"] != i}
+            case ("PATCH", "assets"):
+                for i in body["ids"]:
+                    self.assets[i]["visibility"] = body["visibility"]
+            case _:
+                raise AssertionError(what)
+        return None
+
+    def state(self):
+        return json.dumps(
+            [self.assets, self.face, self.stacks, {t: sorted(v) for t, v in self.tag.items()}], default=str
+        )
+
+
+def scan(_):
+    seen = [Seen(float(t), (0, 0, 100, 100), 0.9 - t / 100, 0.9, (1.0,), (1.0,)) for t in range(0, 10, 2)]
+    return seen, {s.t: JPEG + str(s.t).encode() for s in seen}, 2.0
+
+
+@pytest.fixture
+def api():
+    return Fake()
+
+
+@pytest.fixture
+def ledger(tmp_path):
+    return k.Ledger(tmp_path / "ledger.json")
+
+
+def add(api, ledger, dry=False):
+    return k.add(api, ledger, scan, 2, "sface", 0.8, dry)
+
+
+def stills(ledger):
+    return k.live(ledger.videos["vid"])
+
+
+def test_still_keeps_the_videos_time_zone(api):
+    at = k.still_time(api.videos()[0], 90.5)
+    assert at.isoformat() == "2020-07-01T12:01:30.500000-05:00"
+    raw = k.dated(JPEG, at)
+    assert raw.startswith(b"\xff\xd8\xff\xe1") and raw.endswith(b"rest")
+    assert b"2020:07:01 12:01:30\0" in raw and b"-05:00\0" in raw and b"500\0" in raw
+
+
+def test_dry_run_changes_nothing(api, ledger):
+    before = api.state()
+    assert "2 stills" in add(api, ledger, dry=True)[0]
+    assert api.state() == before and not ledger.path.exists()
+
+
+def test_add_puts_the_video_first_in_the_stack_and_tags_stills(api, ledger):
+    add(api, ledger)
+    ((_, ids),) = api.stacks.items()
+    assert ids == ["vid", *stills(ledger)] and len(ids) == 3
+    assert api.tag["t"] == set(stills(ledger))
+    assert add(api, ledger) == []
+
+
+def test_a_stacked_video_is_skipped(api, ledger):
+    api.stacks["own"] = ["vid", "mine"]
+    assert "already in a stack" in add(api, ledger)[0]
+    assert list(api.stacks) == ["own"] and "vid" not in ledger.videos
+
+
+def test_resume_after_an_unrecorded_upload(api, ledger):
+    api.fail_after = 1
+    with pytest.raises(KeyboardInterrupt):
+        add(api, ledger)
+    api.fail_after = None
+    again = k.Ledger(ledger.path)
+    add(api, again)
+    assert len(api.assets) == 2 + len(stills(again)) == 4
+
+
+def test_second_pass_only_adds_for_unmatched_people(api, ledger):
+    add(api, ledger)
+    for s in stills(ledger):
+        api.see(s)
+    assert k.second_pass(api, ledger, scan, 2, "sface", 0.8) == ["vid.mov: 1 more"]
+    assert len(stills(ledger)) == 3 and len(api.stacks) == 1
+    assert k.second_pass(api, ledger, scan, 2, "sface", 0.8) == []
+
+
+def test_second_pass_leaves_matched_people_alone(api, ledger):
+    add(api, ledger)
+    api.see(stills(ledger)[0], "p", "Ann")
+    assert k.second_pass(api, ledger, scan, 2, "sface", 0.8) == []
+    assert len(stills(ledger)) == 2
+
+
+def test_link_adds_each_person_once(api, ledger):
+    add(api, ledger)
+    for s in stills(ledger):
+        api.see(s, "p", "Ann")
+    assert k.link(api, ledger) == ["vid.mov: linked Ann"]
+    assert k.link(api, ledger) == []
+    assert len(api.faces("vid")) == 1
+
+
+def test_link_skips_people_already_on_the_video(api, ledger):
+    api.see("vid", "p", "Ann")
+    add(api, ledger)
+    api.see(stills(ledger)[0], "p", "Ann")
+    assert k.link(api, ledger) == []
+
+
+def test_tidy_drops_faceless_archives_named_keeps_the_rest(api, ledger):
+    add(api, ledger)
+    first, second = stills(ledger)
+    api.see(first, "p", "Ann")
+    k.tidy(api, ledger)
+    assert api.assets[first]["visibility"] == "archive" and second not in api.assets
+    assert stills(ledger) == [first]
+
+
+def test_tidy_keeps_unnamed_people_in_the_timeline(api, ledger):
+    add(api, ledger)
+    for s in stills(ledger):
+        api.see(s, "p")
+    k.tidy(api, ledger)
+    assert all(api.assets[s]["visibility"] == "timeline" for s in stills(ledger))
+
+
+def test_remove_restores_the_starting_state(api, ledger):
+    api.see("vid", "q", "Bo")
+    before = api.state()
+    add(api, ledger)
+    for s in stills(ledger):
+        api.see(s, "p", "Ann")
+    k.link(api, ledger)
+    k.tidy(api, ledger)
+    assert k.remove(api, ledger) == 2
+    assert api.state() == before
+
+
+def test_remove_keeps_a_tag_the_user_already_had(api, ledger):
+    api.tag["t"] = {"mine"}
+    add(api, ledger)
+    k.remove(api, ledger)
+    assert api.tag == {"t": {"mine"}}
+
+
+def test_remove_after_the_user_deleted_things(api, ledger):
+    add(api, ledger)
+    api.stacks.clear()
+    del api.assets[stills(ledger)[0]]
+    assert k.remove(api, ledger) == 1
+
+
+def test_orphans(api, ledger):
+    add(api, ledger)
+    assert k.orphans(api, ledger) == []
+    del api.assets["vid"]
+    assert k.orphans(api, ledger) == ["vid"]
+
+
+def test_main_needs_settings(monkeypatch, capsys):
+    monkeypatch.delenv("IMMICH_URL", raising=False)
+    assert k.main(["link"]) == 2
+    assert "IMMICH_URL" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("command", ["link", "tidy", "orphans", "remove"])
+def test_main(command, api, monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("IMMICH_URL", "http://x")
+    monkeypatch.setenv("IMMICH_API_KEY", "k")
+    monkeypatch.setattr(api, "check_version", lambda: "v4.0.1", raising=False)
+    monkeypatch.setattr(k, "Immich", lambda *_: api)
+    assert k.main([command, "--ledger", str(tmp_path / "l.json")]) == 0
+    assert capsys.readouterr().out

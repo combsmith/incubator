@@ -1,0 +1,3 @@
+# Needed to scan video (vision.py). ffmpeg and ffprobe must also be installed.
+numpy
+opencv-python-headless>=4.10
