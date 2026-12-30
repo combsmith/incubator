@@ -1,10 +1,12 @@
 import json
+import sys
+from types import SimpleNamespace
 
 import pytest
 
 import kinframes as k
 from immich import ImmichError
-from people import Seen
+from people import ScanError, Seen
 
 JPEG = b"\xff\xd8rest"
 
@@ -18,6 +20,7 @@ class Fake:
         self.stacks = {}
         self.tag = {}
         self.fail_after = None
+        self.settled = self.busy = False
         self.n = 0
 
     def _new(self, kind):
@@ -35,6 +38,11 @@ class Fake:
     def _id(self):
         self.n += 1
         return f"id{self.n}"
+
+    def settle(self):
+        self.settled = True
+        if self.busy:
+            raise ImmichError("still looking for faces")
 
     def videos(self):
         return [{"id": i, "originalFileName": f"{i}.mov", **a} for i, a in self.assets.items() if a["type"] == "VIDEO"]
@@ -65,6 +73,9 @@ class Fake:
             return None
         stack = next(({"id": s} for s, ids in self.stacks.items() if i in ids), None)
         return {"id": i, **self.assets[i], "stack": stack}
+
+    def archive(self, i):
+        self.assets[i]["visibility"] = "archive"
 
     def faces(self, i):
         return [f for f in self.face.values() if f["asset"] == i]
@@ -107,9 +118,6 @@ class Fake:
                 for i in body["ids"]:
                     del self.assets[i]
                     self.face = {f: v for f, v in self.face.items() if v["asset"] != i}
-            case ("PATCH", "assets"):
-                for i in body["ids"]:
-                    self.assets[i]["visibility"] = body["visibility"]
             case _:
                 raise AssertionError(what)
         return None
@@ -146,7 +154,7 @@ def stills(ledger):
 def test_still_keeps_the_videos_time_zone(api):
     at = k.still_time(api.videos()[0], 90.5)
     assert at.isoformat() == "2020-07-01T12:01:30.500000-05:00"
-    raw = k.dated(JPEG, at, "ab-cd")
+    raw = k.dated(JPEG, at, "abcd")
     assert raw.startswith(b"\xff\xd8\xff\xe1") and raw.endswith(b"rest")
     assert b"2020:07:01 12:01:30\0" in raw and b"-05:00\0" in raw and b"500\0" in raw and b"abcd\0" in raw
 
@@ -188,6 +196,135 @@ def test_remove_finds_an_unrecorded_upload(api, ledger):
         add(api, ledger)
     assert k.remove(api, k.Ledger(ledger.path)) == 1
     assert api.state() == before
+
+
+def test_a_ledger_from_the_first_version_is_refused(tmp_path):
+    old = tmp_path / "old.json"
+    old.write_text('{"tag": null, "videos": {}}')
+    with pytest.raises(ValueError, match="first KinFrames version"):
+        k.Ledger(old)
+
+
+def test_add_finishes_stacking_of_a_done_video(api, ledger):
+    add(api, ledger)
+    ledger.videos["vid"]["stacked"] = False
+    api.stacks.clear()
+    ledger.save()
+    again = k.Ledger(ledger.path)
+    k.add(api, again, lambda p: (scan(p)[0], scan(p)[1], 2.0), 1, "sface", 0.8, False)
+    assert len(api.stacks) == 1 and again.videos["vid"]["stacked"]
+
+
+def lose_a_reply(api, monkeypatch):
+    """The first upload reaches Immich, but its reply is lost."""
+    real, left = api.upload, [1]
+
+    def upload(*a):
+        out = real(*a)
+        if left[0]:
+            left[0] = 0
+            raise ImmichError("dropped")
+        return out
+
+    monkeypatch.setattr(api, "upload", upload)
+
+
+def test_an_unrecorded_upload_is_kept_when_settings_change(api, ledger, monkeypatch):
+    before = api.state()
+    lose_a_reply(api, monkeypatch)
+    with pytest.raises(ImmichError):
+        add(api, ledger)
+    again = k.Ledger(ledger.path)
+    k.add(api, again, lambda p: (scan(p)[0][3:], scan(p)[1], 2.0), 1, "sface", 0.8, False)
+    ((_, ids),) = api.stacks.items()
+    assert len(stills(again)) == 2 and set(ids) == {"vid", *stills(again)}
+    assert again.videos["vid"]["uploading"] == []
+    k.remove(api, again)
+    assert api.state() == before
+
+
+def one_unanswered_upload(api, ledger, monkeypatch):
+    real = api.upload
+    monkeypatch.setattr(api, "upload", lambda *_: (_ for _ in ()).throw(ImmichError("down")))
+    with pytest.raises(ImmichError):
+        add(api, ledger)
+    monkeypatch.setattr(api, "upload", real)
+    k.add(api, ledger, lambda p: (scan(p)[0][3:], scan(p)[1], 2.0), 1, "sface", 0.8, False)
+    ((_, name),) = ledger.videos["vid"]["uploading"]
+    return name
+
+
+@pytest.mark.parametrize("command", [add, lambda a, led: k.second_pass(a, led, scan, 2, "sface", 0.8)])
+def test_a_late_upload_is_stacked_and_tagged(api, ledger, monkeypatch, command):
+    name = one_unanswered_upload(api, ledger, monkeypatch)
+    late, _ = api.upload(name, b"late", "")
+    for s in stills(ledger):
+        api.see(s, "p", "Ann")
+    command(api, ledger)
+    ((_, ids),) = api.stacks.items()
+    assert late in ids and late in api.tag["t"] and late in stills(ledger)
+
+
+def test_remove_looks_once_more_for_a_late_upload(api, ledger, monkeypatch, cli, capsys):
+    before = api.state()
+    name = one_unanswered_upload(api, ledger, monkeypatch)
+    assert cli("remove") == 0
+    assert "Run remove again" in capsys.readouterr().out
+    api.upload(name, b"late", "")
+    assert cli("remove") == 0
+    assert api.state() == before and k.Ledger(ledger.path).videos == {}
+
+
+def test_remove_gives_up_on_an_upload_that_never_arrived(api, ledger, monkeypatch, cli):
+    one_unanswered_upload(api, ledger, monkeypatch)
+    cli("remove")
+    cli("remove")
+    assert k.Ledger(ledger.path).data["videos"] == {} and api.tag == {}
+
+
+def test_two_ledgers_never_share_a_still(api, ledger, tmp_path, monkeypatch):
+    lose_a_reply(api, monkeypatch)
+    with pytest.raises(ImmichError):
+        add(api, ledger)
+    other = k.Ledger(tmp_path / "other.json")
+    add(api, other)
+    k.remove(api, k.Ledger(ledger.path))
+    assert len(stills(other)) == 2 and all(s in api.assets for s in stills(other))
+
+
+def test_an_unreadable_video_does_not_stop_the_rest(api, ledger, monkeypatch):
+    api.assets["later"] = api._new("VIDEO")
+    api.assets["gone"] = api._new("VIDEO")
+    real = api.download
+
+    def download(asset, to):
+        if asset == "gone":
+            raise ImmichError("404")
+        real(asset, to)
+        to.write_bytes(asset.encode())
+
+    def picky(path):
+        if path.read_bytes() == b"vid":
+            raise ScanError("ffmpeg stopped")
+        return scan(path)
+
+    monkeypatch.setattr(api, "download", download)
+    log = k.add(api, ledger, picky, 2, "sface", 0.8, False)
+    assert ["could not be read" in line for line in log] == [True, False, True]
+    assert list(ledger.videos) == ["later"]
+    monkeypatch.setattr(api, "download", real)
+    add(api, ledger)  # the next run tries them again
+    assert set(ledger.videos) == {"vid", "later", "gone"}
+
+
+def test_second_pass_goes_on_after_an_unreadable_video(api, ledger):
+    add(api, ledger)
+
+    def broken(_):
+        raise ScanError("ffmpeg stopped")
+
+    assert "could not be read" in k.second_pass(api, ledger, broken, 2, "sface", 0.8)[0]
+    assert not ledger.videos["vid"]["second"]
 
 
 def test_a_tag_made_just_before_a_crash_is_still_removed(api, ledger, monkeypatch):
@@ -384,11 +521,38 @@ def test_main_needs_settings(monkeypatch, capsys):
     assert "IMMICH_URL" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("command", ["link", "tidy", "orphans", "remove"])
-def test_main(command, api, monkeypatch, tmp_path, capsys):
+@pytest.fixture
+def cli(api, ledger, monkeypatch):
     monkeypatch.setenv("IMMICH_URL", "http://x")
     monkeypatch.setenv("IMMICH_API_KEY", "k")
     monkeypatch.setattr(api, "check_version", lambda: "v4.0.1", raising=False)
     monkeypatch.setattr(k, "Immich", lambda *_: api)
-    assert k.main([command, "--ledger", str(tmp_path / "l.json")]) == 0
+    return lambda *args: k.main([*args, "--ledger", str(ledger.path)])
+
+
+@pytest.mark.parametrize("command", ["link", "tidy", "orphans", "remove"])
+def test_main(command, api, cli, capsys):
+    assert cli(command) == 0
     assert capsys.readouterr().out
+    assert api.settled == (command in ("link", "tidy"))
+
+
+def test_tidy_deletes_nothing_while_immich_is_busy(api, ledger, cli):
+    add(api, ledger)
+    before = api.state()
+    api.busy = True
+    assert cli("tidy") == 1
+    assert api.state() == before
+    assert cli("tidy", "--no-wait") == 0
+    assert api.state() != before
+
+
+def test_add_only_the_listed_videos(api, ledger, cli, monkeypatch):
+    monkeypatch.setitem(
+        sys.modules, "vision", SimpleNamespace(Scanner=lambda *_, **__: SimpleNamespace(scan=lambda p, *_: scan(p)))
+    )
+    api.assets["later"] = api._new("VIDEO")
+    assert cli("add", "--only", "later") == 0
+    assert list(k.Ledger(ledger.path).videos) == ["later"]
+    with pytest.raises(SystemExit):
+        cli("tidy", "--only", "later")

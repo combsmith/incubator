@@ -24,7 +24,7 @@ pocs/<slug>/              # one folder per POC; match the idea's slug
   cross-registry collision, and HalluSquatting gate (`#96`, PR `#251`). Dogfooded on PRs
   via `.github/workflows/factory-dogfood-audit.yml` and `.slopguard.yml`.
 - `pocs/kin-frames/` — makes people inside home videos matchable in a stock Immich library by adding
-  stacked stills (`#282`, PR `#283`). Tested on a throwaway server only.
+  stacked stills (`#282`, PR `#284`). Tested on a throwaway server only.
 
 ## Multi-POC CI & SonarCloud Support
 

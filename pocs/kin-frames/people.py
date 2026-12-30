@@ -16,6 +16,10 @@ BLOCK = 200  # tracks compared at once
 TRACK_IOU = 0.3
 
 
+class ScanError(RuntimeError):
+    """One video could not be read. The others can still go on."""
+
+
 @dataclass
 class Seen:
     """One face in one sampled frame."""

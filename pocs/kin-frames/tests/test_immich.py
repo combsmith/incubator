@@ -9,6 +9,7 @@ from immich import Immich, ImmichError
 
 class Handler(BaseHTTPRequestHandler):
     major = 4
+    busy = False
     got: list = []
 
     def _reply(self, body, code=200):
@@ -17,12 +18,22 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(json.dumps(body).encode())
 
     def do_GET(self):
+        if self.path == "/api/assets/cut/original":  # the connection drops partway
+            self.send_response(200)
+            self.send_header("Content-Length", "100")
+            self.end_headers()
+            self.wfile.write(b"part")
+            return None
         path = self.path.removeprefix("/api")
         idle = {"active": 0, "waiting": 0, "delayed": 0}
+        busy = {"active": 1, "waiting": 0, "delayed": 0}
         known = {
             "/server/version": {"major": Handler.major, "minor": 0, "patch": 1},
             "/faces?id=a": [{"id": "f"}],
-            "/queues": [{"statistics": idle}],
+            "/queues": [
+                {"name": "faceDetection", "statistics": busy if Handler.busy else idle},
+                {"name": "videoConversion", "statistics": busy},
+            ],
             "/assets/a": {"id": "a"},
             "/assets/a/original": "bytes",
         }
@@ -49,6 +60,7 @@ def api():
     server = HTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     Handler.major = 4
+    Handler.busy = False
     Handler.got = []
     yield Immich(f"http://127.0.0.1:{server.server_port}/", "key")
     server.shutdown()
@@ -56,9 +68,21 @@ def api():
 
 def test_version(api):
     assert api.check_version() == "v4.0.1"
+    Handler.major = 3
+    assert api.check_version() == "v3.0.1"
     Handler.major = 5
     with pytest.raises(ImmichError, match="Nothing was changed"):
         api.check_version()
+
+
+@pytest.mark.parametrize(("major", "method"), [(3, "PUT"), (4, "PATCH")])
+def test_archive_uses_the_request_of_each_version(api, monkeypatch, major, method):
+    Handler.major = major
+    api.check_version()
+    calls = []
+    monkeypatch.setattr(api, "call", lambda *a: calls.append(a))
+    api.archive("a")
+    assert calls == [(method, "/assets", {"ids": ["a"], "visibility": "archive"})]
 
 
 def test_upload_sends_the_file_and_fields(api):
@@ -82,10 +106,16 @@ def test_reads(api, tmp_path):
     assert (tmp_path / "f").read_bytes() == b'"bytes"'
 
 
-def test_settle(api):
+def test_a_cut_off_download_is_an_error(api, tmp_path):
+    with pytest.raises(ImmichError, match="got 4 of 100 bytes"):
+        api.download("cut", tmp_path / "f")
+
+
+def test_settle_waits_for_face_work_only(api):
     api.settle(quiet_s=0)
-    with pytest.raises(ImmichError, match="did not finish"):
-        api.settle(timeout_s=0)
+    Handler.busy = True
+    with pytest.raises(ImmichError, match="still looking for faces"):
+        api.settle(quiet_s=0, timeout_s=0.1)
 
 
 def test_named_needs_an_exact_match(api):

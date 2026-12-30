@@ -12,7 +12,9 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-TESTED_MAJOR = 4
+TESTED_MAJORS = (3, 4)
+# The jobs a new still goes through before its faces are matched.
+FACE_QUEUES = {"sidecar", "metadataExtraction", "thumbnailGeneration", "faceDetection", "facialRecognition"}
 
 
 class ImmichError(RuntimeError):
@@ -23,6 +25,7 @@ class Immich:
     def __init__(self, url: str, key: str) -> None:
         self.url = url.rstrip("/") + "/api"
         self.key = key
+        self.major = max(TESTED_MAJORS)  # corrected by check_version
 
     def _send(self, method: str, path: str, data: bytes | None, content_type: str) -> bytes:
         req = urllib.request.Request(self.url + path, data=data, method=method, headers={"x-api-key": self.key})
@@ -44,10 +47,12 @@ class Immich:
 
     def check_version(self) -> str:
         v = self.call("GET", "/server/version")
-        if v["major"] != TESTED_MAJOR:
+        if v["major"] not in TESTED_MAJORS:
+            tested = " and ".join(f"v{m}" for m in TESTED_MAJORS)
             raise ImmichError(
-                f"KinFrames is tested on Immich v{TESTED_MAJOR}; this server is v{v['major']}. Nothing was changed."
+                f"KinFrames is tested on Immich {tested}; this server is v{v['major']}. Nothing was changed."
             )
+        self.major = v["major"]
         return f"v{v['major']}.{v['minor']}.{v['patch']}"
 
     def upload(self, name: str, data: bytes, taken: str, metadata: dict[str, Any] | None = None) -> tuple[str, bool]:
@@ -59,7 +64,7 @@ class Immich:
         parts = [
             f'--{mark}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode() for k, v in fields.items()
         ]
-        safe_name = name.replace('"', '\\"')
+        safe_name = name.replace("\\", "\\\\").replace('"', '\\"')
         head = f'--{mark}\r\nContent-Disposition: form-data; name="assetData"; filename="{safe_name}"\r\n'
         parts += [
             head.encode(),
@@ -76,6 +81,9 @@ class Immich:
         try:
             with urllib.request.urlopen(req, timeout=120) as res, to.open("wb") as out:
                 shutil.copyfileobj(res, out, 1 << 20)
+                size = res.headers.get("Content-Length")
+                if size and out.tell() != int(size):  # a dropped connection can look like a normal end
+                    raise ImmichError(f"GET /assets/{asset}/original: got {out.tell()} of {size} bytes")
         except urllib.error.HTTPError as e:
             raise ImmichError(f"GET /assets/{asset}/original: {e.code}") from e
         except OSError as e:
@@ -110,19 +118,23 @@ class Immich:
                 return None
             raise
 
+    def archive(self, asset: str) -> None:
+        # Immich v4 changed this request from PUT to PATCH.
+        self.call("PUT" if self.major < 4 else "PATCH", "/assets", {"ids": [asset], "visibility": "archive"})
+
     def faces(self, asset: str) -> list[dict[str, Any]]:
         return self.call("GET", "/faces", id=asset)
 
     def settle(self, quiet_s: float = 6, timeout_s: float = 1800) -> None:
-        """Wait until Immich's job queues have been empty for a while. Needs queue.read."""
+        """Wait until Immich has had no face work for a while. Needs queue.read and an admin's API key."""
         end = time.monotonic() + timeout_s
         idle_since: float | None = None
         while time.monotonic() < end:
-            stats = [q["statistics"] for q in self.call("GET", "/queues")]
+            stats = [q["statistics"] for q in self.call("GET", "/queues") if q["name"] in FACE_QUEUES]
             busy = sum(s["active"] + s["waiting"] + s["delayed"] for s in stats)
             now = time.monotonic()
             idle_since = None if busy else (idle_since or now)
             if idle_since and now - idle_since >= quiet_s:
                 return
             time.sleep(1)
-        raise ImmichError("Immich's job queues did not finish in time")
+        raise ImmichError("Immich is still looking for faces. Nothing was changed; try again later.")

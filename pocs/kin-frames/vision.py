@@ -12,7 +12,7 @@ from typing import Any
 import cv2
 import numpy as np
 
-from people import Seen, quality
+from people import ScanError, Seen, quality
 
 
 def _exe(name: str) -> str:
@@ -25,7 +25,10 @@ def _exe(name: str) -> str:
 
 def duration(video: Path) -> float:
     cmd = [_exe("ffprobe"), "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(video)]
-    return float(subprocess.run(cmd, capture_output=True, text=True, check=True).stdout.strip())
+    try:
+        return float(subprocess.run(cmd, capture_output=True, text=True, check=True).stdout.strip())
+    except (subprocess.CalledProcessError, ValueError) as e:  # not a video, or no known length
+        raise ScanError("ffprobe could not read its length") from e
 
 
 def frames(video: Path, fps: float) -> Iterator[bytes]:
@@ -50,7 +53,7 @@ def frames(video: Path, fps: float) -> Iterator[bytes]:
                 yield buf[: end + 2]
                 buf = buf[end + 2 :]
     if proc.returncode:
-        raise RuntimeError(f"ffmpeg failed on {video.name} with exit code {proc.returncode}")
+        raise ScanError(f"ffmpeg stopped with exit code {proc.returncode}")
 
 
 def _frontal(face: Any) -> float:
