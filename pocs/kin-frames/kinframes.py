@@ -310,15 +310,17 @@ def link(api: Immich, ledger: Ledger) -> list[str]:
         if not live(entry) or (source := api.asset(vid)) is None:
             continue
         _record_link(api, ledger, vid)
-        filmed = source["localDateTime"][:10]
+        filmed = (source.get("localDateTime") or "")[:10]
         on_video = {f["person"]["id"] for f in api.faces(vid) if f["person"]}
         for still in live(entry):
             for face in api.faces(still):
                 who = face["person"]
                 if not who or who["id"] in on_video:
                     continue
-                if (who.get("birthDate") or "") > filmed:
-                    log.append(f"{entry['name']}: not linked to {who['name']}, who was born later. Check the still.")
+                birth_date = who.get("birthDate")
+                if filmed and birth_date and birth_date > filmed:
+                    born_name = who.get("name") or "an unnamed person"
+                    log.append(f"{entry['name']}: not linked to {born_name}, who was born later. Check the still.")
                     on_video.add(who["id"])
                     continue
                 x, y = max(0, face["boundingBoxX1"]), max(0, face["boundingBoxY1"])

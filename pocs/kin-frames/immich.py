@@ -132,7 +132,9 @@ class Immich:
         while time.monotonic() < end:
             stats = [q["statistics"] for q in self.call("GET", "/queues") if q["name"] in FACE_QUEUES]
             # v4 counts paused jobs as waiting; v3 counts them only as paused.
-            busy = sum(s["active"] + s["waiting"] + s["delayed"] + s["paused"] for s in stats)
+            busy = sum(
+                s.get("active", 0) + s.get("waiting", 0) + s.get("delayed", 0) + s.get("paused", 0) for s in stats
+            )
             now = time.monotonic()
             idle_since = None if busy else (idle_since or now)
             if idle_since and now - idle_since >= quiet_s:
